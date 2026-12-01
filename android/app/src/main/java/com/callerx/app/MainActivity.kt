@@ -2319,7 +2319,7 @@ private data class CallOption(val icon: ImageVector, val label: String, val sele
                         add(CallOption(Icons.Filled.VolumeUp, "Speaker", speaker) { onSpeaker() })
                         add(CallOption(Icons.Filled.Pause, if (hold) "Resume" else "Hold", hold) { hold = !hold; onHold(hold) })
                         if (isSip) add(CallOption(Icons.Filled.FiberManualRecord, "Record", recording) { onRecord() })
-                        add(CallOption(Icons.Filled.AddCall, "Add call", false) { onAddCall() })
+                        add(CallOption(Icons.Filled.PersonAdd, "Add call", false) { onAddCall() })
                         if (isSip) add(CallOption(Icons.Filled.PhoneForwarded, "Transfer", showTransfer) { showTransfer = true; showKeypad = false })
                     }
                     controls.chunked(4).forEach { row ->
