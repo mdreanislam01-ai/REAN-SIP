@@ -21,7 +21,14 @@ import android.view.View
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.*
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -2247,15 +2254,18 @@ private data class CallOption(val icon: ImageVector, val label: String, val sele
     var hold by remember { mutableStateOf(false) }
     var showKeypad by remember { mutableStateOf(false) }
     var showTransfer by remember { mutableStateOf(false) }
+    var sheetExpanded by remember { mutableStateOf(false) }
     var dtmfDigits by remember { mutableStateOf("") }
     var transferNumber by remember { mutableStateOf("") }
     val background = if (dark) Color(0xFF071426) else Color(0xFFF9FAFB)
     val primaryText = if (dark) Color(0xFFF8FAFC) else Color(0xFF111827)
     val secondaryText = if (dark) Color(0xFFA6B2C2) else Color(0xFF64748B)
+    val sheetColor = if (dark) Color(0xFF16202E) else Color(0xFFF1F4F8)
     val sourceColor = when { source.startsWith("SIM 1") -> Color(0xFF2563EB); source.startsWith("SIM 2") -> Color(0xFF0F9D8A); else -> Color(0xFF5B5BD6) }
     val incoming = state.startsWith("Incoming", ignoreCase = true)
     val transition = rememberInfiniteTransition()
     val pulse by transition.animateFloat(initialValue = 1f, targetValue = 1.08f, animationSpec = infiniteRepeatable(animation = tween(2200, easing = FastOutSlowInEasing), repeatMode = RepeatMode.Reverse))
+    val caretRotation by animateFloatAsState(targetValue = if (sheetExpanded) 180f else 0f, animationSpec = tween(300), label = "sheetCaret")
     Box(Modifier.fillMaxSize().background(background)) {
         Column(Modifier.fillMaxSize().padding(horizontal = 24.dp, vertical = 22.dp), horizontalAlignment = Alignment.CenterHorizontally) {
             Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.TopEnd) {
@@ -2312,37 +2322,63 @@ private data class CallOption(val icon: ImageVector, val label: String, val sele
                     }
                 }
             } else {
-                if (!showKeypad) {
-                    val controls = buildList {
-                        add(CallOption(Icons.Filled.MicOff, "Mute", muted) { onMute() })
-                        add(CallOption(Icons.Filled.Dialpad, "Keypad", showKeypad) { showKeypad = true; showTransfer = false })
-                        add(CallOption(Icons.Filled.VolumeUp, "Speaker", speaker) { onSpeaker() })
-                        add(CallOption(Icons.Filled.Pause, if (hold) "Resume" else "Hold", hold) { hold = !hold; onHold(hold) })
-                        if (isSip) add(CallOption(Icons.Filled.FiberManualRecord, "Record", recording) { onRecord() })
-                        add(CallOption(Icons.Filled.PersonAdd, "Add call", false) { onAddCall() })
-                        if (isSip) add(CallOption(Icons.Filled.PhoneForwarded, "Transfer", showTransfer) { showTransfer = true; showKeypad = false })
+                Spacer(Modifier.height(88.dp))
+            }
+        }
+        // Linphone-style bottom sheet: collapsed bar (handle + End pill + Mute + Speaker).
+        // Tap the handle or swipe it up to slide the full options grid open, swipe it down to close.
+        if (!incoming) {
+            Surface(shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp), color = sheetColor, shadowElevation = 8.dp, modifier = Modifier.align(Alignment.BottomCenter).fillMaxWidth()) {
+                Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp).padding(top = 4.dp, bottom = 14.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                    Box(
+                        Modifier.fillMaxWidth().height(28.dp).clickable { sheetExpanded = !sheetExpanded }
+                            .pointerInput(Unit) {
+                                var total = 0f
+                                detectVerticalDragGestures(
+                                    onVerticalDrag = { _, dragAmount -> total += dragAmount },
+                                    onDragEnd = { if (total < -40f) sheetExpanded = true else if (total > 40f) sheetExpanded = false; total = 0f }
+                                )
+                            },
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(Icons.Filled.KeyboardArrowUp, if (sheetExpanded) "Close options" else "More options", tint = secondaryText, modifier = Modifier.size(22.dp).graphicsLayer { rotationZ = caretRotation })
                     }
-                    controls.chunked(4).forEach { row ->
-                        Row(Modifier.fillMaxWidth().padding(bottom = 14.dp), horizontalArrangement = Arrangement.SpaceEvenly) {
-                            row.forEach { option -> CallControl(option.icon, option.label, option.selected, dark, secondaryText, option.onClick) }
+                    AnimatedVisibility(visible = sheetExpanded, enter = expandVertically(animationSpec = tween(300)) + fadeIn(animationSpec = tween(300)), exit = shrinkVertically(animationSpec = tween(300)) + fadeOut(animationSpec = tween(300))) {
+                        Column {
+                            val controls = buildList {
+                                if (isSip) add(CallOption(Icons.Filled.PhoneForwarded, "Transfer", showTransfer) { showTransfer = true; sheetExpanded = false; showKeypad = false })
+                                add(CallOption(Icons.Filled.PersonAdd, "Add call", false) { onAddCall() })
+                                add(CallOption(Icons.Filled.Dialpad, "Keypad", showKeypad) { showKeypad = true; sheetExpanded = false; showTransfer = false })
+                                add(CallOption(Icons.Filled.Pause, if (hold) "Resume" else "Hold", hold) { hold = !hold; onHold(hold) })
+                                if (isSip) add(CallOption(Icons.Filled.FiberManualRecord, "Record", recording) { onRecord() })
+                            }
+                            controls.chunked(4).forEach { row ->
+                                Row(Modifier.fillMaxWidth().padding(bottom = 12.dp), horizontalArrangement = Arrangement.SpaceEvenly) {
+                                    row.forEach { option -> CallControl(option.icon, option.label, option.selected, dark, secondaryText, option.onClick) }
+                                }
+                            }
+                        }
+                    }
+                    Row(Modifier.fillMaxWidth().padding(top = 8.dp), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                        Button(onClick = onEnd, modifier = Modifier.width(112.dp).height(56.dp), shape = RoundedCornerShape(18.dp), colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFDC3F45), contentColor = Color.White), contentPadding = PaddingValues(0.dp)) { Icon(Icons.Filled.CallEnd, "End call", modifier = Modifier.size(28.dp)) }
+                        Row(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
+                            CallBarButton(Icons.Filled.MicOff, "Mute", muted, dark) { onMute() }
+                            CallBarButton(Icons.Filled.VolumeUp, "Speaker", speaker, dark) { onSpeaker() }
                         }
                     }
                 }
-                if (showTransfer) {
-                    AlertDialog(
-                        onDismissRequest = { showTransfer = false },
-                        title = { Text("Transfer call") },
-                        text = {
-                            OutlinedTextField(value = transferNumber, onValueChange = { transferNumber = it }, label = { Text("Transfer to number") }, singleLine = true, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Phone), modifier = Modifier.fillMaxWidth())
-                        },
-                        confirmButton = { TextButton(onClick = { showTransfer = false; if (transferNumber.isNotBlank()) onTransfer(transferNumber) }) { Text("Transfer") } },
-                        dismissButton = { TextButton(onClick = { showTransfer = false }) { Text("Cancel") } }
-                    )
-                }
-                Spacer(Modifier.height(25.dp))
-                FilledIconButton(onClick = onEnd, modifier = Modifier.size(68.dp), colors = IconButtonDefaults.filledIconButtonColors(containerColor = Color(0xFFDC3F45), contentColor = Color.White)) { Icon(Icons.Filled.CallEnd, "End call", modifier = Modifier.size(30.dp)) }
-                Text("End call", color = primaryText, fontSize = 12.sp, modifier = Modifier.padding(top = 7.dp, bottom = 18.dp))
             }
+        }
+        if (showTransfer) {
+            AlertDialog(
+                onDismissRequest = { showTransfer = false },
+                title = { Text("Transfer call") },
+                text = {
+                    OutlinedTextField(value = transferNumber, onValueChange = { transferNumber = it }, label = { Text("Transfer to number") }, singleLine = true, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Phone), modifier = Modifier.fillMaxWidth())
+                },
+                confirmButton = { TextButton(onClick = { showTransfer = false; if (transferNumber.isNotBlank()) onTransfer(transferNumber) }) { Text("Transfer") } },
+                dismissButton = { TextButton(onClick = { showTransfer = false }) { Text("Cancel") } }
+            )
         }
     }
 }
@@ -2352,6 +2388,10 @@ private data class CallOption(val icon: ImageVector, val label: String, val sele
         FilledIconButton(onClick = onClick, colors = IconButtonDefaults.filledIconButtonColors(containerColor = if (selected) Color(0xFF2864DC) else if (dark) Color(0xFF1E2B3D) else Color(0xFFE9EDF3), contentColor = if (selected) Color.White else if (dark) Color.White else Color(0xFF334155))) { Icon(icon, label) }
         Text(label, color = secondaryText, fontSize = 12.sp, modifier = Modifier.padding(top = 5.dp))
     }
+}
+
+@Composable private fun CallBarButton(icon: ImageVector, label: String, selected: Boolean, dark: Boolean, onClick: () -> Unit) {
+    FilledIconButton(onClick = onClick, modifier = Modifier.size(56.dp), colors = IconButtonDefaults.filledIconButtonColors(containerColor = if (selected) Color(0xFF2864DC) else if (dark) Color(0xFF1E2B3D) else Color(0xFFE9EDF3), contentColor = if (selected) Color.White else if (dark) Color.White else Color(0xFF334155))) { Icon(icon, label, modifier = Modifier.size(24.dp)) }
 }
 @Composable private fun ProfileScreen(onBack: () -> Unit, onTheme: () -> Unit, onSettings: () -> Unit) {
     val context = LocalContext.current
