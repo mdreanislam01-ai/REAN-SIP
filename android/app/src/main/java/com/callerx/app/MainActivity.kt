@@ -45,7 +45,9 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -246,6 +248,7 @@ class MainActivity : ComponentActivity() {
     var sipStates by mutableStateOf(emptyMap<String, String>())
     var callMuted by mutableStateOf(false)
     var callSpeaker by mutableStateOf(false)
+    var callRecording by mutableStateOf(false)
     private val callActionReceiver = object : android.content.BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
             when (intent?.action) {
@@ -400,10 +403,10 @@ class MainActivity : ComponentActivity() {
                         }
                         if (state == Call.State.StreamsRunning) {
                             val autoRec = getSharedPreferences("callerx", Context.MODE_PRIVATE).getBoolean("auto_record", true)
-                            if (autoRec && !sipRecordingActive) { try { call.startRecording(); sipRecordingActive = true } catch (_: Exception) { } }
+                            if (autoRec && !sipRecordingActive) { try { call.startRecording(); sipRecordingActive = true; callRecording = true } catch (_: Exception) { } }
                         }
                         if (state == Call.State.End || state == Call.State.Error || state == Call.State.Released) {
-                            if (sipRecordingActive) { try { call.stopRecording() } catch (_: Exception) { }; sipRecordingActive = false }
+                            if (sipRecordingActive) { try { call.stopRecording() } catch (_: Exception) { }; sipRecordingActive = false; callRecording = false }
                             saveSipCall(call)
                             callEndedTick++
                             // Surface the real SIP failure reason (e.g. Not Found / Request Timeout)
@@ -840,10 +843,54 @@ class MainActivity : ComponentActivity() {
         setSpeaker(callSpeaker)
     }
 
+    // ---- In-call options, Linphone-style: record toggle, DTMF keypad, blind transfer ----
+    fun toggleCallRecording() {
+        try {
+            val call = core?.currentCall ?: return
+            if (callRecording || call.params?.isRecording == true) {
+                try { call.stopRecording() } catch (_: Exception) { }
+                sipRecordingActive = false
+                callRecording = false
+            } else {
+                try { call.startRecording(); sipRecordingActive = true; callRecording = true } catch (_: Exception) { errorMessage = "Could not start recording." }
+            }
+        } catch (_: Exception) { }
+    }
+
+    fun sendDtmf(digit: String) {
+        if (digit.isEmpty()) return
+        try {
+            val cellCall = TelecomCallBridge.currentCall
+            if (cellCall != null) {
+                try {
+                    cellCall.playDtmfTone(digit[0])
+                    android.os.Handler(android.os.Looper.getMainLooper()).postDelayed({ try { cellCall.stopDtmfTone() } catch (_: Exception) { } }, 200)
+                } catch (_: Exception) { }
+                return
+            }
+            try { core?.currentCall?.sendDtmf(digit[0]) } catch (_: Exception) { }
+        } catch (_: Exception) { }
+    }
+
+    fun transferSipCall(number: String) {
+        try {
+            val c = core ?: run { errorMessage = "SIP is not ready."; return }
+            val call = c.currentCall ?: run { errorMessage = "No active SIP call to transfer."; return }
+            val clean = number.trim().replace(" ", "").replace("-", "")
+            if (clean.isBlank()) { errorMessage = "Enter a number to transfer to."; return }
+            val domain = c.defaultAccount?.params?.identityAddress?.domain.orEmpty()
+            val target = if (clean.startsWith("sip:") || clean.contains("@")) clean else "sip:$clean@$domain"
+            val address = c.interpretUrl(target)
+            if (address == null) { errorMessage = "Enter a valid SIP address to transfer to."; return }
+            if (call.transferTo(address) != 0) errorMessage = "Call transfer failed."
+        } catch (e: Exception) { errorMessage = "Call transfer failed: ${e.message ?: "unknown error"}" }
+    }
+
     fun endActiveCall() {
         if (TelecomCallBridge.currentCall != null) endCellCall() else endCall()
         callMuted = false
         callSpeaker = false
+        callRecording = false
         callEndedTick++
         cancelCallNotification()
     }
@@ -1059,7 +1106,10 @@ private fun CallerXApp(activity: MainActivity) {
                 onMute = { activity.toggleCallMute() }, onSpeaker = { activity.toggleCallSpeaker() },
                 onHold = { held -> activity.toggleHold(held) }, onAnswer = { activity.answerActiveCall() },
                 onDecline = { activity.endActiveCall(); screen = "home" },
-                onEnd = { activity.endActiveCall(); activity.resumeTick++; screen = "home"; tab = "Calls" })
+                onEnd = { activity.endActiveCall(); activity.resumeTick++; screen = "home"; tab = "Calls" },
+                isSip = !isCellCall, recording = activity.callRecording,
+                onDtmf = { activity.sendDtmf(it) }, onRecord = { activity.toggleCallRecording() },
+                onAddCall = { screen = "dialer" }, onTransfer = { activity.transferSipCall(it) })
         } else if (screen == "sip") {
             SipAccountsScreen(activity, onBack = { screen = "settings" }, onAdd = { editingSipId = null; screen = "sip_form" }, onEdit = { id -> editingSipId = id; screen = "sip_form" })
         } else if (screen == "sip_form") {
@@ -2185,12 +2235,20 @@ private fun CallerXApp(activity: MainActivity) {
     }
 }
 
+private data class CallOption(val icon: ImageVector, val label: String, val selected: Boolean, val onClick: () -> Unit)
+
 @Composable private fun NativeCallScreen(
     name: String, number: String, state: String, source: String, dark: Boolean, muted: Boolean, speaker: Boolean,
     onTheme: (Boolean) -> Unit, onMute: () -> Unit, onSpeaker: () -> Unit, onHold: (Boolean) -> Unit,
-    onAnswer: () -> Unit, onDecline: () -> Unit, onEnd: () -> Unit
+    onAnswer: () -> Unit, onDecline: () -> Unit, onEnd: () -> Unit,
+    isSip: Boolean = true, recording: Boolean = false,
+    onDtmf: (String) -> Unit = {}, onRecord: () -> Unit = {}, onAddCall: () -> Unit = {}, onTransfer: (String) -> Unit = {}
 ) {
     var hold by remember { mutableStateOf(false) }
+    var showKeypad by remember { mutableStateOf(false) }
+    var showTransfer by remember { mutableStateOf(false) }
+    var dtmfDigits by remember { mutableStateOf("") }
+    var transferNumber by remember { mutableStateOf("") }
     val background = if (dark) Color(0xFF071426) else Color(0xFFF9FAFB)
     val primaryText = if (dark) Color(0xFFF8FAFC) else Color(0xFF111827)
     val secondaryText = if (dark) Color(0xFFA6B2C2) else Color(0xFF64748B)
@@ -2219,11 +2277,26 @@ private fun CallerXApp(activity: MainActivity) {
                 }
             }
             Spacer(Modifier.weight(1f))
-            Box(Modifier.size(224.dp), contentAlignment = Alignment.Center) {
-                Box(Modifier.size(210.dp).graphicsLayer { scaleX = pulse; scaleY = pulse; alpha = .22f }.clip(CircleShape).background(sourceColor.copy(alpha = .15f)))
-                Box(Modifier.size(166.dp).graphicsLayer { scaleX = 2f - pulse; scaleY = 2f - pulse; alpha = .36f }.clip(CircleShape).background(sourceColor.copy(alpha = .12f)))
-                Box(Modifier.size(106.dp).clip(CircleShape).background(sourceColor), contentAlignment = Alignment.Center) {
-                    Icon(Icons.Filled.Call, "Call", tint = Color.White, modifier = Modifier.size(42.dp).graphicsLayer { rotationZ = if (incoming) -28f else 0f })
+            if (showKeypad && !incoming) {
+                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    Text(dtmfDigits.ifBlank { " " }, color = primaryText, fontSize = 20.sp, fontWeight = FontWeight.Medium, modifier = Modifier.padding(bottom = 12.dp))
+                    val keys = listOf("1", "2", "3", "4", "5", "6", "7", "8", "9", "*", "0", "#")
+                    keys.chunked(3).forEach { row ->
+                        Row(horizontalArrangement = Arrangement.spacedBy(16.dp), modifier = Modifier.padding(bottom = 10.dp)) {
+                            row.forEach { digit ->
+                                FilledTonalButton(onClick = { onDtmf(digit); dtmfDigits += digit }, modifier = Modifier.size(58.dp), shape = CircleShape) { Text(digit, fontSize = 22.sp) }
+                            }
+                        }
+                    }
+                    TextButton(onClick = { showKeypad = false; dtmfDigits = "" }) { Text("Close keypad", color = secondaryText, fontSize = 13.sp) }
+                }
+            } else {
+                Box(Modifier.size(224.dp), contentAlignment = Alignment.Center) {
+                    Box(Modifier.size(210.dp).graphicsLayer { scaleX = pulse; scaleY = pulse; alpha = .22f }.clip(CircleShape).background(sourceColor.copy(alpha = .15f)))
+                    Box(Modifier.size(166.dp).graphicsLayer { scaleX = 2f - pulse; scaleY = 2f - pulse; alpha = .36f }.clip(CircleShape).background(sourceColor.copy(alpha = .12f)))
+                    Box(Modifier.size(106.dp).clip(CircleShape).background(sourceColor), contentAlignment = Alignment.Center) {
+                        Icon(Icons.Filled.Call, "Call", tint = Color.White, modifier = Modifier.size(42.dp).graphicsLayer { rotationZ = if (incoming) -28f else 0f })
+                    }
                 }
             }
             Spacer(Modifier.weight(1f))
@@ -2239,10 +2312,32 @@ private fun CallerXApp(activity: MainActivity) {
                     }
                 }
             } else {
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly) {
-                    CallControl(Icons.Filled.MicOff, "Mute", muted, dark, secondaryText, onMute)
-                    CallControl(Icons.Filled.VolumeUp, "Speaker", speaker, dark, secondaryText, onSpeaker)
-                    CallControl(Icons.Filled.Pause, if (hold) "Resume" else "Hold", hold, dark, secondaryText) { hold = !hold; onHold(hold) }
+                if (!showKeypad) {
+                    val controls = buildList {
+                        add(CallOption(Icons.Filled.MicOff, "Mute", muted) { onMute() })
+                        add(CallOption(Icons.Filled.Dialpad, "Keypad", showKeypad) { showKeypad = true; showTransfer = false })
+                        add(CallOption(Icons.Filled.VolumeUp, "Speaker", speaker) { onSpeaker() })
+                        add(CallOption(Icons.Filled.Pause, if (hold) "Resume" else "Hold", hold) { hold = !hold; onHold(hold) })
+                        if (isSip) add(CallOption(Icons.Filled.FiberManualRecord, "Record", recording) { onRecord() })
+                        add(CallOption(Icons.Filled.AddCall, "Add call", false) { onAddCall() })
+                        if (isSip) add(CallOption(Icons.Filled.PhoneForwarded, "Transfer", showTransfer) { showTransfer = true; showKeypad = false })
+                    }
+                    controls.chunked(4).forEach { row ->
+                        Row(Modifier.fillMaxWidth().padding(bottom = 14.dp), horizontalArrangement = Arrangement.SpaceEvenly) {
+                            row.forEach { option -> CallControl(option.icon, option.label, option.selected, dark, secondaryText, option.onClick) }
+                        }
+                    }
+                }
+                if (showTransfer) {
+                    AlertDialog(
+                        onDismissRequest = { showTransfer = false },
+                        title = { Text("Transfer call") },
+                        text = {
+                            OutlinedTextField(value = transferNumber, onValueChange = { transferNumber = it }, label = { Text("Transfer to number") }, singleLine = true, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Phone), modifier = Modifier.fillMaxWidth())
+                        },
+                        confirmButton = { TextButton(onClick = { showTransfer = false; if (transferNumber.isNotBlank()) onTransfer(transferNumber) }) { Text("Transfer") } },
+                        dismissButton = { TextButton(onClick = { showTransfer = false }) { Text("Cancel") } }
+                    )
                 }
                 Spacer(Modifier.height(25.dp))
                 FilledIconButton(onClick = onEnd, modifier = Modifier.size(68.dp), colors = IconButtonDefaults.filledIconButtonColors(containerColor = Color(0xFFDC3F45), contentColor = Color.White)) { Icon(Icons.Filled.CallEnd, "End call", modifier = Modifier.size(30.dp)) }
