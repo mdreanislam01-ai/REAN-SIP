@@ -56,9 +56,14 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.*
 import androidx.compose.animation.core.animate
 import androidx.compose.animation.core.exponentialDecay
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.Image
@@ -73,6 +78,7 @@ import androidx.compose.foundation.gestures.FlingBehavior
 import androidx.compose.foundation.gestures.ScrollScope
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.layout.navigationBarsPadding
@@ -4593,6 +4599,7 @@ private fun RouteCard(icon: ImageVector, tint: Color, title: String, pill: Strin
 }
 
 /* ---------- Call screen ---------- */
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun NativeCallScreen(activity: MainActivity, dark: Boolean, onTheme: (Boolean) -> Unit, onAnswer: () -> Unit, onDecline: () -> Unit, onEnd: () -> Unit) {
     var hold by remember { mutableStateOf(false) }
@@ -4602,7 +4609,7 @@ private fun NativeCallScreen(activity: MainActivity, dark: Boolean, onTheme: (Bo
     var dtmfSent by remember { mutableStateOf("") }
     var showTransfer by remember { mutableStateOf(false) }
     var transferNumber by remember { mutableStateOf("") }
-    var showMore by remember { mutableStateOf(false) }
+    var sheetExpanded by remember { mutableStateOf(false) }
     var showAudioRoute by remember { mutableStateOf(false) }
     var qualitySamples by remember { mutableStateOf(listOf<Float>()) }
     val isCell = TelecomCallBridge.currentCall != null
@@ -4622,9 +4629,15 @@ private fun NativeCallScreen(activity: MainActivity, dark: Boolean, onTheme: (Bo
     val number = if (isCell) TelecomCallBridge.remoteNumber else activity.activeNumber
     val source = if (isCell) TelecomCallBridge.source else activity.activeCallSource
     val incoming = state.startsWith("Incoming", ignoreCase = true)
+    BackHandler(enabled = !incoming && sheetExpanded) { sheetExpanded = false }
     val background = if (dark) Color(0xFF071426) else Color(0xFFF9FAFB)
     val primaryText = if (dark) Color(0xFFF8FAFC) else Color(0xFF111827)
     val secondaryText = if (dark) Color(0xFFA6B2C2) else Color(0xFF64748B)
+    val sheetBg = if (dark) Color(0xFF112036) else Color(0xFFF3F4F8)
+    val circleBg = if (dark) Color(0xFF1E2B3D) else Color(0xFFE6E9F0)
+    val iconTint = if (dark) Color(0xFFF1F5F9) else Color(0xFF1F2937)
+    val labelTint = if (dark) Color(0xFFCBD5E1) else Color(0xFF4B5563)
+    val chevronTint = if (dark) Color(0xFF94A3B8) else Color(0xFF5F6368)
     val sourceColor = MaterialTheme.colorScheme.primary
     val transition = rememberInfiniteTransition()
     val pulse by transition.animateFloat(initialValue = 1f, targetValue = 1.07f, animationSpec = infiniteRepeatable(animation = tween(2200, easing = FastOutSlowInEasing), repeatMode = RepeatMode.Reverse))
@@ -4757,59 +4770,208 @@ private fun NativeCallScreen(activity: MainActivity, dark: Boolean, onTheme: (Bo
                     }
                 }
             } else {
-                /* Only the four controls a call needs moment-to-moment stay on screen;
-                   keypad, add-call, transfer and recording live behind the ⋮ menu. */
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(26.dp, Alignment.CenterHorizontally)) {
-                    CallControl(Icons.Filled.MicOff, "Mute", activity.muted, dark, secondaryText) { activity.toggleMute(!activity.muted) }
-                    CallControl(Icons.Filled.VolumeUp, "Speaker", activity.speaker, dark, secondaryText) { activity.setSpeakerOn(!activity.speaker) }
-                    CallControl(Icons.Filled.Pause, if (hold) "Resume" else "Hold", hold, dark, secondaryText) { hold = !hold; activity.toggleHold(hold) }
-                    CallControl(Icons.Filled.MoreVert, "More", showMore, dark, secondaryText) { showMore = true }
-                }
-                Spacer(Modifier.height(20.dp))
-                FilledIconButton(onClick = onEnd, modifier = Modifier.size(66.dp), colors = IconButtonDefaults.filledIconButtonColors(containerColor = Color(0xFFDC3F45), contentColor = Color.White)) { Icon(Icons.Filled.CallEnd, "End call", modifier = Modifier.size(29.dp)) }
-                Text("End call", color = primaryText, fontSize = 12.sp, modifier = Modifier.padding(top = 7.dp, bottom = 22.dp))
+                Spacer(Modifier.height(106.dp))
             }
         }
-        /* ⋮ menu: everything that is not needed every second of a call. */
-        if (showMore) {
-            val entry: @Composable (ImageVector, String, String, () -> Unit) -> Unit = { icon, label, sub, action ->
-                Row(
-                    Modifier.fillMaxWidth().clickable { showMore = false; action() }.padding(vertical = 10.dp),
-                    verticalAlignment = Alignment.CenterVertically
+        /* Bottom expandable call control sheet (collapsed shows End call, Mute, Speaker;
+           expanded reveals Transfer, Add call, Keypad, Hold, Record). */
+        if (!incoming) {
+            Surface(
+                shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
+                color = sheetBg,
+                shadowElevation = if (dark) 12.dp else 8.dp,
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .fillMaxWidth()
+                    .pointerInput(Unit) {
+                        var dragAccum = 0f
+                        detectVerticalDragGestures(
+                            onDragStart = { dragAccum = 0f },
+                            onVerticalDrag = { _, dragAmount ->
+                                dragAccum += dragAmount
+                                if (dragAccum < -36f) {
+                                    sheetExpanded = true
+                                    dragAccum = 0f
+                                } else if (dragAccum > 36f) {
+                                    sheetExpanded = false
+                                    dragAccum = 0f
+                                }
+                            }
+                        )
+                    }
+            ) {
+                Column(
+                    Modifier.fillMaxWidth().navigationBarsPadding(),
+                    horizontalAlignment = Alignment.CenterHorizontally
                 ) {
-                    Icon(icon, null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(22.dp))
-                    Column(Modifier.padding(start = 14.dp)) {
-                        Text(label, fontSize = 14.5.sp, fontWeight = FontWeight.SemiBold, color = MaterialTheme.colorScheme.onSurface)
-                        Text(sub, fontSize = 11.5.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Box(
+                        Modifier
+                            .fillMaxWidth()
+                            .clickable(
+                                interactionSource = remember { MutableInteractionSource() },
+                                indication = null
+                            ) { sheetExpanded = !sheetExpanded }
+                            .padding(top = 10.dp, bottom = 8.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = if (sheetExpanded) Icons.Filled.KeyboardArrowDown else Icons.Filled.KeyboardArrowUp,
+                            contentDescription = if (sheetExpanded) "Collapse call options" else "Expand call options",
+                            tint = chevronTint,
+                            modifier = Modifier.size(20.dp)
+                        )
+                    }
+                    AnimatedVisibility(
+                        visible = sheetExpanded,
+                        enter = expandVertically(expandFrom = Alignment.Bottom) + fadeIn(),
+                        exit = shrinkVertically(shrinkTowards = Alignment.Bottom) + fadeOut()
+                    ) {
+                        Column(
+                            Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 20.dp, vertical = 6.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally
+                        ) {
+                            Row(
+                                Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceEvenly
+                            ) {
+                                Box(Modifier.weight(1f), contentAlignment = Alignment.Center) {
+                                    CallControl(
+                                        icon = Icons.Filled.PhoneForwarded,
+                                        label = "Transfer",
+                                        selected = false,
+                                        dark = dark,
+                                        secondaryText = labelTint,
+                                        enabled = !isCell,
+                                        circleSize = 52.dp,
+                                        iconSize = 22.dp,
+                                        circleBg = circleBg,
+                                        iconTint = iconTint
+                                    ) { showTransfer = true }
+                                }
+                                Box(Modifier.weight(1f), contentAlignment = Alignment.Center) {
+                                    CallControl(
+                                        icon = Icons.Filled.PersonAdd,
+                                        label = "Add call",
+                                        selected = false,
+                                        dark = dark,
+                                        secondaryText = labelTint,
+                                        enabled = !isCell,
+                                        circleSize = 52.dp,
+                                        iconSize = 22.dp,
+                                        circleBg = circleBg,
+                                        iconTint = iconTint
+                                    ) { showAddCall = true }
+                                }
+                                Box(Modifier.weight(1f), contentAlignment = Alignment.Center) {
+                                    CallControl(
+                                        icon = Icons.Filled.Dialpad,
+                                        label = "Keypad",
+                                        selected = false,
+                                        dark = dark,
+                                        secondaryText = labelTint,
+                                        enabled = !isCell,
+                                        circleSize = 52.dp,
+                                        iconSize = 22.dp,
+                                        circleBg = circleBg,
+                                        iconTint = iconTint
+                                    ) { showKeypad = true }
+                                }
+                                Box(Modifier.weight(1f), contentAlignment = Alignment.Center) {
+                                    CallControl(
+                                        icon = Icons.Filled.Pause,
+                                        label = if (hold) "Resume" else "Hold",
+                                        selected = hold,
+                                        dark = dark,
+                                        secondaryText = labelTint,
+                                        circleSize = 52.dp,
+                                        iconSize = 22.dp,
+                                        circleBg = circleBg,
+                                        iconTint = iconTint
+                                    ) { hold = !hold; activity.toggleHold(hold) }
+                                }
+                            }
+                            Spacer(Modifier.height(18.dp))
+                            CallControl(
+                                icon = Icons.Filled.FiberManualRecord,
+                                label = if (activity.recording) "Stop" else "Record",
+                                selected = activity.recording,
+                                dark = dark,
+                                secondaryText = labelTint,
+                                enabled = !isCell,
+                                selectedColor = Color(0xFFE5484D),
+                                circleSize = 52.dp,
+                                iconSize = 22.dp,
+                                circleBg = circleBg,
+                                iconTint = iconTint
+                            ) { activity.toggleCallRecording() }
+                            Spacer(Modifier.height(18.dp))
+                        }
+                    }
+                    Row(
+                        Modifier
+                            .fillMaxWidth()
+                            .padding(start = 22.dp, end = 22.dp, top = 4.dp, bottom = 18.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Surface(
+                            onClick = onEnd,
+                            shape = RoundedCornerShape(20.dp),
+                            color = Color(0xFFDE373B),
+                            modifier = Modifier.width(118.dp).height(58.dp)
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                Icon(
+                                    Icons.Filled.CallEnd,
+                                    contentDescription = "End call",
+                                    tint = Color.White,
+                                    modifier = Modifier.size(28.dp)
+                                )
+                            }
+                        }
+                        Spacer(Modifier.weight(1f))
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(14.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Surface(
+                                onClick = { activity.toggleMute(!activity.muted) },
+                                shape = CircleShape,
+                                color = if (activity.muted) Color(0xFF2864DC) else circleBg,
+                                modifier = Modifier.size(58.dp)
+                            ) {
+                                Box(contentAlignment = Alignment.Center) {
+                                    Icon(
+                                        Icons.Filled.MicOff,
+                                        contentDescription = "Mute",
+                                        tint = if (activity.muted) Color.White else iconTint,
+                                        modifier = Modifier.size(24.dp)
+                                    )
+                                }
+                            }
+                            Box(
+                                modifier = Modifier
+                                    .size(58.dp)
+                                    .clip(CircleShape)
+                                    .background(if (activity.speaker) Color(0xFF2864DC) else circleBg)
+                                    .combinedClickable(
+                                        onClick = { activity.setSpeakerOn(!activity.speaker) },
+                                        onLongClick = { showAudioRoute = true }
+                                    ),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(
+                                    Icons.Filled.VolumeUp,
+                                    contentDescription = "Speaker",
+                                    tint = if (activity.speaker) Color.White else iconTint,
+                                    modifier = Modifier.size(24.dp)
+                                )
+                            }
+                        }
                     }
                 }
             }
-            AlertDialog(
-                onDismissRequest = { showMore = false },
-                title = { Text("More actions") },
-                text = {
-                    Column {
-                        entry(Icons.Filled.Headset, "Audio output", "Now: ${activity.callRouteLabel()}") { showAudioRoute = true }
-                        if (!isCell) entry(Icons.Filled.Dialpad, "Keypad", "Send DTMF tones (IVR menus, PINs)") { showKeypad = true }
-                        if (!isCell) entry(Icons.Filled.PersonAdd, "Add call", "Hold this call and dial a second number") { showAddCall = true }
-                        if (!isCell) entry(Icons.Filled.SwapHoriz, "Transfer", "Blind (REFER) or attended transfer") { showTransfer = true }
-                        if (!isCell) entry(
-                            Icons.Filled.FiberManualRecord,
-                            if (activity.recording) "Stop recording" else "Record call",
-                            if (activity.recording) "The file is saved in Recordings" else "Saves a .mkv file you can share"
-                        ) { activity.toggleCallRecording() }
-                        if (sipCalls.size > 1) entry(Icons.Filled.CallMerge, "Merge calls", "Join ${sipCalls.size} calls into a conference") { activity.mergeSipCalls() }
-                        if (sipCalls.size > 1) entry(Icons.Filled.SwapVert, "Swap calls", "Switch between the held and active call") { activity.swapSipCalls() }
-                        entry(Icons.Filled.Share, "Share this number", "Send it to another app") {
-                            try {
-                                val share = Intent(Intent.ACTION_SEND).apply { type = "text/plain"; putExtra(Intent.EXTRA_TEXT, number) }
-                                activity.startActivity(Intent.createChooser(share, "Share number"))
-                            } catch (_: Exception) { }
-                        }
-                    }
-                },
-                confirmButton = { TextButton(onClick = { showMore = false }) { Text("Close") } }
-            )
         }
         /* Audio output picker: the manual override for phones whose Bluetooth headset
            never gets picked automatically. */
@@ -4969,10 +5131,46 @@ private fun CallInfoChip(icon: ImageVector, text: String, tint: Color) {
 }
 
 @Composable
-private fun CallControl(icon: ImageVector, label: String, selected: Boolean, dark: Boolean, secondaryText: Color, onClick: () -> Unit) {
-    Column(horizontalAlignment = Alignment.CenterHorizontally) {
-        FilledIconButton(onClick = onClick, modifier = Modifier.size(54.dp), colors = IconButtonDefaults.filledIconButtonColors(containerColor = if (selected) Color(0xFF2864DC) else if (dark) Color(0xFF1E2B3D) else Color(0xFFE9EDF3), contentColor = if (selected) Color.White else if (dark) Color.White else Color(0xFF334155))) { Icon(icon, label, modifier = Modifier.size(22.dp)) }
-        Text(label, color = secondaryText, fontSize = 11.sp, modifier = Modifier.padding(top = 5.dp))
+private fun CallControl(
+    icon: ImageVector,
+    label: String,
+    selected: Boolean,
+    dark: Boolean,
+    secondaryText: Color,
+    enabled: Boolean = true,
+    selectedColor: Color = Color(0xFF2864DC),
+    circleSize: Dp = 54.dp,
+    iconSize: Dp = 22.dp,
+    circleBg: Color = if (dark) Color(0xFF1E2B3D) else Color(0xFFE9EDF3),
+    iconTint: Color = if (dark) Color.White else Color(0xFF334155),
+    onClick: () -> Unit
+) {
+    Column(
+        horizontalAlignment = Alignment.CenterHorizontally,
+        modifier = Modifier.graphicsLayer { alpha = if (enabled) 1f else 0.38f }
+    ) {
+        FilledIconButton(
+            onClick = onClick,
+            enabled = enabled,
+            modifier = Modifier.size(circleSize),
+            colors = IconButtonDefaults.filledIconButtonColors(
+                containerColor = if (selected) selectedColor else circleBg,
+                contentColor = if (selected) Color.White else iconTint,
+                disabledContainerColor = circleBg,
+                disabledContentColor = iconTint
+            )
+        ) {
+            Icon(icon, label, modifier = Modifier.size(iconSize))
+        }
+        Text(
+            label,
+            color = secondaryText,
+            fontSize = 12.sp,
+            fontWeight = FontWeight.Medium,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.padding(top = 6.dp)
+        )
     }
 }
 
