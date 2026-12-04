@@ -1,0 +1,1445 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+<title>CallerX — Complete App UI Design</title>
+<style>
+  :root {
+    --primary: #087DB8;
+    --primary-dark: #065A85;
+    --on-primary: #FFFFFF;
+    --bg: #F6F8FA;
+    --surface: #FFFFFF;
+    --surface-var: #EDF1F5;
+    --text: #141A21;
+    --text-var: #5C6873;
+    --outline: #DDE3E9;
+    --green: #1EAA62;
+    --green-text: #1E7E52;
+    --red: #D64545;
+    --amber: #D47622;
+    --header-bg: var(--primary);
+  }
+  body.dark {
+    --bg: #101318;
+    --surface: #1B2027;
+    --surface-var: #232A33;
+    --text: #F2F5F8;
+    --text-var: #9AA6B2;
+    --outline: #39424C;
+  }
+  body.dark.amoled {
+    --bg: #000000;
+    --surface: #0B0B0D;
+    --surface-var: #16171A;
+    --outline: #2A2D33;
+  }
+  * { box-sizing: border-box; margin: 0; padding: 0; -webkit-tap-highlight-color: transparent; }
+  body {
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Noto Sans Bengali", Arial, sans-serif;
+    background: #DCE4EC;
+    color: var(--text);
+    min-height: 100vh;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    padding: 14px 12px 24px;
+    gap: 14px;
+  }
+  body.dark { background: #090C10; }
+
+  /* Studio Bar above Phone */
+  .studio-bar {
+    width: 100%;
+    max-width: 980px;
+    background: var(--surface);
+    border: 1px solid var(--outline);
+    border-radius: 18px;
+    padding: 10px 14px;
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    box-shadow: 0 4px 18px rgba(0,0,0,0.06);
+  }
+  .studio-title { display: flex; align-items: center; gap: 10px; }
+  .studio-logo {
+    width: 34px; height: 34px; border-radius: 11px; background: var(--primary);
+    color: #fff; display: grid; place-items: center; font-weight: 800; font-size: 16px;
+  }
+  .studio-controls { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+  .pill-btn {
+    border: 1px solid var(--outline);
+    background: var(--surface-var);
+    color: var(--text);
+    border-radius: 999px;
+    padding: 6px 12px;
+    font-size: 12px;
+    font-weight: 600;
+    cursor: pointer;
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    transition: transform .1s, background .15s;
+  }
+  .pill-btn:active { transform: scale(0.97); }
+  .pill-btn.active { background: var(--primary); color: #fff; border-color: var(--primary); }
+  .palette-dots { display: flex; align-items: center; gap: 5px; }
+  .p-dot {
+    width: 20px; height: 20px; border-radius: 50%; cursor: pointer;
+    border: 2px solid transparent; transition: transform .15s;
+  }
+  .p-dot.active { border-color: var(--text); transform: scale(1.15); }
+
+  /* Quick Screen Jumpers */
+  .jump-bar {
+    width: 100%; max-width: 980px;
+    display: flex; flex-wrap: wrap; gap: 6px; justify-content: center;
+  }
+
+  /* Phone Frame */
+  .phone-wrap {
+    width: min(100%, 412px);
+    height: 840px;
+    max-height: calc(100vh - 135px);
+    min-height: 620px;
+    background: var(--bg);
+    border-radius: 34px;
+    border: 6px solid #1C232B;
+    box-shadow: 0 24px 60px rgba(0,0,0,0.22);
+    overflow: hidden;
+    position: relative;
+    display: flex;
+    flex-direction: column;
+  }
+  @media (max-width: 500px) {
+    body { padding: 0; }
+    .studio-bar, .jump-bar { display: none; }
+    .phone-wrap { width: 100vw; height: 100dvh; max-height: 100dvh; border: 0; border-radius: 0; }
+  }
+
+  /* Screen Container */
+  .screen { display: none; flex-direction: column; height: 100%; width: 100%; background: var(--bg); position: relative; }
+  .screen.active { display: flex; }
+
+  /* Status Bar */
+  .status-bar {
+    height: 28px;
+    padding: 0 16px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    font-size: 11.5px;
+    font-weight: 600;
+    background: var(--header-bg);
+    color: #fff;
+    flex-shrink: 0;
+  }
+  .status-bar.call-light { background: #F9FAFB; color: #141A21; }
+  body.dark .status-bar.call-light { background: #071426; color: #F2F5F8; }
+  .status-icons { display: flex; align-items: center; gap: 6px; }
+
+  /* Home Header (Google Dialer / CallerX exact style) */
+  .home-header {
+    background: var(--header-bg);
+    color: #fff;
+    padding: 8px 14px 12px;
+    flex-shrink: 0;
+  }
+  .hh-top { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+  .hh-title { font-size: 23px; font-weight: 700; letter-spacing: -0.4px; line-height: 1.15; }
+  .hh-sub { font-size: 11px; opacity: 0.85; margin-top: 2px; }
+  .hh-pills { display: flex; align-items: center; gap: 6px; flex-shrink: 0; }
+  .header-pill {
+    background: rgba(255,255,255,0.20);
+    color: #fff;
+    border: 0;
+    border-radius: 999px;
+    padding: 6px 10px;
+    font-size: 11px;
+    font-weight: 700;
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    cursor: pointer;
+    white-space: nowrap;
+  }
+  .dot-online { width: 7px; height: 7px; border-radius: 50%; background: #6EE7A8; flex-shrink: 0; }
+  .search-pill {
+    margin-top: 10px;
+    height: 46px;
+    background: #FFFFFF;
+    color: #141A21;
+    border-radius: 999px;
+    display: flex;
+    align-items: center;
+    padding: 0 8px 0 14px;
+    gap: 10px;
+    box-shadow: 0 2px 6px rgba(0,0,0,0.08);
+  }
+  body.dark .search-pill { background: var(--surface); color: var(--text); box-shadow: none; }
+  .search-pill input {
+    border: 0; outline: 0; background: transparent; flex: 1; font-size: 14.5px; color: inherit; min-width: 0;
+  }
+  .search-pill input::placeholder { color: #8B95A1; font-size: 13.5px; }
+  .recent-chips { display: flex; gap: 6px; margin-top: 8px; overflow-x: auto; scrollbar-width: none; }
+  .recent-chips::-webkit-scrollbar { display: none; }
+  .r-chip {
+    background: rgba(255,255,255,0.16); color: #fff; border-radius: 999px;
+    padding: 4px 10px; font-size: 11px; display: inline-flex; align-items: center; gap: 4px;
+    cursor: pointer; white-space: nowrap; border: 0;
+  }
+
+  /* Filter Chips Strip */
+  .filter-bar {
+    background: color-mix(in srgb, var(--surface-var) 55%, transparent);
+    padding: 7px 6px 7px 14px;
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    flex-shrink: 0;
+  }
+  .chips-scroll { display: flex; gap: 6px; overflow-x: auto; flex: 1; scrollbar-width: none; }
+  .chips-scroll::-webkit-scrollbar { display: none; }
+  .f-chip {
+    border: 1px solid var(--outline);
+    background: var(--surface);
+    color: var(--text);
+    border-radius: 999px;
+    padding: 5px 11px;
+    font-size: 11.5px;
+    font-weight: 500;
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    white-space: nowrap;
+    cursor: pointer;
+  }
+  .f-chip.selected {
+    background: color-mix(in srgb, var(--primary) 14%, var(--surface));
+    border-color: var(--primary);
+    color: var(--primary);
+    font-weight: 700;
+  }
+
+  /* Scrollable Body */
+  .scroll-body { flex: 1; overflow-y: auto; padding-bottom: 84px; }
+  .scroll-body::-webkit-scrollbar { width: 4px; }
+  .scroll-body::-webkit-scrollbar-thumb { background: rgba(128,128,128,0.25); border-radius: 4px; }
+
+  .sec-title {
+    padding: 14px 18px 5px;
+    font-size: 11px;
+    font-weight: 700;
+    letter-spacing: 0.9px;
+    color: var(--text-var);
+    text-transform: uppercase;
+  }
+
+  /* Call & Contact Row */
+  .row-item {
+    display: flex;
+    align-items: center;
+    padding: 11px 16px;
+    gap: 12px;
+    cursor: pointer;
+    border-bottom: 1px solid color-mix(in srgb, var(--outline) 45%, transparent);
+    transition: background .12s;
+  }
+  .row-item:active { background: var(--surface-var); }
+  .avatar {
+    width: 44px; height: 44px; border-radius: 50%;
+    display: grid; place-items: center;
+    font-weight: 700; font-size: 16px; flex-shrink: 0;
+  }
+  .row-main { flex: 1; min-width: 0; }
+  .row-title-line { display: flex; align-items: center; gap: 6px; }
+  .row-name { font-size: 15px; font-weight: 600; color: var(--text); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .row-sub { font-size: 12px; color: var(--text-var); display: flex; align-items: center; gap: 5px; margin-top: 2px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .tag-pill {
+    font-size: 9.5px; font-weight: 700; padding: 2px 6px; border-radius: 999px;
+    flex-shrink: 0;
+  }
+  .tag-sip { background: rgba(30,170,98,0.14); color: var(--green-text); }
+  .tag-sim { background: color-mix(in srgb, var(--primary) 13%, transparent); color: var(--primary); }
+  .icon-btn {
+    width: 34px; height: 34px; border-radius: 50%; border: 0; background: transparent;
+    color: var(--text-var); display: grid; place-items: center; cursor: pointer; flex-shrink: 0;
+  }
+  .icon-btn:active { background: var(--surface-var); }
+
+  /* Floating Dialpad FAB */
+  .fab {
+    position: absolute;
+    right: 18px;
+    bottom: 80px;
+    width: 58px; height: 58px;
+    border-radius: 18px;
+    background: var(--primary);
+    color: #fff;
+    border: 0;
+    box-shadow: 0 8px 20px rgba(0,0,0,0.22);
+    display: grid;
+    place-items: center;
+    cursor: pointer;
+    z-index: 20;
+  }
+
+  /* Bottom Navigation Bar */
+  .bottom-nav {
+    height: 66px;
+    background: var(--surface);
+    border-top: 1px solid color-mix(in srgb, var(--outline) 65%, transparent);
+    display: flex;
+    align-items: center;
+    justify-content: space-around;
+    flex-shrink: 0;
+    padding: 0 4px;
+    z-index: 25;
+  }
+  .nav-item {
+    flex: 1;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 3px;
+    border: 0;
+    background: transparent;
+    color: var(--text-var);
+    cursor: pointer;
+    padding: 6px 2px;
+    position: relative;
+  }
+  .nav-pill {
+    padding: 3px 14px;
+    border-radius: 999px;
+    display: grid;
+    place-items: center;
+    position: relative;
+  }
+  .nav-item.active .nav-pill { background: color-mix(in srgb, var(--primary) 16%, transparent); color: var(--primary); }
+  .nav-item.active { color: var(--primary); font-weight: 700; }
+  .nav-lbl { font-size: 10px; font-weight: 600; }
+  .badge-count {
+    position: absolute; top: -2px; right: 4px;
+    background: var(--red); color: #fff; font-size: 9px; font-weight: 700;
+    padding: 1px 5px; border-radius: 999px;
+  }
+
+  /* Cards & Settings Rows */
+  .card {
+    background: var(--surface);
+    border-radius: 22px;
+    margin: 12px 14px;
+    overflow: hidden;
+    border: 1px solid color-mix(in srgb, var(--outline) 40%, transparent);
+  }
+  .nav-row {
+    display: flex; align-items: center; padding: 12px 16px; gap: 13px; cursor: pointer;
+    border-bottom: 1px solid color-mix(in srgb, var(--outline) 45%, transparent);
+  }
+  .nav-row:last-child { border-bottom: 0; }
+  .nav-row:active { background: var(--surface-var); }
+  .circle-ic {
+    width: 42px; height: 42px; border-radius: 50%; display: grid; place-items: center; flex-shrink: 0;
+  }
+
+  /* Top Bar for Subscreens */
+  .top-bar {
+    background: var(--header-bg);
+    color: #fff;
+    padding: 8px 10px 10px;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-shrink: 0;
+  }
+  .top-bar h2 { font-size: 17.5px; font-weight: 600; flex: 1; }
+
+  /* Dialer Screen */
+  .dialer-top {
+    background: var(--header-bg); color: #fff; padding: 6px 8px;
+    display: flex; align-items: center; gap: 4px; flex-shrink: 0;
+  }
+  .dialer-top .title { flex: 1; text-align: center; font-size: 14px; font-weight: 600; }
+  .dialer-suggestions { flex: 1; overflow-y: auto; padding: 8px 14px; }
+  .number-box {
+    margin: 0 14px;
+    background: var(--surface);
+    border: 1px solid var(--outline);
+    border-radius: 20px;
+    padding: 10px 10px;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }
+  .number-display {
+    flex: 1; text-align: center; font-size: 26px; font-weight: 600; letter-spacing: 1px;
+    color: var(--text); min-height: 34px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  }
+  .number-hint { font-size: 12px; color: var(--text-var); font-weight: 400; letter-spacing: 0; }
+  .keypad-grid {
+    display: grid; grid-template-columns: repeat(3, 1fr); gap: 7px; padding: 8px 12px;
+  }
+  .dial-key {
+    height: 54px; border-radius: 28px; border: 0;
+    background: color-mix(in srgb, var(--surface-var) 80%, transparent);
+    color: var(--text);
+    display: flex; flex-direction: column; align-items: center; justify-content: center;
+    cursor: pointer; transition: transform .07s, background .1s;
+  }
+  .dial-key:active { transform: scale(0.96); background: color-mix(in srgb, var(--primary) 16%, var(--surface-var)); }
+  .dial-key .d { font-size: 22px; font-weight: 500; line-height: 1.05; }
+  .dial-key .l { font-size: 9.5px; font-weight: 600; color: var(--text-var); letter-spacing: 1px; }
+  .route-pills { display: flex; justify-content: center; gap: 6px; padding: 6px 12px; }
+  .call-btn-main {
+    margin: 6px auto 14px;
+    width: 126px; height: 54px; border-radius: 28px; border: 0;
+    background: #1DB954; color: #fff; font-size: 15px; font-weight: 700;
+    display: flex; align-items: center; justify-content: center; gap: 7px;
+    box-shadow: 0 6px 16px rgba(29,185,84,0.32); cursor: pointer;
+  }
+
+  /* Native In-Call Screen */
+  .incall-bg {
+    flex: 1;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: space-between;
+    padding: 22px 18px 20px;
+    background: radial-gradient(circle at 50% 18%, #0E335A 0%, #071426 70%);
+    color: #fff;
+  }
+  body:not(.dark) .incall-bg.light-call {
+    background: linear-gradient(180deg, #F9FAFB 0%, #EDF2F7 100%);
+    color: #141A21;
+  }
+  .call-avatar-ring {
+    width: 96px; height: 96px; border-radius: 50%;
+    background: rgba(31,111,235,0.20);
+    border: 2px solid rgba(31,111,235,0.45);
+    display: grid; place-items: center; font-size: 36px; font-weight: 700;
+  }
+  .ctrl-grid {
+    width: 100%;
+    display: grid;
+    grid-template-columns: repeat(4, 1fr);
+    gap: 14px 8px;
+    margin-bottom: 12px;
+  }
+  .ctrl-btn {
+    display: flex; flex-direction: column; align-items: center; gap: 6px;
+    border: 0; background: transparent; color: inherit; cursor: pointer;
+  }
+  .ctrl-circle {
+    width: 52px; height: 52px; border-radius: 50%;
+    background: rgba(255,255,255,0.12);
+    display: grid; place-items: center;
+    transition: background .15s;
+  }
+  .light-call .ctrl-circle { background: rgba(20,26,33,0.08); }
+  .ctrl-btn.on .ctrl-circle { background: #2864DC; color: #fff; }
+  .ctrl-lbl { font-size: 11px; opacity: 0.85; font-weight: 500; }
+  .incall-bottom {
+    width: 100%; display: flex; align-items: center; justify-content: space-between; padding: 4px 10px 6px;
+  }
+  .end-pill {
+    width: 118px; height: 58px; border-radius: 20px; border: 0;
+    background: #DE373B; color: #fff; display: grid; place-items: center; cursor: pointer;
+  }
+  .round-ctrl {
+    width: 58px; height: 58px; border-radius: 50%; border: 0;
+    background: rgba(255,255,255,0.12); color: inherit; display: grid; place-items: center; cursor: pointer;
+  }
+  .light-call .round-ctrl { background: rgba(20,26,33,0.08); }
+  .round-ctrl.on { background: #2864DC; color: #fff; }
+
+  /* Form Inputs */
+  .field {
+    width: 100%; padding: 10px 12px; border-radius: 14px;
+    border: 1px solid var(--outline); background: var(--bg); color: var(--text);
+    font-size: 13px; outline: 0;
+  }
+  .field:focus { border-color: var(--primary); }
+  .field-lbl { font-size: 11px; font-weight: 600; color: var(--text-var); margin-bottom: 4px; display: block; }
+  .primary-btn {
+    width: 100%; height: 48px; border-radius: 16px; border: 0;
+    background: var(--primary); color: #fff; font-size: 14px; font-weight: 700;
+    display: flex; align-items: center; justify-content: center; gap: 7px; cursor: pointer;
+  }
+
+  /* Toggle Switch */
+  .switch {
+    width: 42px; height: 24px; border-radius: 999px; background: var(--outline);
+    position: relative; cursor: pointer; flex-shrink: 0; transition: background .15s;
+  }
+  .switch.on { background: var(--primary); }
+  .switch::after {
+    content: ''; position: absolute; width: 18px; height: 18px; border-radius: 50%;
+    background: #fff; top: 3px; left: 3px; transition: transform .15s;
+  }
+  .switch.on::after { transform: translateX(18px); }
+
+  /* Modal / Sheet Overlay inside phone */
+  .modal-backdrop {
+    position: absolute; inset: 0; background: rgba(0,0,0,0.48);
+    display: none; align-items: center; justify-content: center; padding: 18px; z-index: 60;
+  }
+  .modal-backdrop.open { display: flex; }
+  .modal-card {
+    width: 100%; max-height: 86%; overflow-y: auto;
+    background: var(--surface); color: var(--text);
+    border-radius: 24px; padding: 18px; box-shadow: 0 20px 50px rgba(0,0,0,0.3);
+  }
+
+  /* BLF Grid */
+  .blf-grid { display: grid; grid-template-columns: repeat(2, 1fr); gap: 10px; padding: 14px; }
+  .blf-card {
+    background: var(--surface); border-radius: 18px; padding: 12px;
+    border: 1px solid color-mix(in srgb, var(--outline) 50%, transparent);
+    display: flex; flex-direction: column; gap: 6px;
+  }
+
+  /* Analytics Bars */
+  .bar-chart { display: flex; align-items: flex-end; justify-content: space-between; height: 110px; gap: 8px; padding-top: 10px; }
+  .bar-col { flex: 1; display: flex; flex-direction: column; align-items: center; gap: 4px; height: 100%; justify-content: flex-end; }
+  .bar-fill { width: 100%; max-width: 24px; border-radius: 8px 8px 3px 3px; background: var(--primary); min-height: 6px; }
+  .progress-track { height: 8px; background: var(--surface-var); border-radius: 999px; overflow: hidden; margin-top: 5px; }
+  .progress-fill { height: 100%; border-radius: 999px; background: var(--green); }
+
+  /* Toast */
+  .toast {
+    position: absolute; bottom: 82px; left: 50%; transform: translateX(-50%);
+    background: #1C232B; color: #fff; padding: 8px 14px; border-radius: 999px;
+    font-size: 12px; font-weight: 500; z-index: 80; opacity: 0; pointer-events: none;
+    transition: opacity .2s; white-space: nowrap; max-width: 90%; overflow: hidden; text-overflow: ellipsis;
+  }
+  .toast.show { opacity: 1; }
+</style>
+</head>
+<body>
+
+  <!-- Top Controls for Desktop Preview & Download -->
+  <div class="studio-bar">
+    <div class="studio-title">
+      <div class="studio-logo">C</div>
+      <div>
+        <div style="font-weight:700;font-size:14px;">CallerX — Android Compose UI Replica</div>
+        <div style="font-size:11px;color:var(--text-var);">SIM 1 · SIM 2 · SIP · AmarIP Live Balance · BLF · Analytics</div>
+      </div>
+    </div>
+    <div class="studio-controls">
+      <div class="palette-dots" id="paletteDots" title="Theme Color"></div>
+      <button class="pill-btn" id="btnDark" onclick="toggleDark()">🌙 Dark</button>
+      <button class="pill-btn" id="btnAmoled" onclick="toggleAmoled()">⬛ AMOLED</button>
+      <button class="pill-btn active" id="btnLang" onclick="toggleLang()">🌐 বাংলা / EN</button>
+      <button class="pill-btn" onclick="downloadHtml()" style="background:var(--green);color:#fff;border-color:var(--green);">⬇ Download HTML</button>
+    </div>
+  </div>
+
+  <!-- Quick Screen Jumpers -->
+  <div class="jump-bar">
+    <button class="pill-btn" onclick="goHomeTab('Calls')">📞 Calls</button>
+    <button class="pill-btn" onclick="goHomeTab('Favorites')">⭐ Favorites</button>
+    <button class="pill-btn" onclick="goHomeTab('Contacts')">👥 Contacts</button>
+    <button class="pill-btn" onclick="goHomeTab('Messages')">💬 Messages & SIP Chat</button>
+    <button class="pill-btn" onclick="goHomeTab('Settings')">⚙️ Settings (11 Groups)</button>
+    <button class="pill-btn" onclick="openScreen('dialer')">🔢 Dialer</button>
+    <button class="pill-btn" onclick="openScreen('call')">📲 In-Call UI</button>
+    <button class="pill-btn" onclick="openScreen('sip')">☁️ SIP & AmarIP Balance</button>
+    <button class="pill-btn" onclick="openScreen('sipform')">➕ Add SIP Form</button>
+    <button class="pill-btn" onclick="openScreen('blf')">🟢 BLF Board</button>
+    <button class="pill-btn" onclick="openScreen('analytics')">📊 Analytics & Budget</button>
+  </div>
+
+  <!-- Phone Container -->
+  <div class="phone-wrap" id="phone">
+
+    <!-- 1. HOME SCREEN (Calls / Favorites / Contacts / Messages / Settings) -->
+    <div class="screen active" id="screen-home">
+      <div class="status-bar" id="homeStatusBar">
+        <span>14:30</span>
+        <div class="status-icons">
+          <span>VoLTE</span>
+          <span>5G</span>
+          <span>86%</span>
+        </div>
+      </div>
+
+      <!-- HomeHeader (hidden on Settings tab, exact CallerX behaviour) -->
+      <div class="home-header" id="homeHeader">
+        <div class="hh-top">
+          <div style="min-width:0;flex:1;">
+            <div class="hh-title">CallerX</div>
+            <div class="hh-sub" id="hhSub">SIM 1 · SIM 2 · SIP</div>
+          </div>
+          <div class="hh-pills">
+            <button class="header-pill" onclick="refreshBalanceDemo()" title="Tap to refresh AmarIP balance">
+              <svg width="13" height="13" viewBox="0 0 24 24" fill="#9DF7C4"><path d="M21 18v1c0 1.1-.9 2-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h14c1.1 0 2 .9 2 2v1h-9a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2h9zm-9-2h10V8H12v8zm4-2.5c-.83 0-1.5-.67-1.5-1.5s.67-1.5 1.5-1.5 1.5.67 1.5 1.5-.67 1.5-1.5 1.5z"/></svg>
+              <span id="hdrBalance">৳142.50</span>
+            </button>
+            <button class="header-pill" onclick="openSipModal()">
+              <span class="dot-online"></span>
+              <span>AmarIP</span>
+            </button>
+          </div>
+        </div>
+        <div class="search-pill">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="currentColor" style="opacity:.6;"><path d="M15.5 14h-.79l-.28-.27A6.471 6.471 0 0 0 16 9.5 6.5 6.5 0 1 0 9.5 16c1.61 0 3.09-.59 4.23-1.57l.27.28v.79l5 4.99L20.49 19l-4.99-5zm-6 0C7.01 14 5 11.99 5 9.5S7.01 5 9.5 5 14 7.01 14 9.5 11.99 14 9.5 14z"/></svg>
+          <input id="searchInput" type="text" placeholder="Search name, number or T9" oninput="renderHomeTab()" />
+          <button class="icon-btn" onclick="openScreen('dialer')" title="Open keypad" style="width:32px;height:32px;">
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="currentColor"><path d="M12 19c-1.1 0-2 .9-2 2s.9 2 2 2 2-.9 2-2-.9-2-2-2zM6 1c-1.1 0-2 .9-2 2s.9 2 2 2 2-.9 2-2-.9-2-2-2zm0 6c-1.1 0-2 .9-2 2s.9 2 2 2 2-.9 2-2-.9-2-2-2zm0 6c-1.1 0-2 .9-2 2s.9 2 2 2 2-.9 2-2-.9-2-2-2zm12-8c1.1 0 2-.9 2-2s-.9-2-2-2-2 .9-2 2 .9 2 2 2zm-6 8c-1.1 0-2 .9-2 2s.9 2 2 2 2-.9 2-2-.9-2-2-2zm6 0c-1.1 0-2 .9-2 2s.9 2 2 2 2-.9 2-2-.9-2-2-2zm0-6c-1.1 0-2 .9-2 2s.9 2 2 2 2-.9 2-2-.9-2-2-2zm-6 0c-1.1 0-2 .9-2 2s.9 2 2 2 2-.9 2-2-.9-2-2-2zm0-6c-1.1 0-2 .9-2 2s.9 2 2 2 2-.9 2-2-.9-2-2-2z"/></svg>
+          </button>
+        </div>
+        <div class="recent-chips" id="recentChips">
+          <button class="r-chip" onclick="setQuery('Rean')">🕒 Rean</button>
+          <button class="r-chip" onclick="setQuery('017')">🕒 017</button>
+          <button class="r-chip" onclick="setQuery('Office')">🕒 Office</button>
+        </div>
+      </div>
+
+      <!-- Tab Content Area -->
+      <div class="scroll-body" id="homeBody"></div>
+
+      <!-- Dialer FAB -->
+      <button class="fab" id="homeFab" onclick="openScreen('dialer')" title="Dialer">
+        <svg width="24" height="24" viewBox="0 0 24 24" fill="#fff"><path d="M12 19c-1.1 0-2 .9-2 2s.9 2 2 2 2-.9 2-2-.9-2-2-2zM6 1c-1.1 0-2 .9-2 2s.9 2 2 2 2-.9 2-2-.9-2-2-2zm0 6c-1.1 0-2 .9-2 2s.9 2 2 2 2-.9 2-2-.9-2-2-2zm0 6c-1.1 0-2 .9-2 2s.9 2 2 2 2-.9 2-2-.9-2-2-2zm12-8c1.1 0 2-.9 2-2s-.9-2-2-2-2 .9-2 2 .9 2 2 2zm-6 8c-1.1 0-2 .9-2 2s.9 2 2 2 2-.9 2-2-.9-2-2-2zm6 0c-1.1 0-2 .9-2 2s.9 2 2 2 2-.9 2-2-.9-2-2-2zm0-6c-1.1 0-2 .9-2 2s.9 2 2 2 2-.9 2-2-.9-2-2-2zm-6 0c-1.1 0-2 .9-2 2s.9 2 2 2 2-.9 2-2-.9-2-2-2zm0-6c-1.1 0-2 .9-2 2s.9 2 2 2 2-.9 2-2-.9-2-2-2z"/></svg>
+      </button>
+
+      <!-- Bottom Navigation -->
+      <div class="bottom-nav" id="bottomNav"></div>
+    </div>
+
+    <!-- 2. DIALER SCREEN -->
+    <div class="screen" id="screen-dialer">
+      <div class="status-bar">
+        <span>14:30</span>
+        <div class="status-icons"><span>VoLTE</span><span>5G</span><span>86%</span></div>
+      </div>
+      <div class="dialer-top">
+        <button class="icon-btn" style="color:#fff;" onclick="openScreen('home')">
+          <svg width="20" height="20" viewBox="0 0 24 24" fill="currentColor"><path d="M20 11H7.83l5.59-5.59L12 4l-8 8 8 8 1.41-1.41L7.83 13H20v-2z"/></svg>
+        </button>
+        <div class="title">CallerX</div>
+        <button class="header-pill" onclick="refreshBalanceDemo()" style="padding:4px 9px;">
+          <svg width="12" height="12" viewBox="0 0 24 24" fill="#9DF7C4"><path d="M21 18v1c0 1.1-.9 2-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h14c1.1 0 2 .9 2 2v1h-9a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2h9zm-9-2h10V8H12v8z"/></svg>
+          <span id="dialerBalance">৳142.50</span>
+        </button>
+        <button class="icon-btn" style="color:#fff;" onclick="showToast(t('QR Scanner ready','কিউআর স্ক্যানার প্রস্তুত'))">
+          <svg width="19" height="19" viewBox="0 0 24 24" fill="currentColor"><path d="M3 11h8V3H3v8zm2-6h4v4H5V5zm8-2v8h8V3h-8zm6 6h-4V5h4v4zM3 21h8v-8H3v8zm2-6h4v4H5v-4zm13 2h-2v2h2v2h2v-4h-2zm-2-4h2v2h-2v-2zm4 0h2v2h-2v-2zm-2 4h2v2h-2v-2z"/></svg>
+        </button>
+      </div>
+      <div class="dialer-suggestions" id="dialSuggestions"></div>
+      <div class="number-box">
+        <button class="icon-btn" onclick="copyDial()" title="Copy">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="currentColor"><path d="M16 1H4c-1.1 0-2 .9-2 2v14h2V3h12V1zm3 4H8c-1.1 0-2 .9-2 2v14c0 1.1.9 2 2 2h11c1.1 0 2-.9 2-2V7c0-1.1-.9-2-2-2zm0 16H8V7h11v14z"/></svg>
+        </button>
+        <div class="number-display" id="dialDisplay" onclick="pasteDemo()">
+          <span class="number-hint" id="dialHint">Tap to paste or dial</span>
+        </div>
+        <button class="icon-btn" onclick="delDigit()" title="Backspace">
+          <svg width="19" height="19" viewBox="0 0 24 24" fill="currentColor"><path d="M22 3H7c-.69 0-1.23.35-1.59.88L0 12l5.41 8.11c.36.53.9.89 1.59.89h15c1.1 0 2-.9 2-2V5c0-1.1-.9-2-2-2zm-3 12.59L17.59 17 14 13.41 10.41 17 9 15.59 12.59 12 9 8.41 10.41 7 14 10.59 17.59 7 19 8.41 15.41 12 19 15.59z"/></svg>
+        </button>
+      </div>
+      <div class="keypad-grid" id="keypadGrid"></div>
+      <div class="route-pills" id="routePills"></div>
+      <button class="call-btn-main" onclick="startDemoCall(dialNumber || '01712345678')">
+        <svg width="20" height="20" viewBox="0 0 24 24" fill="#fff"><path d="M6.62 10.79c1.44 2.83 3.76 5.14 6.59 6.59l2.2-2.2c.27-.27.67-.36 1.02-.24 1.12.37 2.33.57 3.57.57.55 0 1 .45 1 1V20c0 .55-.45 1-1 1-9.39 0-17-7.61-17-17 0-.55.45-1 1-1h3.5c.55 0 1 .45 1 1 0 1.25.2 2.45.57 3.57.11.35.03.74-.25 1.02l-2.2 2.2z"/></svg>
+        <span id="callBtnLbl">Call</span>
+      </button>
+    </div>
+
+    <!-- 3. IN-CALL SCREEN (NativeCallScreen) -->
+    <div class="screen" id="screen-call">
+      <div class="status-bar call-light">
+        <span>14:32</span>
+        <div class="status-icons"><span>HD VoIP</span><span>86%</span></div>
+      </div>
+      <div class="incall-bg" id="inCallBg">
+        <div style="text-align:center;display:flex;flex-direction:column;align-items:center;gap:8px;margin-top:8px;">
+          <span class="tag-pill" style="background:rgba(30,170,98,0.22);color:#6EE7A8;font-size:10.5px;padding:4px 10px;">SIP VOIP · HD AUDIO · MOS 4.4</span>
+          <div class="call-avatar-ring" id="callAvatar">A</div>
+          <div style="font-size:24px;font-weight:700;margin-top:4px;" id="callPeerName">Ariful Islam</div>
+          <div style="font-size:13px;opacity:.75;" id="callPeerNum">+8801712345678</div>
+          <div style="font-size:15px;font-weight:600;color:#6EE7A8;" id="callTimer">01:24 · Connected</div>
+        </div>
+
+        <div style="width:100%;">
+          <div class="ctrl-grid" id="callCtrlGrid"></div>
+          <div class="incall-bottom">
+            <button class="end-pill" onclick="endDemoCall()">
+              <svg width="26" height="26" viewBox="0 0 24 24" fill="#fff"><path d="M12 9c-1.6 0-3.15.25-4.6.72v3.1c0 .39-.23.74-.56.9-.98.49-1.87 1.12-2.66 1.85-.18.18-.43.28-.7.28-.28 0-.53-.11-.71-.29L.29 13.08a.956.956 0 0 1-.29-.7c0-.28.11-.53.29-.71C3.34 8.78 7.46 7 12 7s8.66 1.78 11.71 4.67c.18.18.29.43.29.71 0 .28-.11.53-.29.71l-2.48 2.48c-.18.18-.43.29-.71.29-.27 0-.52-.11-.7-.28-.79-.74-1.69-1.36-2.67-1.85-.33-.16-.56-.5-.56-.9v-3.1C15.15 9.25 13.6 9 12 9z"/></svg>
+            </button>
+            <div style="display:flex;gap:14px;">
+              <button class="round-ctrl" id="btnMute" onclick="toggleCallCtrl('mute')">
+                <svg width="23" height="23" viewBox="0 0 24 24" fill="currentColor"><path d="M19 11h-1.7c0 .74-.16 1.43-.43 2.05l1.23 1.23c.56-.98.9-2.09.9-3.28zm-4.02.17c0-.06.02-.11.02-.17V5c0-1.66-1.34-3-3-3S9 3.34 9 5v.18l5.98 5.99zM4.27 3L3 4.27l6.01 6.01V11c0 1.66 1.33 3 2.99 3 .22 0 .44-.03.65-.08l1.66 1.66c-.71.33-1.5.52-2.31.52-2.76 0-5.3-2.1-5.3-5.1H5c0 3.41 2.72 6.23 6 6.72V21h2v-3.28c.91-.13 1.77-.45 2.54-.9L19.73 21 21 19.73 4.27 3z"/></svg>
+              </button>
+              <button class="round-ctrl" id="btnSpk" onclick="toggleCallCtrl('speaker')">
+                <svg width="23" height="23" viewBox="0 0 24 24" fill="currentColor"><path d="M3 9v6h4l5 5V4L7 9H3zm13.5 3c0-1.77-1.02-3.29-2.5-4.03v8.05c1.48-.73 2.5-2.25 2.5-4.02zM14 3.23v2.06c2.89.86 5 3.54 5 6.71s-2.11 5.85-5 6.71v2.06c4.01-.91 7-4.49 7-8.77s-2.99-7.86-7-8.77z"/></svg>
+              </button>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- 4. SIP ACCOUNTS SCREEN -->
+    <div class="screen" id="screen-sip">
+      <div class="status-bar"><span>14:30</span><div class="status-icons"><span>VoLTE</span><span>86%</span></div></div>
+      <div class="top-bar">
+        <button class="icon-btn" style="color:#fff;" onclick="goHomeTab('Settings')">
+          <svg width="20" height="20" viewBox="0 0 24 24" fill="currentColor"><path d="M20 11H7.83l5.59-5.59L12 4l-8 8 8 8 1.41-1.41L7.83 13H20v-2z"/></svg>
+        </button>
+        <h2 id="sipTitle">SIP Account</h2>
+      </div>
+      <div class="scroll-body" id="sipBody"></div>
+    </div>
+
+    <!-- 5. SIP FORM SCREEN -->
+    <div class="screen" id="screen-sipform">
+      <div class="status-bar"><span>14:30</span><div class="status-icons"><span>VoLTE</span><span>86%</span></div></div>
+      <div class="top-bar">
+        <button class="icon-btn" style="color:#fff;" onclick="openScreen('sip')">
+          <svg width="20" height="20" viewBox="0 0 24 24" fill="currentColor"><path d="M20 11H7.83l5.59-5.59L12 4l-8 8 8 8 1.41-1.41L7.83 13H20v-2z"/></svg>
+        </button>
+        <h2 id="sipFormTitle">Edit SIP Account</h2>
+      </div>
+      <div class="scroll-body" id="sipFormBody"></div>
+    </div>
+
+    <!-- 6. BLF EXTENSION BOARD SCREEN -->
+    <div class="screen" id="screen-blf">
+      <div class="status-bar"><span>14:30</span><div class="status-icons"><span>VoLTE</span><span>86%</span></div></div>
+      <div class="top-bar">
+        <button class="icon-btn" style="color:#fff;" onclick="goHomeTab('Settings')">
+          <svg width="20" height="20" viewBox="0 0 24 24" fill="currentColor"><path d="M20 11H7.83l5.59-5.59L12 4l-8 8 8 8 1.41-1.41L7.83 13H20v-2z"/></svg>
+        </button>
+        <h2 id="blfTitle">BLF Extension Board</h2>
+        <button class="icon-btn" style="color:#fff;" onclick="showToast(t('Presence refreshed','স্ট্যাটাস রিফ্রেশ হয়েছে'))">🔄</button>
+      </div>
+      <div class="scroll-body" id="blfBody"></div>
+    </div>
+
+    <!-- 7. CALL ANALYTICS & MONTHLY BUDGET SCREEN -->
+    <div class="screen" id="screen-analytics">
+      <div class="status-bar"><span>14:30</span><div class="status-icons"><span>VoLTE</span><span>86%</span></div></div>
+      <div class="top-bar">
+        <button class="icon-btn" style="color:#fff;" onclick="goHomeTab('Calls')">
+          <svg width="20" height="20" viewBox="0 0 24 24" fill="currentColor"><path d="M20 11H7.83l5.59-5.59L12 4l-8 8 8 8 1.41-1.41L7.83 13H20v-2z"/></svg>
+        </button>
+        <h2 id="anaTitle">Call Analytics & Budget</h2>
+      </div>
+      <div class="scroll-body" id="analyticsBody"></div>
+    </div>
+
+    <!-- 8. CONTACT DETAIL SCREEN -->
+    <div class="screen" id="screen-contact">
+      <div class="status-bar"><span>14:30</span><div class="status-icons"><span>VoLTE</span><span>86%</span></div></div>
+      <div class="top-bar">
+        <button class="icon-btn" style="color:#fff;" onclick="openScreen('home')">
+          <svg width="20" height="20" viewBox="0 0 24 24" fill="currentColor"><path d="M20 11H7.83l5.59-5.59L12 4l-8 8 8 8 1.41-1.41L7.83 13H20v-2z"/></svg>
+        </button>
+        <h2 id="contactTopTitle">Contact</h2>
+      </div>
+      <div class="scroll-body" id="contactDetailBody"></div>
+    </div>
+
+    <!-- 9. GENERIC SETTINGS SUBGROUP SCREEN -->
+    <div class="screen" id="screen-sub">
+      <div class="status-bar"><span>14:30</span><div class="status-icons"><span>VoLTE</span><span>86%</span></div></div>
+      <div class="top-bar">
+        <button class="icon-btn" style="color:#fff;" onclick="goHomeTab('Settings')">
+          <svg width="20" height="20" viewBox="0 0 24 24" fill="currentColor"><path d="M20 11H7.83l5.59-5.59L12 4l-8 8 8 8 1.41-1.41L7.83 13H20v-2z"/></svg>
+        </button>
+        <h2 id="subTitle">Settings</h2>
+      </div>
+      <div class="scroll-body" id="subBody"></div>
+    </div>
+
+    <!-- MODAL SHEET -->
+    <div class="modal-backdrop" id="modalBackdrop" onclick="if(event.target===this) closeModal()">
+      <div class="modal-card" id="modalCard"></div>
+    </div>
+
+    <!-- TOAST -->
+    <div class="toast" id="toast"></div>
+  </div>
+
+<script>
+const PALETTE = ['#087DB8','#16845B','#7053B5','#D47622','#C34F86','#455FC2','#168C8C','#CA4545','#68717D'];
+const AV_TINTS = ['#087DB8','#16845B','#7053B5','#D47622','#C34F86','#455FC2','#168C8C'];
+
+let state = {
+  lang: 'en', // 'en' | 'bn'
+  tab: 'Calls',
+  filter: 'All',
+  paletteIdx: 0,
+  dark: false,
+  amoled: false,
+  dialNumber: '',
+  dialRoute: 'Auto',
+  balance: '৳142.50',
+  balance2: '$12.40',
+  activeContactIdx: 0,
+  callMuted: false,
+  callSpeaker: false,
+  callHold: false,
+  callRec: false
+};
+
+const t = (en, bn) => state.lang === 'bn' ? bn : en;
+
+const CALLS = [
+  { name: 'Ariful Islam', num: '+8801712345678', source: 'SIP', type: 'out', dur: '2m 14s', time: '14:22', count: 2 },
+  { name: 'Rean Office', num: '1002', source: 'SIP', type: 'missed', dur: '0s', time: '13:45', count: 1 },
+  { name: 'Tasnim Akter', num: '+8801819876543', source: 'SIM 1', type: 'in', dur: '5m 40s', time: '12:18', count: 1 },
+  { name: 'Sabbir Rahman', num: '+8801911223344', source: 'SIM 2', type: 'missed', dur: '0s', time: '11:05', count: 3 },
+  { name: 'Support Desk', num: '1005', source: 'SIP', type: 'in', dur: '1m 08s', time: 'Yesterday', count: 1 },
+  { name: 'Nusrat Jahan', num: '+8801615556677', source: 'SIM 1', type: 'out', dur: '4m 12s', time: 'Yesterday', count: 1 }
+];
+
+const CONTACTS = [
+  { name: 'Ariful Islam', num: '+8801712345678', fav: true, tag: 'VIP', note: 'AmarIP SIP & Mobile' },
+  { name: 'Nusrat Jahan', num: '+8801615556677', fav: true, tag: 'Family', note: 'Prefers SIM 1' },
+  { name: 'Rean Office', num: '1002', fav: true, tag: 'Office', note: 'PBX Extension 1002' },
+  { name: 'Sabbir Rahman', num: '+8801911223344', fav: false, tag: 'Client', note: 'Call back after 5 PM' },
+  { name: 'Support Desk', num: '1005', fav: false, tag: 'PBX', note: 'IT Helpdesk' },
+  { name: 'Tasnim Akter', num: '+8801819876543', fav: false, tag: '', note: '' }
+];
+
+const SIP_THREADS = [
+  { peer: '1002', name: 'Rean Office', text: 'Meeting starts in 10 mins on extension 1002', out: false, time: '14:15' },
+  { peer: '1005', name: 'Support Desk', text: 'Ok, checking trunk latency now.', out: true, time: '12:50' }
+];
+
+const SMS_LIST = [
+  { sender: 'GP', text: 'Your remaining data pack is 2.4 GB valid till 12 Dec.' },
+  { sender: 'Tasnim Akter', text: 'Reached office safely, call me when free.' },
+  { sender: 'bKash', text: 'Cash In Tk 2,500.00 successful. Balance Tk 4,820.00.' }
+];
+
+const BLF_LIST = [
+  { ext: '1001', label: 'Reception', status: 'FREE' },
+  { ext: '1002', label: 'Rean Office', status: 'BUSY' },
+  { ext: '1003', label: 'Accounts', status: 'DND' },
+  { ext: '1005', label: 'Support Desk', status: 'FREE' },
+  { ext: '1008', label: 'Server Room', status: 'OFFLINE' }
+];
+
+const SETTINGS_GROUPS = [
+  { id: 'sip', tint: '#087DB8', icon: '☁️', en: ['SIP account & PBX', 'Account, BLF extensions, logs, forwarding'], bn: ['SIP অ্যাকাউন্ট ও PBX', 'অ্যাকাউন্ট, BLF এক্সটেনশন, লগ, ফরওয়ার্ডিং'] },
+  { id: 'calls', tint: '#16845B', icon: '📱', en: ['Calling & SIM', 'Default route, SIM 1/2, budget & analytics'], bn: ['কলিং ও SIM', 'ডিফল্ট রুট, SIM ১/২, বাজেট ও অ্যানালিটিক্স'] },
+  { id: 'audio', tint: '#168C8C', icon: '🎧', en: ['Audio & codec', 'Output, voice clarity, codecs, ringtone'], bn: ['অডিও ও কোডেক', 'আউটপুট, ভয়েস ক্লিয়ারিটি, কোডেক, রিংটোন'] },
+  { id: 'security', tint: '#CA4545', icon: '🛡️', en: ['Security & privacy', 'TLS, SRTP, call screening, blocked list'], bn: ['নিরাপত্তা ও গোপনীয়তা', 'TLS, SRTP, কল স্ক্রিনিং, ব্লক তালিকা'] },
+  { id: 'missed', tint: '#D47622', icon: '📼', en: ['Missed calls & voicemail', 'Auto-SMS, reply text, voicemail number'], bn: ['মিসড কল ও ভয়েসমেইল', 'অটো-SMS, উত্তর বার্তা, ভয়েসমেইল নম্বর'] },
+  { id: 'recordings', tint: '#7053B5', icon: '🎙️', en: ['Recording & quality', 'Auto record, saved recordings, quality'], bn: ['রেকর্ডিং ও কল মান', 'অটো রেকর্ড, সংরক্ষিত রেকর্ডিং, মান'] },
+  { id: 'backup', tint: '#16845B', icon: '⬆️', en: ['Backup & restore', 'Profile, cloud folder sync, encryption, restore'], bn: ['ব্যাকআপ ও রিস্টোর', 'প্রোফাইল, ক্লাউড ফোল্ডার সিঙ্ক, রিস্টোর'] },
+  { id: 'appearance', tint: '#C34F86', icon: '🎨', en: ['Appearance', 'Language, theme, dark mode, text size'], bn: ['ডিজাইন ও ভাষা', 'ভাষা, থিম, ডার্ক মোড, লেখার আকার'] },
+  { id: 'lock', tint: '#455FC2', icon: '🔒', en: ['App lock & call alerts', 'PIN, fingerprint, lock screen, alerts'], bn: ['অ্যাপ লক ও কল অ্যালার্ট', 'পিন, ফিঙ্গারপ্রিন্ট, লক স্ক্রিন, অ্যালার্ট'] },
+  { id: 'dialer', tint: '#087DB8', icon: '📞', en: ['Dialer & permissions', 'Default dialer, Android permissions, power'], bn: ['ডায়ালার ও অনুমতি', 'ডিফল্ট ডায়ালার, অনুমতি, ব্যাটারি'] },
+  { id: 'updates', tint: '#68717D', icon: '🔄', en: ['App updates & support', 'Updates, audio diagnostics, crash log'], bn: ['আপডেট ও সহায়তা', 'অ্যাপ আপডেট, অডিও ডায়াগনস্টিকস, ক্র্যাশ লগ'] }
+];
+
+function applyTheme() {
+  const c = PALETTE[state.paletteIdx];
+  document.documentElement.style.setProperty('--primary', c);
+  document.documentElement.style.setProperty('--header-bg', state.dark ? shadeHex(c, 0.72) : c);
+  document.body.classList.toggle('dark', state.dark);
+  document.body.classList.toggle('amoled', state.dark && state.amoled);
+  document.getElementById('btnDark').classList.toggle('active', state.dark);
+  document.getElementById('btnAmoled').classList.toggle('active', state.amoled);
+  document.getElementById('btnLang').innerText = state.lang === 'bn' ? '🌐 English / বাংলা' : '🌐 বাংলা / EN';
+  renderPaletteDots();
+  renderAllStaticTexts();
+  renderHomeTab();
+}
+
+function shadeHex(hex, f) {
+  const n = parseInt(hex.slice(1), 16);
+  const r = Math.round(((n >> 16) & 255) * f);
+  const g = Math.round(((n >> 8) & 255) * f);
+  const b = Math.round((n & 255) * f);
+  return `rgb(${r},${g},${b})`;
+}
+
+function renderPaletteDots() {
+  const el = document.getElementById('paletteDots');
+  el.innerHTML = PALETTE.map((c, i) => `<div class="p-dot ${i===state.paletteIdx?'active':''}" style="background:${c}" onclick="state.paletteIdx=${i};applyTheme()"></div>`).join('');
+}
+
+function toggleDark() { state.dark = !state.dark; if (!state.dark) state.amoled = false; applyTheme(); }
+function toggleAmoled() { if (!state.dark) state.dark = true; state.amoled = !state.amoled; applyTheme(); }
+function toggleLang() { state.lang = state.lang === 'en' ? 'bn' : 'en'; applyTheme(); }
+
+function renderAllStaticTexts() {
+  document.getElementById('searchInput').placeholder = t('Search name, number or T9', 'নাম, নম্বর বা T9 খুঁজুন');
+  document.getElementById('dialHint').innerText = t('Tap to paste or dial', 'পেস্ট বা ডায়াল করতে ট্যাপ করুন');
+  document.getElementById('callBtnLbl').innerText = t('Call', 'কল');
+  document.getElementById('sipTitle').innerText = t('SIP Account', 'SIP অ্যাকাউন্ট');
+  document.getElementById('blfTitle').innerText = t('BLF Office Board', 'BLF অফিস এক্সটেনশন');
+  document.getElementById('anaTitle').innerText = t('Call Analytics & Budget', 'কল অ্যানালিটিক্স ও বাজেট');
+  renderBottomNav();
+}
+
+function renderBottomNav() {
+  const items = [
+    ['Calls', t('Calls','কল'), '📞', 2],
+    ['Favorites', t('Favorites','প্রিয়'), '⭐', 0],
+    ['Contacts', t('Contacts','কন্টাক্ট'), '👥', 0],
+    ['Messages', t('Messages','মেসেজ'), '💬', 0],
+    ['Settings', t('Settings','সেটিংস'), '⚙️', 0]
+  ];
+  document.getElementById('bottomNav').innerHTML = items.map(([id, lbl, ic, badge]) => `
+    <button class="nav-item ${state.tab===id?'active':''}" onclick="goHomeTab('${id}')">
+      <div class="nav-pill">
+        <span style="font-size:16px;">${ic}</span>
+        ${badge && state.tab!=='Calls' ? `<span class="badge-count">${badge}</span>` : ''}
+      </div>
+      <span class="nav-lbl">${lbl}</span>
+    </button>
+  `).join('');
+}
+
+function openScreen(id) {
+  document.querySelectorAll('.screen').forEach(s => s.classList.remove('active'));
+  document.getElementById('screen-' + id).classList.add('active');
+  if (id === 'dialer') renderDialer();
+  if (id === 'call') renderInCall();
+  if (id === 'sip') renderSipAccounts();
+  if (id === 'sipform') renderSipForm();
+  if (id === 'blf') renderBlf();
+  if (id === 'analytics') renderAnalytics();
+}
+
+function goHomeTab(tab) {
+  state.tab = tab;
+  openScreen('home');
+  renderBottomNav();
+  renderHomeTab();
+}
+
+function setQuery(q) {
+  document.getElementById('searchInput').value = q;
+  renderHomeTab();
+}
+
+function avatarColor(name) {
+  let sum = 0; for (let i = 0; i < name.length; i++) sum += name.charCodeAt(i);
+  return AV_TINTS[sum % AV_TINTS.length];
+}
+
+function renderHomeTab() {
+  const hdr = document.getElementById('homeHeader');
+  const fab = document.getElementById('homeFab');
+  const body = document.getElementById('homeBody');
+  const q = document.getElementById('searchInput').value.trim().toLowerCase();
+
+  hdr.style.display = state.tab === 'Settings' ? 'none' : 'block';
+  fab.style.display = state.tab === 'Settings' ? 'none' : 'grid';
+  document.getElementById('homeStatusBar').style.background = state.tab === 'Settings' ? 'var(--primary)' : 'var(--header-bg)';
+
+  const subs = {
+    Calls: t('SIM 1 · SIM 2 · SIP', 'SIM ১ · SIM ২ · SIP'),
+    Favorites: t('Pinned quick-dial contacts', 'পিন করা প্রিয় কন্টাক্ট'),
+    Contacts: t('SIM 1 · SIM 2 · SIP · contacts', 'SIM ১ · SIM ২ · SIP · কন্টাক্ট'),
+    Messages: t('SIP Chat · SIM 1 · SIM 2 · SMS', 'SIP চ্যাট · SIM ১ · SIM ২ · SMS')
+  };
+  document.getElementById('hhSub').innerText = subs[state.tab] || '';
+
+  if (state.tab === 'Calls') {
+    const chips = [
+      ['All', t('All','সব')],
+      ['Missed', t('Missed · 2','মিসড · ২')],
+      ['Received', t('Received · 2','আগত · ২')],
+      ['Outgoing', t('Outgoing · 2','প্রেরিত · ২')],
+      ['SIP', 'SIP · 3'],
+      ['SIM 1', 'SIM 1 · 2'],
+      ['SIM 2', 'SIM 2 · 1']
+    ];
+    const filtered = CALLS.filter(c => {
+      const okFilter = state.filter === 'All' ||
+        (state.filter === 'Missed' && c.type === 'missed') ||
+        (state.filter === 'Received' && c.type === 'in') ||
+        (state.filter === 'Outgoing' && c.type === 'out') ||
+        c.source === state.filter;
+      return okFilter && (!q || c.name.toLowerCase().includes(q) || c.num.toLowerCase().includes(q));
+    });
+    body.innerHTML = `
+      <div class="filter-bar">
+        <div class="chips-scroll">
+          ${chips.map(([id, lbl]) => `<button class="f-chip ${state.filter===id?'selected':''}" onclick="state.filter='${id}';renderHomeTab()">${lbl}</button>`).join('')}
+        </div>
+        <button class="icon-btn" onclick="openScreen('analytics')" title="Analytics" style="color:var(--primary);">📊</button>
+        <button style="border:0;background:transparent;color:var(--primary);font-size:12px;font-weight:600;padding:4px 8px;cursor:pointer;" onclick="showToast(t('History cleared (demo)','কল লগ মুছে ফেলা হয়েছে'))">${t('Clear','মুছুন')}</button>
+      </div>
+      ${filtered.map((c, idx) => {
+        const tint = avatarColor(c.name);
+        const arrow = c.type === 'missed' ? `<span style="color:var(--red);">↙</span>` : c.type === 'in' ? `<span style="color:var(--green);">↙</span>` : `<span style="color:var(--primary);">↗</span>`;
+        return `
+          <div class="row-item" onclick="openContactByName('${c.name}')">
+            <div class="avatar" style="background:${tint}22;color:${tint};">${c.name[0]}</div>
+            <div class="row-main">
+              <div class="row-title-line">
+                <span class="row-name" style="${c.type==='missed'?'color:var(--red);':''}">${c.name}${c.count>1?` (${c.count})`:''}</span>
+                <span class="tag-pill ${c.source==='SIP'?'tag-sip':'tag-sim'}">${c.source}</span>
+              </div>
+              <div class="row-sub">${arrow} ${c.num} · ${c.time}${c.dur!=='0s'?' · '+c.dur:''}</div>
+            </div>
+            <button class="icon-btn" onclick="event.stopPropagation();startDemoCall('${c.num}','${c.name}')" style="color:var(--primary);">📞</button>
+          </div>`;
+      }).join('')}
+    `;
+  } else if (state.tab === 'Favorites') {
+    const favs = CONTACTS.filter(c => c.fav && (!q || c.name.toLowerCase().includes(q) || c.num.includes(q)));
+    body.innerHTML = `<div class="sec-title">${t('QUICK DIAL FAVORITES','প্রিয় কন্টাক্ট')}</div>` + favs.map(c => {
+      const tint = avatarColor(c.name);
+      return `
+        <div class="row-item" onclick="openContactByName('${c.name}')">
+          <div class="avatar" style="background:${tint}22;color:${tint};">${c.name[0]}</div>
+          <div class="row-main">
+            <div class="row-name">${c.name} ⭐</div>
+            <div class="row-sub">${c.num}</div>
+          </div>
+          <button class="icon-btn" onclick="event.stopPropagation();startDemoCall('${c.num}','${c.name}')" style="color:var(--primary);">📞</button>
+        </div>`;
+    }).join('');
+  } else if (state.tab === 'Contacts') {
+    const list = CONTACTS.filter(c => !q || c.name.toLowerCase().includes(q) || c.num.includes(q));
+    body.innerHTML = `<div class="sec-title">${t('ALL CONTACTS','সকল কন্টাক্ট')} (${list.length})</div>` + list.map(c => {
+      const tint = avatarColor(c.name);
+      return `
+        <div class="row-item" onclick="openContactByName('${c.name}')">
+          <div class="avatar" style="background:${tint}22;color:${tint};">${c.name[0]}</div>
+          <div class="row-main">
+            <div class="row-title-line">
+              <span class="row-name">${c.name}</span>
+              ${c.tag ? `<span class="tag-pill tag-sim">${c.tag}</span>` : ''}
+            </div>
+            <div class="row-sub">${c.num}</div>
+          </div>
+          <button class="icon-btn" onclick="event.stopPropagation();startDemoCall('${c.num}','${c.name}')" style="color:var(--primary);">📞</button>
+        </div>`;
+    }).join('');
+  } else if (state.tab === 'Messages') {
+    body.innerHTML = `
+      <div class="filter-bar">
+        <div class="chips-scroll">
+          <span class="f-chip selected">${t('All','সব')}</span>
+          <span class="f-chip">SIP (${SIP_THREADS.length})</span>
+          <span class="f-chip">SMS (${SMS_LIST.length})</span>
+        </div>
+      </div>
+      <div class="sec-title">${t('SIP CHAT (RFC 3428)','SIP চ্যাট')}</div>
+      ${SIP_THREADS.map(m => {
+        const tint = avatarColor(m.name);
+        return `
+          <div class="row-item" onclick="openSipChatModal('${m.peer}','${m.name}')">
+            <div class="avatar" style="background:${tint}22;color:${tint};">☁️</div>
+            <div class="row-main">
+              <div class="row-title-line"><span class="row-name">${m.name}</span><span class="tag-pill tag-sip">SIP</span></div>
+              <div class="row-sub">${m.out ? t('You: ','আপনি: ') : ''}${m.text}</div>
+            </div>
+            <button class="icon-btn" onclick="event.stopPropagation();startDemoCall('${m.peer}','${m.name}')" style="color:var(--primary);">📞</button>
+          </div>`;
+      }).join('')}
+      <div class="sec-title">${t('SMS INBOX','SMS ইনবক্স')}</div>
+      ${SMS_LIST.map(s => {
+        const tint = avatarColor(s.sender);
+        return `
+          <div class="row-item" onclick="showToast('${s.sender}')">
+            <div class="avatar" style="background:${tint}22;color:${tint};">${s.sender[0]}</div>
+            <div class="row-main">
+              <div class="row-name">${s.sender}</div>
+              <div class="row-sub">${s.text}</div>
+            </div>
+          </div>`;
+      }).join('')}
+    `;
+  } else if (state.tab === 'Settings') {
+    body.innerHTML = `
+      <div style="background:var(--primary);color:#fff;padding:14px 18px;">
+        <div style="font-size:21px;font-weight:700;">${t('Settings','সেটিংস')}</div>
+        <div style="font-size:11.5px;opacity:.85;margin-top:2px;">${t('Tap a group to open its options','যেকোনো গ্রুপে ট্যাপ করে সেটিংস দেখুন')}</div>
+      </div>
+      <div class="card">
+        ${SETTINGS_GROUPS.map(g => {
+          const [title, sub] = state.lang === 'bn' ? g.bn : g.en;
+          return `
+            <div class="nav-row" onclick="openSettingsGroup('${g.id}')">
+              <div class="circle-ic" style="background:${g.tint}20;color:${g.tint};font-size:18px;">${g.icon}</div>
+              <div class="row-main">
+                <div class="row-name">${title}</div>
+                <div class="row-sub">${sub}</div>
+              </div>
+              <span style="color:var(--text-var);font-size:18px;">›</span>
+            </div>`;
+        }).join('')}
+      </div>
+    `;
+  }
+}
+
+function openSettingsGroup(id) {
+  if (id === 'sip') { openScreen('sip'); return; }
+  const g = SETTINGS_GROUPS.find(x => x.id === id);
+  document.getElementById('subTitle').innerText = state.lang === 'bn' ? g.bn[0] : g.en[0];
+  const rowsByGroup = {
+    sip: [],
+    calls: [
+      [t('Default call route','ডিফল্ট কল রুট'), t('Ask every time','প্রতিবার জিজ্ঞাসা'), "showToast('Route picker')"],
+      [t('Smart prefix routing','স্মার্ট প্রিফিক্স রুট'), t('Auto-choose SIP or SIM by prefix','নম্বর অনুযায়ী স্বয়ংক্রিয় রুট'), "showToast('Routing Rules')"],
+      [t('Monthly minute budget & rates','মাসিক মিনিট বাজেট ও খরচ'), t('SIP 120/500m · SIM 45/200m','SIP ১২০/৫০০মি · SIM ৪৫/২০০মি'), "openScreen('analytics')"],
+      [t('Call analytics','কল অ্যানালিটিক্স'), t('7-day chart & SIP vs SIM usage','৭ দিনের চার্ট ও ব্যয় হিসাব'), "openScreen('analytics')"]
+    ],
+    audio: [
+      [t('Voice clarity & noise control','ভয়েস ক্লিয়ারিটি ও নয়েজ কন্ট্রোল'), t('Noise Clear · Echo cancel on','নয়েজ ক্লিয়ার · ইকো ক্যান্সেল চালু'), "showToast('Noise Clear active')"],
+      [t('Codec priority','কোডেক অগ্রাধিকার'), 'OPUS → G722 → PCMU → PCMA', "showToast('Codec order')"],
+      [t('Ringtone','রিংটোন'), t('Default phone ringtone','ডিফল্ট ফোনের রিংটোন'), "showToast('Ringtone picker')"]
+    ],
+    appearance: [
+      [t('Language / ভাষা','ভাষা / Language'), state.lang === 'bn' ? 'বাংলা (Bangla)' : 'English', 'toggleLang()'],
+      [t('Dark mode','ডার্ক মোড'), state.dark ? t('On','চালু') : t('Off','বন্ধ'), 'toggleDark()'],
+      [t('AMOLED black','AMOLED কালো'), state.amoled ? t('On · pure black','চালু · খাঁটি কালো') : t('Off','বন্ধ'), 'toggleAmoled()']
+    ]
+  };
+  const list = rowsByGroup[id] || [
+    [t('BLF office extension board','BLF অফিস এক্সটেনশন বোর্ড'), t('Live extension status','সহকর্মীদের এক্সটেনশন স্ট্যাটাস'), "openScreen('blf')"],
+    [t('Call analytics & budget','কল অ্যানালিটিক্স ও বাজেট'), t('Open detailed report','বিস্তারিত রিপোর্ট দেখুন'), "openScreen('analytics')"],
+    [t('Auto-sync notes & recordings','নোট ও রেকর্ডিং অটো-সিঙ্ক'), t('Syncs to backup folder automatically','ব্যাকআপ ফোল্ডারে স্বয়ংক্রিয় সেভ'), "showToast('Cloud Sync active')"]
+  ];
+  document.getElementById('subBody').innerHTML = `
+    ${id==='calls' || id==='sip' ? `<div style="padding:12px 16px 0;"><button class="primary-btn" onclick="openScreen('blf')">🟢 ${t('Open BLF Office Board','BLF অফিস বোর্ড খুলুন')}</button></div>` : ''}
+    <div class="card">
+      ${list.map(([title, sub, act]) => `
+        <div class="nav-row" onclick="${act}">
+          <div class="circle-ic" style="background:color-mix(in srgb,var(--primary) 13%,transparent);color:var(--primary);">●</div>
+          <div class="row-main"><div class="row-name">${title}</div><div class="row-sub">${sub}</div></div>
+          <span style="color:var(--text-var);font-size:18px;">›</span>
+        </div>`).join('')}
+    </div>
+  `;
+  openScreen('sub');
+}
+
+function renderSipAccounts() {
+  document.getElementById('sipBody').innerHTML = `
+    <div class="card" style="padding:14px;">
+      <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:8px;">
+        <div style="font-size:16px;font-weight:700;">${t('My SIP Accounts','আমার SIP অ্যাকাউন্ট')}</div>
+        <div style="display:flex;gap:6px;">
+          <button class="pill-btn" onclick="openScreen('sipform')">+ ${t('Add','যোগ')}</button>
+        </div>
+      </div>
+
+      <!-- Account 1: AmarIP -->
+      <div style="background:color-mix(in srgb,var(--primary) 8%,transparent);border-radius:18px;padding:12px;margin-bottom:10px;">
+        <div style="display:flex;align-items:center;gap:10px;">
+          <span style="font-size:18px;color:var(--green);">✔</span>
+          <div style="flex:1;min-width:0;">
+            <div style="font-weight:700;font-size:15px;">AmarIP</div>
+            <div style="font-size:12px;color:var(--text-var);">1001@sip.amarip.net</div>
+            <div style="font-size:11px;color:var(--green-text);font-weight:600;">${t('Connected · used for outgoing calls','সংযুক্ত · আউটগোয়িং কলে ব্যবহৃত')}</div>
+          </div>
+          <button class="icon-btn" onclick="openScreen('sipform')">✏️</button>
+        </div>
+        <div style="background:var(--surface);border-radius:12px;padding:8px 10px;margin-top:9px;display:flex;align-items:center;gap:8px;">
+          <span style="color:var(--green);font-size:16px;">💳</span>
+          <div style="flex:1;min-width:0;">
+            <div style="font-size:12.5px;font-weight:700;">${t('Balance','ব্যালেন্স')}: ${state.balance}</div>
+            <div style="font-size:10.5px;color:var(--text-var);">${t('Updated: just now','আপডেট: এইমাত্র')} · amarip.net</div>
+          </div>
+          <button class="icon-btn" onclick="refreshBalanceDemo()">🔄</button>
+          <button class="icon-btn" onclick="openPortalPreview('https://amarip.net/')">🌐</button>
+        </div>
+      </div>
+
+      <!-- Account 2: Custom Provider -->
+      <div style="background:color-mix(in srgb,var(--primary) 4%,transparent);border-radius:18px;padding:12px;">
+        <div style="display:flex;align-items:center;gap:10px;">
+          <span style="font-size:18px;color:var(--amber);">☁️</span>
+          <div style="flex:1;min-width:0;">
+            <div style="font-weight:700;font-size:15px;">Global VoIP</div>
+            <div style="font-size:12px;color:var(--text-var);">8809612@pbx.globalvoip.com</div>
+            <div style="font-size:11px;color:var(--text-var);">${t('Ready','প্রস্তুত')}</div>
+          </div>
+          <button class="icon-btn" onclick="openScreen('sipform')">✏️</button>
+        </div>
+        <div style="background:var(--surface);border-radius:12px;padding:8px 10px;margin-top:9px;display:flex;align-items:center;gap:8px;">
+          <span style="color:var(--green);font-size:16px;">💳</span>
+          <div style="flex:1;min-width:0;">
+            <div style="font-size:12.5px;font-weight:700;">${t('Balance','ব্যালেন্স')}: ${state.balance2}</div>
+            <div style="font-size:10.5px;color:var(--text-var);">${t('Updated: 4m ago','আপডেট: ৪ মি. আগে')} · billing.globalvoip.com</div>
+          </div>
+          <button class="icon-btn" onclick="refreshBalanceDemo()">🔄</button>
+          <button class="icon-btn" onclick="openPortalPreview('https://billing.globalvoip.com')">🌐</button>
+        </div>
+      </div>
+    </div>
+    <div style="padding:4px 16px;display:flex;gap:8px;">
+      <button class="pill-btn" onclick="openScreen('blf')">🟢 ${t('BLF Extension Board','BLF এক্সটেনশন বোর্ড')}</button>
+      <button class="pill-btn" onclick="showToast(t('Live SIP Logs opened','লাইভ SIP লগ'))">📄 ${t('Live SIP Logs','SIP লগ')}</button>
+    </div>
+  `;
+}
+
+function renderSipForm() {
+  document.getElementById('sipFormTitle').innerText = t('Edit SIP Account', 'SIP অ্যাকাউন্ট এডিট');
+  document.getElementById('sipFormBody').innerHTML = `
+    <div class="card" style="padding:16px;display:flex;flex-direction:column;gap:11px;">
+      <div><label class="field-lbl">${t('Account Name *','অ্যাকাউন্টের নাম *')}</label><input class="field" value="AmarIP" /></div>
+      <div style="display:flex;gap:8px;">
+        <div style="flex:1;"><label class="field-lbl">${t('Username *','ইউজারনেম *')}</label><input class="field" value="1001" /></div>
+        <div style="flex:1;"><label class="field-lbl">${t('Password *','পাসওয়ার্ড *')}</label><input class="field" type="password" value="••••••••" /></div>
+      </div>
+      <div style="display:flex;gap:8px;">
+        <div style="flex:2;"><label class="field-lbl">${t('SIP Domain / IP *','SIP ডোমেইন / IP *')}</label><input class="field" value="sip.amarip.net" /></div>
+        <div style="flex:1;"><label class="field-lbl">Port</label><input class="field" value="5060" /></div>
+      </div>
+      <div style="display:flex;gap:6px;">
+        <span class="f-chip selected">UDP</span><span class="f-chip">TCP</span><span class="f-chip">TLS</span><span class="f-chip">WSS</span>
+      </div>
+      <hr style="border:0;border-top:1px solid var(--outline);margin:2px 0;" />
+      <div>
+        <div style="font-size:13.5px;font-weight:700;">💳 ${t('Live Balance Website (AmarIP or Any Company)','লাইভ ব্যালেন্স ওয়েবসাইট (AmarIP বা যেকোনো কোম্পানি)')}</div>
+        <div style="font-size:11px;color:var(--text-var);margin-top:2px;">${t('Shows your balance directly in CallerX without opening a browser','ওয়েবসাইটে না ঢুকেই অ্যাপের ভেতরে সরাসরি ব্যালেন্স দেখাবে')}</div>
+      </div>
+      <div style="display:flex;gap:6px;">
+        <button class="f-chip selected" onclick="document.getElementById('fPortalUrl').value='https://amarip.net/'">🌐 AmarIP (amarip.net)</button>
+      </div>
+      <div>
+        <label class="field-lbl">${t('Balance Portal Website URL','ব্যালেন্স পোর্টাল ওয়েবসাইট URL')}</label>
+        <input class="field" id="fPortalUrl" value="https://amarip.net/" placeholder="https://amarip.net/ or any company URL" />
+      </div>
+      <button class="primary-btn" onclick="openScreen('sip');showToast(t('Saved & refreshing balance…','সেভ হয়েছে · ব্যালেন্স রিফ্রেশ হচ্ছে…'))">✔ ${t('Save & Connect SIP','সেভ ও কানেক্ট করুন')}</button>
+    </div>
+  `;
+}
+
+function renderDialer() {
+  const disp = document.getElementById('dialDisplay');
+  disp.innerHTML = state.dialNumber ? state.dialNumber : `<span class="number-hint">${t('Tap to paste or dial','পেস্ট বা ডায়াল করতে ট্যাপ করুন')}</span>`;
+  document.getElementById('dialerBalance').innerText = state.balance;
+
+  const sugg = state.dialNumber.length >= 2
+    ? CONTACTS.filter(c => c.name.toLowerCase().includes(state.dialNumber.toLowerCase()) || c.num.includes(state.dialNumber)).slice(0,3)
+    : [];
+  document.getElementById('dialSuggestions').innerHTML = sugg.map(c => `
+    <div class="row-item" style="border-radius:14px;border:0;" onclick="state.dialNumber='${c.num}';renderDialer()">
+      <div class="avatar" style="width:36px;height:36px;font-size:14px;background:${avatarColor(c.name)}22;color:${avatarColor(c.name)};">${c.name[0]}</div>
+      <div class="row-main"><div class="row-name" style="font-size:14px;">${c.name}</div><div class="row-sub">${c.num}</div></div>
+      <button class="icon-btn" onclick="event.stopPropagation();startDemoCall('${c.num}','${c.name}')" style="color:var(--primary);">📞</button>
+    </div>`).join('');
+
+  const keys = [['1','📼'],['2','ABC'],['3','DEF'],['4','GHI'],['5','JKL'],['6','MNO'],['7','PQRS'],['8','TUV'],['9','WXYZ'],['*',''],['0','+'],['#','']];
+  document.getElementById('keypadGrid').innerHTML = keys.map(([d,l]) => `
+    <button class="dial-key" onclick="addDigit('${d}')">
+      <span class="d">${d}</span>
+      <span class="l">${l}</span>
+    </button>`).join('');
+
+  document.getElementById('routePills').innerHTML = ['Auto','SIP','SIM 1','SIM 2'].map(r => `
+    <button class="f-chip ${state.dialRoute===r?'selected':''}" onclick="state.dialRoute='${r}';renderDialer()">${r}</button>`).join('');
+}
+
+function addDigit(d) { state.dialNumber += d; renderDialer(); }
+function delDigit() { state.dialNumber = state.dialNumber.slice(0,-1); renderDialer(); }
+function copyDial() { if (state.dialNumber) showToast(t('Copied ','কপি হয়েছে ') + state.dialNumber); }
+function pasteDemo() { if (!state.dialNumber) { state.dialNumber = '+8801712345678'; renderDialer(); } }
+
+function startDemoCall(num, name) {
+  document.getElementById('callPeerNum').innerText = num || '+8801712345678';
+  document.getElementById('callPeerName').innerText = name || num || 'Ariful Islam';
+  document.getElementById('callAvatar').innerText = (name || num || 'A')[0].toUpperCase();
+  openScreen('call');
+}
+function endDemoCall() {
+  goHomeTab('Calls');
+  showToast(t('Call ended · refreshing AmarIP balance…','কল শেষ · AmarIP ব্যালেন্স আপডেট হচ্ছে…'));
+}
+
+function renderInCall() {
+  const ctrls = [
+    ['keypad','🔢',t('Keypad','কীপ্যাড'),false],
+    ['hold','⏸️',t('Hold','হোল্ড'),state.callHold],
+    ['add','➕',t('Add call','কল যোগ'),false],
+    ['transfer','↪️',t('Transfer','ট্রান্সফার'),false],
+    ['park','🅿️',t('Park','পার্ক'),false],
+    ['rec','⏺️',t('Record','রেকর্ড'),state.callRec],
+    ['video','📹',t('Video','ভিডিও'),false],
+    ['note','📝',t('Note','নোট'),false]
+  ];
+  document.getElementById('callCtrlGrid').innerHTML = ctrls.map(([id, ic, lbl, on]) => `
+    <button class="ctrl-btn ${on?'on':''}" onclick="toggleCallCtrl('${id}')">
+      <div class="ctrl-circle"><span style="font-size:19px;">${ic}</span></div>
+      <span class="ctrl-lbl">${lbl}</span>
+    </button>`).join('');
+  document.getElementById('btnMute').classList.toggle('on', state.callMuted);
+  document.getElementById('btnSpk').classList.toggle('on', state.callSpeaker);
+}
+
+function toggleCallCtrl(id) {
+  if (id === 'mute') state.callMuted = !state.callMuted;
+  if (id === 'speaker') state.callSpeaker = !state.callSpeaker;
+  if (id === 'hold') state.callHold = !state.callHold;
+  if (id === 'rec') state.callRec = !state.callRec;
+  renderInCall();
+}
+
+function openContactByName(name) {
+  const c = CONTACTS.find(x => x.name === name) || CONTACTS[0];
+  document.getElementById('contactTopTitle').innerText = c.name;
+  const tint = avatarColor(c.name);
+  document.getElementById('contactDetailBody').innerHTML = `
+    <div style="display:flex;flex-direction:column;align-items:center;padding:22px 16px 12px;">
+      <div class="avatar" style="width:78px;height:78px;font-size:28px;background:${tint}22;color:${tint};">${c.name[0]}</div>
+      <div style="font-size:21px;font-weight:700;margin-top:10px;">${c.name}</div>
+      <div style="font-size:13px;color:var(--text-var);margin-top:2px;">${c.num}</div>
+      <div style="display:flex;gap:14px;margin-top:16px;">
+        <button class="pill-btn active" onclick="startDemoCall('${c.num}','${c.name}')">📞 ${t('Call','কল')}</button>
+        <button class="pill-btn" onclick="openSipChatModal('${c.num}','${c.name}')">☁️ ${t('SIP Chat','SIP চ্যাট')}</button>
+        <button class="pill-btn" onclick="showToast(t('Custom ringtone & color','কাস্টম রিংটোন ও রঙ'))">🎨 ${t('Style','স্টাইল')}</button>
+      </div>
+    </div>
+    <div class="card">
+      <div class="nav-row"><div class="row-main"><div class="row-name">${t('Notes','নোট')}</div><div class="row-sub">${c.note || t('No notes yet','কোনো নোট নেই')}</div></div></div>
+      <div class="nav-row"><div class="row-main"><div class="row-name">${t('Tag','ট্যাগ')}</div><div class="row-sub">${c.tag || 'General'}</div></div></div>
+    </div>
+  `;
+  openScreen('contact');
+}
+
+function renderBlf() {
+  const badgeStyle = st => st === 'FREE' ? 'background:rgba(30,170,98,.15);color:#1E7E52;'
+    : st === 'BUSY' ? 'background:rgba(214,69,69,.15);color:#D64545;'
+    : st === 'DND' ? 'background:rgba(212,118,34,.15);color:#D47622;'
+    : 'background:rgba(128,128,128,.15);color:var(--text-var);';
+  document.getElementById('blfBody').innerHTML = `
+    <div style="padding:12px 16px 0;font-size:12px;color:var(--text-var);">${t('Live presence for office PBX extensions','অফিস PBX এক্সটেনশনের লাইভ অবস্থা')}</div>
+    <div class="blf-grid">
+      ${BLF_LIST.map(b => `
+        <div class="blf-card">
+          <div style="display:flex;justify-content:space-between;align-items:center;">
+            <strong style="font-size:15px;">${b.ext}</strong>
+            <span class="tag-pill" style="${badgeStyle(b.status)}">${b.status}</span>
+          </div>
+          <div style="font-size:12.5px;color:var(--text-var);">${b.label}</div>
+          <button class="pill-btn" style="justify-content:center;margin-top:4px;" onclick="startDemoCall('${b.ext}','${b.label}')">📞 ${t('Call','কল')}</button>
+        </div>`).join('')}
+    </div>
+  `;
+}
+
+function renderAnalytics() {
+  const days = [['Mon',32],['Tue',58],['Wed',44],['Thu',88],['Fri',70],['Sat',40],['Sun',96]];
+  document.getElementById('analyticsBody').innerHTML = `
+    <div class="card" style="padding:16px;">
+      <div style="display:flex;justify-content:space-between;align-items:center;">
+        <div>
+          <div style="font-size:14.5px;font-weight:700;">💳 ${t('Monthly Minute Budget','মাসিক মিনিট বাজেট')}</div>
+          <div style="font-size:11px;color:var(--text-var);">${t('Live AmarIP balance','লাইভ AmarIP ব্যালেন্স')}: ${state.balance}</div>
+        </div>
+        <span class="tag-pill tag-sip">${t('Active','সক্রিয়')}</span>
+      </div>
+      <div style="margin-top:12px;font-size:12.5px;">SIP: <strong>120 / 500 min</strong> · ৳ 60.00</div>
+      <div class="progress-track"><div class="progress-fill" style="width:24%;"></div></div>
+      <div style="margin-top:10px;font-size:12.5px;">SIM: <strong>45 / 200 min</strong> · ৳ 54.00</div>
+      <div class="progress-track"><div class="progress-fill" style="width:22%;background:var(--primary);"></div></div>
+    </div>
+    <div class="card" style="padding:16px;">
+      <div style="font-size:14.5px;font-weight:700;">📊 ${t('Last 7 Days Calls','গত ৭ দিনের কল')}</div>
+      <div class="bar-chart">
+        ${days.map(([d,h]) => `<div class="bar-col"><div class="bar-fill" style="height:${h}%;"></div><span style="font-size:10px;color:var(--text-var);">${d}</span></div>`).join('')}
+      </div>
+    </div>
+  `;
+}
+
+function openSipModal() {
+  document.getElementById('modalCard').innerHTML = `
+    <div style="font-size:18px;font-weight:700;">AmarIP</div>
+    <div style="color:var(--green-text);font-weight:600;font-size:13px;margin-top:4px;">● ${t('Online · registered','অনলাইন · রেজিস্টার্ড')}</div>
+    <div style="font-size:12px;color:var(--text-var);margin-top:4px;">1001@sip.amarip.net:5060 · UDP</div>
+    <div style="background:color-mix(in srgb,var(--primary) 9%,transparent);border-radius:14px;padding:10px 12px;margin-top:10px;">
+      <div style="display:flex;justify-content:space-between;align-items:center;">
+        <strong>💳 ${t('Balance','ব্যালেন্স')}: ${state.balance}</strong>
+        <button class="pill-btn" onclick="refreshBalanceDemo()">${t('Refresh','রিফ্রেশ')}</button>
+      </div>
+      <div style="font-size:11px;color:var(--text-var);margin-top:4px;">${t('Updated: just now','আপডেট: এইমাত্র')} · https://amarip.net/</div>
+    </div>
+    <div style="display:flex;justify-content:flex-end;gap:8px;margin-top:14px;">
+      <button class="pill-btn" onclick="closeModal()">${t('Close','বন্ধ')}</button>
+      <button class="pill-btn active" onclick="closeModal();openScreen('sip')">${t('Manage accounts','অ্যাকাউন্ট পরিচালনা')}</button>
+    </div>
+  `;
+  document.getElementById('modalBackdrop').classList.add('open');
+}
+
+function openSipChatModal(peer, name) {
+  document.getElementById('modalCard').innerHTML = `
+    <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px;">
+      <div><strong>${name}</strong> <span class="tag-pill tag-sip">SIP</span><div style="font-size:11px;color:var(--text-var);">sip:${peer}@sip.amarip.net</div></div>
+      <button class="icon-btn" onclick="closeModal()">✕</button>
+    </div>
+    <div style="display:flex;flex-direction:column;gap:8px;margin:10px 0;">
+      <div style="align-self:flex-start;background:var(--surface-var);padding:8px 12px;border-radius:14px;font-size:13px;max-width:82%;">Meeting starts in 10 mins on extension ${peer}</div>
+      <div style="align-self:flex-end;background:var(--primary);color:#fff;padding:8px 12px;border-radius:14px;font-size:13px;max-width:82%;">Got it, joining right away! ✓</div>
+    </div>
+    <div style="display:flex;gap:8px;margin-top:10px;">
+      <input class="field" placeholder="${t('Type SIP message…','SIP মেসেজ লিখুন…')}" />
+      <button class="pill-btn active" onclick="showToast(t('SIP message sent','SIP মেসেজ পাঠানো হয়েছে'));closeModal()">➤</button>
+    </div>
+  `;
+  document.getElementById('modalBackdrop').classList.add('open');
+}
+
+function openPortalPreview(url) {
+  document.getElementById('modalCard').innerHTML = `
+    <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;">
+      <div><strong>${t('SIP Web Portal','SIP ওয়েব পোর্টাল')}</strong><div style="font-size:11px;color:var(--text-var);">${url}</div></div>
+      <button class="icon-btn" onclick="closeModal()">✕</button>
+    </div>
+    <div style="background:var(--surface-var);border-radius:14px;padding:16px;text-align:center;">
+      <div style="font-size:13px;font-weight:700;margin-bottom:6px;">Semux — VoIP Gateway Panel</div>
+      <div style="font-size:22px;font-weight:800;color:var(--green);margin:8px 0;">${state.balance}</div>
+      <div style="font-size:11.5px;color:var(--text-var);">${t('Auto-synced to CallerX Home & Dialer headers','CallerX হোম ও ডায়ালারে স্বয়ংক্রিয়ভাবে দেখানো হয়')}</div>
+    </div>
+  `;
+  document.getElementById('modalBackdrop').classList.add('open');
+}
+
+function closeModal() { document.getElementById('modalBackdrop').classList.remove('open'); }
+
+function refreshBalanceDemo() {
+  showToast(t('Refreshing balance from amarip.net…','amarip.net থেকে ব্যালেন্স রিফ্রেশ হচ্ছে…'));
+  setTimeout(() => {
+    document.getElementById('hdrBalance').innerText = state.balance;
+    document.getElementById('dialerBalance').innerText = state.balance;
+    showToast(t('Balance updated: ','ব্যালেন্স আপডেট হয়েছে: ') + state.balance);
+  }, 500);
+}
+
+function showToast(msg) {
+  const el = document.getElementById('toast');
+  el.innerText = msg;
+  el.classList.add('show');
+  clearTimeout(window.__toastT);
+  window.__toastT = setTimeout(() => el.classList.remove('show'), 2200);
+}
+
+function downloadHtml() {
+  const blob = new Blob([document.documentElement.outerHTML], { type: 'text/html;charset=utf-8' });
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob);
+  a.download = 'CallerX-UI.html';
+  a.click();
+  URL.revokeObjectURL(a.href);
+}
+
+applyTheme();
+</script>
+</body>
+</html>

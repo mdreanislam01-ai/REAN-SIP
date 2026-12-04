@@ -5,6 +5,8 @@
 <resources>
     <string name="app_name">CallerX</string>
     <string name="callerx_widget_desc">SIP স্ট্যাটাস, ডায়ালপ্যাড, স্পিড ডায়াল ও ভয়েসমেইল শর্টকাট।</string>
+    <string name="callerx_fav_widget_label">CallerX প্রিয় কন্টাক্ট</string>
+    <string name="callerx_fav_widget_desc">এক ট্যাপে প্রিয় কন্টাক্টদের কল করার শর্টকাট উইজেট।</string>
     <string name="callerx_tile_label">CallerX ডায়ালপ্যাড</string>
     <string name="shortcut_dialpad">নতুন SIP কল</string>
     <string name="shortcut_voicemail">ভয়েসমেইল</string>
