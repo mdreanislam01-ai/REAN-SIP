@@ -6743,7 +6743,8 @@ private fun NativeCallScreen(
                                 Box(
                                     Modifier
                                         .width(2.2.dp)
-                                        .height((baseH * scale).dp)
+                                        .height(baseH.dp)
+                                        .graphicsLayer { scaleY = scale }
                                         .clip(RoundedCornerShape(2.dp))
                                         .background(accent.copy(alpha = if (eqActive) 1f else 0.5f))
                                 )
@@ -7088,45 +7089,42 @@ private fun NativeCallScreen(
                     }
                 }
 
-                /* 7-bar Live Mini Waveform underneath Orb */
-                AnimatedVisibility(
-                    visible = !expanded && !incoming,
-                    enter = fadeIn(tween(250)) + expandVertically(),
-                    exit = fadeOut(tween(200)) + shrinkVertically()
+                /* 7-bar Live Mini Waveform underneath Orb (fixed height slot + GPU scaleY so zero layout jitter) */
+                val waveAlpha by animateFloatAsState(if (!expanded && !incoming) 1f else 0f, tween(200), label = "waveAlpha")
+                Row(
+                    Modifier
+                        .padding(top = 8.dp)
+                        .height(22.dp)
+                        .graphicsLayer { alpha = waveAlpha },
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
-                    Row(
-                        Modifier.padding(top = 8.dp).height(22.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(4.dp)
-                    ) {
-                        val barHeights = listOf(8f, 15f, 20f, 12f, 18f, 10f, 14f)
-                        val barOffsets = listOf(0f, 0.78f, 1.57f, 2.35f, 1.05f, 1.83f, 0.52f)
-                        val waveLive = !activity.muted && !hold && callPhase == "active"
-                        barHeights.forEachIndexed { idx, maxH ->
-                            val frac = if (waveLive) {
-                                0.32f + 0.68f * ((sin(waveCycle + barOffsets[idx]) + 1f) * 0.5f)
-                            } else 0.22f
-                            Box(
-                                Modifier
-                                    .width(3.dp)
-                                    .height((maxH * frac).dp)
-                                    .clip(RoundedCornerShape(999.dp))
-                                    .background(accent.copy(alpha = if (waveLive) 0.72f else 0.30f))
-                            )
-                        }
+                    val barHeights = listOf(8f, 15f, 20f, 12f, 18f, 10f, 14f)
+                    val barOffsets = listOf(0f, 0.78f, 1.57f, 2.35f, 1.05f, 1.83f, 0.52f)
+                    val waveLive = !activity.muted && !hold && callPhase == "active"
+                    barHeights.forEachIndexed { idx, maxH ->
+                        val frac = if (waveLive) {
+                            0.32f + 0.68f * ((sin(waveCycle + barOffsets[idx]) + 1f) * 0.5f)
+                        } else 0.22f
+                        Box(
+                            Modifier
+                                .width(3.dp)
+                                .height(maxH.dp)
+                                .graphicsLayer { scaleY = frac }
+                                .clip(RoundedCornerShape(999.dp))
+                                .background(accent.copy(alpha = if (waveLive) 0.72f else 0.30f))
+                        )
                     }
                 }
             }
 
-            /* Collapsible Floating Glass Control Dock */
+            /* Collapsible Floating Glass Control Dock (single clean expansion animation, no fighting animateContentSize) */
             Surface(
                 shape = RoundedCornerShape(topStart = 32.dp, topEnd = 32.dp),
                 color = dockBg,
                 border = BorderStroke(1.dp, outline),
                 shadowElevation = 16.dp,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .animateContentSize(tween(320, easing = FastOutSlowInEasing))
+                modifier = Modifier.fillMaxWidth()
             ) {
                 Column(
                     Modifier
@@ -7190,15 +7188,20 @@ private fun NativeCallScreen(
                             }
                         }
                     } else {
-                        /* Handle / Chevron Pill (tap or swipe up/down) */
+                        /* Handle / Chevron Pill (clean tap or vertical swipe up/down without double-triggering) */
                         Column(
                             Modifier
                                 .fillMaxWidth()
-                                .pointerInput(expanded) {
-                                    detectVerticalDragGestures { _, dragAmount ->
-                                        if (dragAmount < -18f) expanded = true
-                                        else if (dragAmount > 18f) { expanded = false; subPanel = null }
-                                    }
+                                .pointerInput(Unit) {
+                                    var totalDrag = 0f
+                                    detectVerticalDragGestures(
+                                        onDragStart = { totalDrag = 0f },
+                                        onVerticalDrag = { _, dragAmount -> totalDrag += dragAmount },
+                                        onDragEnd = {
+                                            if (totalDrag < -36f) expanded = true
+                                            else if (totalDrag > 36f) { expanded = false; subPanel = null }
+                                        }
+                                    )
                                 }
                                 .clickable(
                                     interactionSource = remember { MutableInteractionSource() },
@@ -7207,7 +7210,7 @@ private fun NativeCallScreen(
                                     expanded = !expanded
                                     if (!expanded) subPanel = null
                                 }
-                                .padding(top = 4.dp, bottom = 10.dp),
+                                .padding(top = 6.dp, bottom = 12.dp),
                             horizontalAlignment = Alignment.CenterHorizontally,
                             verticalArrangement = Arrangement.spacedBy(4.dp)
                         ) {
@@ -7231,10 +7234,16 @@ private fun NativeCallScreen(
                         /* Expandable Drawer Area */
                         AnimatedVisibility(
                             visible = expanded,
-                            enter = expandVertically(tween(340, easing = FastOutSlowInEasing)) + fadeIn(tween(260)),
-                            exit = shrinkVertically(tween(280, easing = FastOutSlowInEasing)) + fadeOut(tween(200))
+                            enter = expandVertically(tween(240, easing = FastOutSlowInEasing)) + fadeIn(tween(200)),
+                            exit = shrinkVertically(tween(200, easing = FastOutSlowInEasing)) + fadeOut(tween(160))
                         ) {
-                            Column(Modifier.fillMaxWidth().padding(bottom = 18.dp)) {
+                            Column(
+                                Modifier
+                                    .fillMaxWidth()
+                                    .heightIn(max = 330.dp)
+                                    .verticalScroll(rememberScrollState())
+                                    .padding(bottom = 16.dp)
+                            ) {
                                 if (subPanel == null) {
                                     /* 4x2 Action Grid (exact Sonic Glass layout) */
                                     val routeShort = when (activity.prefsRouteChoice()) {
@@ -7860,11 +7869,14 @@ private fun SonicControlBtn(
     onClick: () -> Unit
 ) {
     Column(
-        modifier = modifier.clickable(
-            interactionSource = remember { MutableInteractionSource() },
-            indication = null,
-            onClick = onClick
-        ),
+        modifier = modifier
+            .clip(RoundedCornerShape(16.dp))
+            .clickable(
+                interactionSource = remember { MutableInteractionSource() },
+                indication = LocalIndication.current,
+                onClick = onClick
+            )
+            .padding(vertical = 4.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(7.dp)
     ) {
@@ -9517,7 +9529,12 @@ private fun DialerScreen(
         val raw = try { clipboard.getText()?.text.orEmpty() } catch (_: Exception) { "" }
         val clean = raw.filter { it.isDigit() || it == '+' || it == '*' || it == '#' }
         if (clean.isBlank()) Toast.makeText(context, lx("No phone number in the clipboard", "ক্লিপবোর্ডে কোনো নম্বর নেই"), Toast.LENGTH_SHORT).show()
-        else { haptic.performHapticFeedback(HapticFeedbackType.LongPress); onNumber((numberRef.value + clean).take(22)); Toast.makeText(context, "${lx("Pasted", "পেস্ট হয়েছে")}: $clean", Toast.LENGTH_SHORT).show() }
+        else {
+            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+            val next = if (numberRef.value.isEmpty()) clean.take(22) else (numberRef.value + clean).take(22)
+            onNumber(next)
+            Toast.makeText(context, "${lx("Pasted", "পেস্ট হয়েছে")}: $clean", Toast.LENGTH_SHORT).show()
+        }
     }
     fun copyNumber() {
         if (numberRef.value.isBlank()) return
@@ -9835,12 +9852,18 @@ private fun DialerScreen(
             }
         }
 
-        /* ---- Contextual Mini Action Chips (+ Save Contact / SIP Chat) ---- */
+        /* ---- Smart prefix routing check ---- */
+        val smartRoute = remember(number, availableRoutes) {
+            if (number.isBlank()) null
+            else resolveSmartRoute(number, RoutingRuleStore.all(context))?.takeIf { it in availableRoutes }
+        }
+
+        /* ---- Contextual Mini Action Chips (+ Save Contact / SIP Chat / Smart route) in a fixed-height row so keypad never jumps ---- */
         Row(
             Modifier
                 .fillMaxWidth()
-                .heightIn(min = 32.dp)
-                .padding(start = 16.dp, end = 16.dp, top = 2.dp, bottom = 6.dp),
+                .height(34.dp)
+                .padding(horizontal = 16.dp),
             horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
             verticalAlignment = Alignment.CenterVertically
         ) {
@@ -9856,6 +9879,7 @@ private fun DialerScreen(
                         color = accent,
                         fontSize = 11.5.sp,
                         fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
                         modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp)
                     )
                 }
@@ -9875,30 +9899,24 @@ private fun DialerScreen(
                             lx("SIP Chat", "SIP চ্যাট"),
                             color = accent,
                             fontSize = 11.5.sp,
-                            fontWeight = FontWeight.SemiBold
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1
                         )
+                    }
+                }
+            } else if (selectedRoute == "Auto" && smartRoute != null) {
+                Surface(
+                    shape = RoundedCornerShape(50),
+                    color = accent.copy(alpha = 0.12f)
+                ) {
+                    Row(Modifier.padding(horizontal = 10.dp, vertical = 3.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                        Icon(Icons.Filled.AltRoute, null, tint = accent, modifier = Modifier.size(12.dp))
+                        Text("${lx("Smart route", "স্মার্ট রুট")}: $smartRoute", fontSize = 11.sp, fontWeight = FontWeight.SemiBold, color = accent, maxLines = 1)
                     }
                 }
             }
         }
-
-        /* ---- Smart prefix routing indicator when Auto is active ---- */
-        val smartRoute = remember(number, availableRoutes) {
-            if (number.isBlank()) null
-            else resolveSmartRoute(number, RoutingRuleStore.all(context))?.takeIf { it in availableRoutes }
-        }
-        if (selectedRoute == "Auto" && smartRoute != null) {
-            Surface(
-                shape = RoundedCornerShape(50),
-                color = accent.copy(alpha = 0.12f),
-                modifier = Modifier.padding(bottom = 6.dp)
-            ) {
-                Row(Modifier.padding(horizontal = 10.dp, vertical = 3.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
-                    Icon(Icons.Filled.AltRoute, null, tint = accent, modifier = Modifier.size(12.dp))
-                    Text("${lx("Smart route", "স্মার্ট রুট")}: $smartRoute", fontSize = 11.sp, fontWeight = FontWeight.SemiBold, color = accent)
-                }
-            }
-        }
+        Spacer(Modifier.height(4.dp))
 
         /* ---- Number Display Bar ---- */
         NumberBar(
@@ -10141,7 +10159,7 @@ private fun NumberBar(
             if (number.isNotEmpty()) {
                 IconAction(Icons.Filled.ContentCopy, lx("Copy", "কপি"), secondaryText, onTap = onCopy)
             } else {
-                Box(Modifier.size(36.dp))
+                IconAction(Icons.Filled.ContentPaste, lx("Paste", "পেস্ট"), secondaryText, onTap = onPaste)
             }
 
             Box(
@@ -10151,13 +10169,13 @@ private fun NumberBar(
                     .combinedClickable(
                         interactionSource = interaction,
                         indication = null,
-                        onClick = { if (number.isEmpty()) onPaste() },
+                        onClick = { },
                         onLongClick = { onPaste() }
                     ),
                 contentAlignment = Alignment.Center
             ) {
                 Text(
-                    text = if (number.isEmpty()) lx("Tap to paste or dial", "পেস্ট বা ডায়াল করতে ট্যাপ করুন") else number,
+                    text = if (number.isEmpty()) lx("Enter a number", "নম্বর লিখুন") else number,
                     fontSize = when {
                         number.isEmpty() -> 13.5.sp
                         number.length > 15 -> 20.sp
@@ -10228,6 +10246,8 @@ private fun DialKey(
     val interaction = remember { MutableInteractionSource() }
     val pressed by interaction.collectIsPressedAsState()
     val scale by animateFloatAsState(if (pressed) 0.93f else 1f, tween(80), label = "keyScale")
+    val latestTap by rememberUpdatedState(onTap)
+    val latestLongPress by rememberUpdatedState(onLongPress)
     val activeBg = if (pressed) {
         Color(
             red = keyBg.red + (accent.red - keyBg.red) * (if (dark) 0.24f else 0.14f),
@@ -10237,45 +10257,50 @@ private fun DialKey(
         )
     } else keyBg
 
-    Surface(
-        shape = RoundedCornerShape(29.dp),
-        color = activeBg,
-        shadowElevation = 2.dp,
+    Box(
         modifier = modifier
             .height(58.dp)
-            .graphicsLayer {
-                scaleX = scale
-                scaleY = scale
-            }
             .clip(RoundedCornerShape(29.dp))
             .combinedClickable(
                 interactionSource = interaction,
-                indication = null,
-                onClick = onTap,
-                onLongClick = onLongPress
+                indication = LocalIndication.current,
+                onClick = { latestTap() },
+                onLongClick = latestLongPress?.let { lp -> { lp() } }
             )
     ) {
-        Column(
-            Modifier.fillMaxSize(),
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.Center
+        Surface(
+            shape = RoundedCornerShape(29.dp),
+            color = activeBg,
+            shadowElevation = 2.dp,
+            modifier = Modifier
+                .fillMaxSize()
+                .graphicsLayer {
+                    scaleX = scale
+                    scaleY = scale
+                }
         ) {
-            Text(
-                digit,
-                fontSize = 23.sp,
-                fontWeight = FontWeight.SemiBold,
-                lineHeight = 24.sp,
-                color = textPrimary
-            )
-            if (letters.isNotBlank()) {
+            Column(
+                Modifier.fillMaxSize(),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.Center
+            ) {
                 Text(
-                    letters,
-                    fontSize = 9.5.sp,
-                    fontWeight = FontWeight.Bold,
-                    letterSpacing = 1.2.sp,
-                    color = textVar,
-                    modifier = Modifier.padding(top = 1.dp)
+                    digit,
+                    fontSize = 23.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    lineHeight = 24.sp,
+                    color = textPrimary
                 )
+                if (letters.isNotBlank()) {
+                    Text(
+                        letters,
+                        fontSize = 9.5.sp,
+                        fontWeight = FontWeight.Bold,
+                        letterSpacing = 1.2.sp,
+                        color = textVar,
+                        modifier = Modifier.padding(top = 1.dp)
+                    )
+                }
             }
         }
     }

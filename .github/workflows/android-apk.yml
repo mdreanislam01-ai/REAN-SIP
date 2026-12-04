@@ -102,11 +102,21 @@ jobs:
       - name: Publish installable APK download
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: callerx-v1.5.41
-          name: CallerX Android APK v1.5.41
+          tag_name: callerx-v1.5.42
+          name: CallerX Android APK v1.5.42
           target_commitish: ${{ github.sha }}
           body: |
             Installable CallerX Android APK.
+
+            v1.5.42 — Smooth In-Call Dock & Steady Dialpad Fix:
+            - Fixed Sonic Glass in-call dock shaking/jumping when expanding options:
+              removed conflicting `animateContentSize` vs `AnimatedVisibility`, switched
+              top equalizer & orb waveform bars to GPU `scaleY` (zero 60fps layout passes),
+              fixed handle tap/drag conflict, and added smooth max-height scroll inside dock.
+            - Fixed Dialpad jumping & accidental multi-digit input while typing:
+              removed accidental single-tap clipboard dump from NumberBar (kept explicit Paste
+              button & long-press paste), locked mini-actions row to a fixed height so keypad
+              never shifts under your thumb, and stabilized DialKey hit bounds.
 
             v1.5.41 — Persistent In-App Update Signing Key & Call Log Swipe-Delete Crash Fix:
             - Fixed in-app update "Signature mismatch" by signing all CI builds with a permanent
