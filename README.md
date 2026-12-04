@@ -49,6 +49,33 @@ Every push that touches `CallerX.html`, `android/**`, or the Gradle/workflow fil
 - The native Android app uses standard SIP (UDP/TCP/TLS). The `CallerX.html` prototype uses SIP over secure WebSocket (WSS) + WebRTC in the browser.
 - In-app purchases / cloud backup / remote update checks are UI previews; they are not wired to a backend.
 
+## v1.5.37 — SIP calls no longer die in the middle
+
+The crash only happened on **SIP calls** (a SIM call never touches liblinphone, which is why
+it looked fine there). Four separate things were hammering the audio stack and the SIP core
+while a call was running:
+
+- The audio-route poller ran every 1.5 s and re-applied an **unchanged** route: it called
+  `setCommunicationDevice()`, reset `AudioManager` mode, re-selected liblinphone's
+  `outputAudioDevice`/`inputAudioDevice`, and queued three more delayed re-applies on top —
+  so the audio stream was being torn down and reopened several times a second. Routing now
+  only happens when the device set, the chosen route or the speaker state really changes,
+  and pending re-applies are cancelled instead of piling up.
+- `onResume()` (and every Wi-Fi/mobile-data handover) sent a fresh SIP **REGISTER in the
+  middle of the call**. Re-registration is now deferred until the call has ended.
+- The call screen read `currentQuality`, `audioStats` and the liblinphone call list **during
+  Compose recomposition**, i.e. on the UI thread about once a second, while media was flowing.
+  One in-call ticker now samples them every 2 s and the UI only reads the cached values; the
+  end-of-call quality report is written from the last sample instead of from a call that is
+  already being destroyed.
+- Mute, hold, DTMF, transfer and recording touched `core.currentCall` without checking that
+  the call was still alive, and recording/codec-fallback each sent their own reINVITE at the
+  same time. They now run only on a live, negotiated call and share one serialised parameter
+  update.
+
+Also: a recreated Activity keeps the running call timer, and `crash-log.txt` is now appended
+to (it used to be overwritten on every crash) so a report can still be shared afterwards.
+
 ## v1.5.36 — Settings is split into 11 tappable groups
 
 - The Settings tab used to be one very long list (45+ rows). It now opens a short

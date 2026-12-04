@@ -511,8 +511,19 @@ object SipEngine {
     var lastRegistrationMessage by mutableStateOf("SIP Offline")
     var lastCallState by mutableStateOf("")
     var callActive by mutableStateOf(false)
+    /* When the current call actually connected; mirrored so a recreated Activity keeps the
+       running clock instead of restarting at 00:00. */
+    var callStartedAtMirror = 0L
+    /* A re-register that was requested while a call was up: runs once the call has ended. */
+    private var refreshPending = false
 
-    private val refreshRunnable = Runnable { try { core?.refreshRegisters() } catch (_: Exception) { } }
+    private val refreshRunnable = Runnable {
+        /* Never send a REGISTER while a call is established: on several SIP providers that
+           resets the dialog (the call drops) and liblinphone is re-entered from the UI thread
+           while its own signalling thread is busy — one of the ways a call used to die. */
+        if (callActive) { refreshPending = true }
+        else try { core?.refreshRegisters() } catch (_: Exception) { }
+    }
     private fun scheduleRefresh(delayMs: Long) {
         mainHandler.removeCallbacks(refreshRunnable)
         mainHandler.postDelayed(refreshRunnable, delayMs)
@@ -520,8 +531,9 @@ object SipEngine {
 
     private val netCallback = object : ConnectivityManager.NetworkCallback() {
         override fun onAvailable(network: Network) {
-            /* New Wi-Fi / mobile data / hotspot: re-register once the interface settles. */
-            scheduleRefresh(if (callActive) 3000 else 800)
+            /* New Wi-Fi / mobile data / hotspot: re-register once the interface settles.
+               A handover in the middle of a call must not re-register, so it is deferred. */
+            if (callActive) refreshPending = true else scheduleRefresh(800)
         }
         override fun onCapabilitiesChanged(network: Network, caps: android.net.NetworkCapabilities) {
             /* Handover between Wi-Fi and mobile data (same network object, new capabilities).
@@ -611,6 +623,8 @@ object SipEngine {
                                     a.muted = false; a.speaker = false
                                     a.callStartedAt = 0L; a.recording = false
                                 }
+                                callStartedAtMirror = 0L
+                                resetRouteState()
                                 if (a != null && waiting) {
                                     a.waitingName = remoteName
                                     a.waitingNumber = remoteNumber
@@ -658,6 +672,7 @@ object SipEngine {
                                 speakerPreferred = false
                                 speakerChosenByUser = false
                                 if (a != null) { a.callConnected = false; a.muted = false; a.speaker = false; a.callStartedAt = 0L; a.recording = false }
+                                callStartedAtMirror = 0L
                                 sipCallIncoming = false; sipCallLogged = false
                                 acquireCallLocks()
                                 acquireAudioFocus()
@@ -666,13 +681,17 @@ object SipEngine {
                                    negotiating used to race the audio HAL and could kill the app. */
                             }
                             Call.State.Connected -> {
-                                if (a != null) { a.callConnected = true; if (a.callStartedAt == 0L) a.callStartedAt = System.currentTimeMillis() }
+                                val now = System.currentTimeMillis()
+                                if (a != null) { a.callConnected = true; if (a.callStartedAt == 0L) a.callStartedAt = now }
+                                if (callStartedAtMirror == 0L) callStartedAtMirror = now
                                 stopIncomingVibration()
                                 mainHandler.postDelayed({ routeAudio(a?.speaker ?: speakerPreferred) }, 300)
                                 startCodecWatch()
                             }
                             Call.State.StreamsRunning -> {
-                                if (a != null) { a.callConnected = true; if (a.callStartedAt == 0L) a.callStartedAt = System.currentTimeMillis() }
+                                val now = System.currentTimeMillis()
+                                if (a != null) { a.callConnected = true; if (a.callStartedAt == 0L) a.callStartedAt = now }
+                                if (callStartedAtMirror == 0L) callStartedAtMirror = now
                                 if (sipCallIncoming) incomingCallAnswered = true
                                 cancelForwardTimer()
                                 if (a != null && a.callWaiting && call.remoteAddress?.username.orEmpty() == a.waitingNumber) {
@@ -693,7 +712,7 @@ object SipEngine {
                                 cancelForwardTimer()
                                 if (!sipCallLogged && a != null) {
                                     val dur = if (a.callStartedAt > 0L) ((System.currentTimeMillis() - a.callStartedAt) / 1000L).coerceAtLeast(0L) else 0L
-                                    if (a.callConnected) captureCallQuality(call, a.activeNumber, a.activeCallName)
+                                    if (a.callConnected) captureCallQuality(a.activeNumber, a.activeCallName)
                                     a.logSipCall(a.activeNumber, a.activeCallName, sipCallIncoming, a.callConnected, dur)
                                     sipCallLogged = true
                                 }
@@ -703,6 +722,7 @@ object SipEngine {
                                     autoReplyToMissedCall(incomingCallerNumber)
                                 }
                                 if (a != null) { a.callStartedAt = 0L; a.recording = false; a.callConnected = false }
+                                callStartedAtMirror = 0L
                                 stopCodecWatch()
                                 releaseCallLocks()
                                 releaseAudioFocus()
@@ -728,7 +748,20 @@ object SipEngine {
                             state == Call.State.OutgoingEarlyMedia || state == Call.State.Connected ||
                             state == Call.State.StreamsRunning || state == Call.State.Paused || state == Call.State.Resuming
                         callActive = active
-                        if (active) { showCallNotification(); startRoutePolling() } else { cancelCallNotification(); stopRoutePolling() }
+                        if (active) {
+                            showCallNotification()
+                            startRoutePolling()
+                            startInCallSampler()
+                            refreshCallMirror()
+                        } else {
+                            cancelCallNotification()
+                            stopRoutePolling()
+                            stopInCallSampler()
+                            resetRouteState()
+                            refreshCallMirror()
+                            /* A register that was skipped while the call was up runs now. */
+                            if (refreshPending) { refreshPending = false; scheduleRefresh(1500) }
+                        }
                       } catch (t: Throwable) {
                         recordNonFatal("call state \${state.name}", t)
                       }
@@ -744,13 +777,20 @@ object SipEngine {
     }
 
     fun shutdown() {
+        /* Stopping the Core with a call up terminates the call and re-enters liblinphone from
+           the service's onDestroy — never do that while a call is in progress. */
+        if (callActive) return
         try { appContext?.getSystemService(ConnectivityManager::class.java)?.unregisterNetworkCallback(netCallback) } catch (_: Exception) { }
+        stopInCallSampler()
+        stopRoutePolling()
+        resetRouteState()
         releaseCallLocks()
         releaseAudioFocus()
         try { core?.stop() } catch (_: Exception) { }
         core = null
         activeCall = null
         callActive = false
+        try { appContext?.getSystemService(AudioManager::class.java)?.let { am -> if (am.mode == AudioManager.MODE_IN_COMMUNICATION) am.mode = AudioManager.MODE_NORMAL } } catch (_: Exception) { }
     }
 
     /** Writes a non-fatal problem next to the crash log so it can be shared from Settings. */
@@ -764,7 +804,12 @@ object SipEngine {
         } catch (_: Exception) { }
     }
 
-    fun refreshRegisters() { scheduleRefresh(800) }
+    fun refreshRegisters() {
+        /* onResume() and Settings both call this. During a call it is deferred instead of
+           being sent immediately (see refreshRunnable). */
+        if (callActive) { refreshPending = true; return }
+        scheduleRefresh(800)
+    }
 
     fun startService(context: Context) {
         ensureNotificationChannels(context)
@@ -782,10 +827,12 @@ object SipEngine {
         regRetryPending = true
         mainHandler.postDelayed({
             regRetryPending = false
-            if (!isRegistered) {
+            if (!isRegistered && !callActive) {
                 try { core?.refreshRegisters() } catch (_: Exception) { }
                 regRetryDelay = (regRetryDelay * 2).coerceAtMost(120_000L)
                 scheduleRegRetry()
+            } else if (callActive) {
+                refreshPending = true
             } else regRetryDelay = 10_000L
         }, regRetryDelay)
     }
@@ -1074,46 +1121,80 @@ object SipEngine {
         val c = core
         try {
             val am = ctx.getSystemService(AudioManager::class.java) ?: return
-            am.mode = AudioManager.MODE_IN_COMMUNICATION
             val choice = when {
                 headsetOnly() -> "auto"        // never fall back to the loudspeaker
                 prefer -> "speaker"
                 else -> forcedRoute()
             }
 
+            /* The route poller calls this every 1.5 s. Re-applying a route that did not change
+               restarts the audio HAL (setCommunicationDevice) AND liblinphone's own audio
+               stream (outputAudioDevice) on every tick, and every apply also queued three more
+               delayed re-applies — a self-feeding chain of audio restarts during the call.
+               That is what made SIP calls die mid-call. Now the route is only touched when the
+               device set, the user choice or the speaker state really changed. */
+            val target = if (Build.VERSION.SDK_INT >= 31) communicationTarget(am, choice) else null
+            val signature = buildString {
+                append(choice).append('|').append(prefer).append('|').append(headsetOnly()).append('|')
+                append(target?.type ?: -1).append('|')
+                /* currentRouteSignature covers API < 31 too, where availableCommunicationDevices
+                   does not exist, so plug/unplug is still noticed there. */
+                append(currentRouteSignature())
+            }
+            if (callActive) {
+                if (signature == routeApplySignature) {
+                    /* Same route: only make sure liblinphone did not silently fall back. */
+                    routeLinphoneDevices(choice, c)
+                    return
+                }
+                routeApplySignature = signature
+                appliedLibDevice = ""
+            }
+
+            if (am.mode != AudioManager.MODE_IN_COMMUNICATION) {
+                try { am.mode = AudioManager.MODE_IN_COMMUNICATION } catch (_: Exception) { }
+            }
+
             if (Build.VERSION.SDK_INT >= 31) {
-                val target = communicationTarget(am, choice)
                 if (target != null) try { am.setCommunicationDevice(target) } catch (_: Exception) { }
                 try { am.isSpeakerphoneOn = choice == "speaker" } catch (_: Exception) { }
                 headsetActive = choice == "bluetooth" || choice == "wired" ||
                     (choice == "auto" && (target?.type ?: 0) in EXTERNAL_ROUTE_TYPES)
                 /* Attach order is not guaranteed (USB-C headsets especially): re-apply the route
-                   a few times so a headset that appears 0.3–2 s after the call still wins. */
+                   a few times so a headset that appears 0.3–2 s after the call still wins.
+                   Previous re-applies are cancelled first so they cannot pile up. */
+                cancelRouteReapplies()
                 listOf(250L, 800L, 1600L).forEach { delayMs ->
-                    mainHandler.postDelayed({
+                    val r = Runnable {
                         try {
-                            if (!callActive) return@postDelayed
+                            if (!callActive) return@Runnable
                             val fresh = communicationTarget(am, choice)
                             if (fresh != null && am.communicationDevice?.type != fresh.type) am.setCommunicationDevice(fresh)
                         } catch (_: Exception) { }
-                    }, delayMs)
+                    }
+                    routeReapplies.add(r)
+                    mainHandler.postDelayed(r, delayMs)
                 }
                 /* Some headsets only expose SCO after startBluetoothSco(), so verify and retry. */
                 if (choice == "bluetooth" || (choice == "auto" && bluetoothConnected() && choice != "earpiece")) {
-                    mainHandler.postDelayed({
+                    val sco = Runnable {
                         try {
                             val now = try { am.communicationDevice?.type } catch (_: Exception) { null }
                             if (now != AudioDeviceInfo.TYPE_BLUETOOTH_SCO && callActive) {
                                 try { @Suppress("DEPRECATION") am.startBluetoothSco() } catch (_: Exception) { }
-                                mainHandler.postDelayed({
+                                val again = Runnable {
                                     try {
-                                        val again = am.availableCommunicationDevices.firstOrNull { it.type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO }
-                                        if (again != null) am.setCommunicationDevice(again)
+                                        val dev = am.availableCommunicationDevices.firstOrNull { it.type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO }
+                                        if (dev != null) am.setCommunicationDevice(dev)
                                     } catch (_: Exception) { }
-                                }, 700)
+                                }
+                                routeReapplies.add(again)
+                                mainHandler.postDelayed(again, 700)
                             }
                         } catch (_: Exception) { }
-                    }, 700)
+                    }
+                    routeReapplies.add(sco)
+                    mainHandler.postDelayed(sco, 700)
                 }
             } else {
                 val wired = try { am.isWiredHeadsetOn } catch (_: Exception) { false }
@@ -1128,6 +1209,22 @@ object SipEngine {
             routeLinphoneDevices(choice, c)
             announceRouteIfChanged(ctx)
         } catch (t: Throwable) { recordNonFatal("routeAudio", t) }
+    }
+
+    private var routeApplySignature = ""
+    private var appliedLibDevice = ""
+    private val routeReapplies = mutableListOf<Runnable>()
+
+    private fun cancelRouteReapplies() {
+        routeReapplies.forEach { try { mainHandler.removeCallbacks(it) } catch (_: Exception) { } }
+        routeReapplies.clear()
+    }
+
+    /** Forgets what was applied so the next call starts from a clean slate. */
+    private fun resetRouteState() {
+        cancelRouteReapplies()
+        routeApplySignature = ""
+        appliedLibDevice = ""
     }
 
     private fun routeLinphoneDevices(choice: String, c: Core?) {
@@ -1148,6 +1245,11 @@ object SipEngine {
             /* No matching liblinphone device: leave the routing to AudioManager instead of
                forcing the earpiece speaker, which is what silenced headsets before. */
             if (target == null) return
+            /* Selecting the same liblinphone device again re-opens its audio stream. On a live
+               call that is a stream restart every 1.5 s, so only assign when it changed. */
+            val key = target.type.name
+            if (key == appliedLibDevice) return
+            appliedLibDevice = key
             c.outputAudioDevice = target
             val isHeadset = bt === target || wired === target
             if (isHeadset) try { c.inputAudioDevice = target } catch (_: Exception) { }
@@ -1409,6 +1511,10 @@ object SipEngine {
     /* ---------- SIP calls ---------- */
     fun startSipCall(number: String, name: String, accountIndex: Int = -1): Boolean {
         val a = CallBridge.activity
+        /* Fresh call: forget the previous call's route so the audio route is applied once for
+           the new call instead of being considered "already done". */
+        resetRouteState()
+        callStartedAtMirror = 0L
         a?.activeCallSource = "SIP VOIP · HD AUDIO"
         val clean = number.trim().replace(" ", "").replace("-", "")
         if (clean.isEmpty()) { a?.errorMessage = "Enter a phone number or SIP address first."; return false }
@@ -1443,10 +1549,16 @@ object SipEngine {
     }
 
     /* ---------- Several calls at once: add call, swap, merge into a conference ---------- */
-    fun callSummaries(): List<CallSummary> {
+    /** Cached list for the call screen: reading c.calls during composition was a native call
+        on the UI thread once per second. */
+    fun callSummaries(): List<CallSummary> = summaryMirror.value
+
+    private fun readCallSummaries(): List<CallSummary> {
         val c = core ?: return emptyList()
         return try {
-            c.calls.map { call ->
+            c.calls.filter { call ->
+                try { call.state != Call.State.Released } catch (_: Exception) { false }
+            }.map { call ->
                 val addr = call.remoteAddress
                 CallSummary(
                     number = addr?.username ?: "",
@@ -1482,6 +1594,7 @@ object SipEngine {
             activeCall = call
             lastCallState = "Calling…"
             a?.callState = lastCallState
+            refreshCallMirror()
             true
         } catch (e: Exception) { a?.errorMessage = "Second call failed: ${e.message}"; false }
     }
@@ -1493,6 +1606,7 @@ object SipEngine {
             val held = c.calls.firstOrNull { it.state == Call.State.Paused || it.state == Call.State.Pausing }
             running?.let { try { it.pause() } catch (_: Exception) { } }
             held?.let { try { it.resume() } catch (_: Exception) { } }
+            mainHandler.postDelayed({ refreshCallMirror() }, 300)
         } catch (e: Exception) { CallBridge.activity?.errorMessage = "Swap failed: ${e.message}" }
     }
 
@@ -1509,6 +1623,7 @@ object SipEngine {
             lastCallState = "Conference"
             CallBridge.activity?.callState = "Conference"
             showCallNotification()
+            mainHandler.postDelayed({ refreshCallMirror() }, 300)
             true
         } catch (e: Exception) {
             CallBridge.activity?.errorMessage = "Merge failed: ${e.message}"
@@ -1545,13 +1660,15 @@ object SipEngine {
     fun toggleMute(muted: Boolean) {
         CallBridge.activity?.muted = muted
         if (TelecomCallBridge.currentCall != null) { TelecomCallBridge.service?.setMuted(muted); showCallNotification(); return }
-        core?.currentCall?.microphoneMuted = muted
+        /* Only a live call may be touched: setting microphoneMuted on a call that is already
+           being released is a native fault, not a catchable exception. */
+        try { liveCall()?.microphoneMuted = muted } catch (t: Throwable) { recordNonFatal("toggleMute", t) }
         showCallNotification()
     }
     fun toggleHold(held: Boolean) {
         try {
             if (TelecomCallBridge.currentCall != null) { if (held) TelecomCallBridge.currentCall?.hold() else TelecomCallBridge.currentCall?.unhold() }
-            else core?.currentCall?.let { if (held) it.pause() else it.resume() }
+            else liveCall()?.let { if (held) it.pause() else it.resume() }
         } catch (e: Exception) { CallBridge.activity?.errorMessage = "Could not ${if (held) "hold" else "resume"} call: ${e.message}" }
     }
     fun setSpeakerOn(enabled: Boolean) {
@@ -1568,16 +1685,130 @@ object SipEngine {
         routeAudio(enabled)
         showCallNotification()
     }
-    fun callQuality(): Float = try { core?.currentCall?.currentQuality ?: -1f } catch (_: Exception) { -1f }
+    /* ---------- In-call sampling: the only place that reads live liblinphone data ----------
+       currentQuality / audioStats / calls used to be read straight from Compose and from the
+       UI thread on every recomposition (once a second) while media was flowing. liblinphone
+       is not safe to poke that way during teardown, and a native fault cannot be caught by
+       try/catch — it kills the process. One ticker samples everything now; the UI only reads
+       the cached mirror. */
+    private var qualityMirror = -1f
+    private val summaryMirror = mutableStateOf<List<CallSummary>>(emptyList())
+    private var samplerRunning = false
+    private var lastQualitySnapshot: List<Double>? = null
+    private var lastSrtpName = ""
+
+    private val inCallSampler = object : Runnable {
+        override fun run() {
+            if (!callActive) {
+                samplerRunning = false; qualityMirror = -1f; lastQualitySnapshot = null
+                return
+            }
+            try {
+                val call = liveCall()
+                if (call != null) {
+                    qualityMirror = try { call.currentQuality } catch (_: Exception) { -1f }
+                    if (call.state == Call.State.StreamsRunning) sampleStats(call)
+                } else {
+                    qualityMirror = -1f
+                }
+                summaryMirror.value = readCallSummaries()
+            } catch (t: Throwable) {
+                recordNonFatal("in-call sampler", t)
+            }
+            mainHandler.postDelayed(this, 2000L)
+        }
+    }
+
+    private fun startInCallSampler() {
+        if (samplerRunning) return
+        samplerRunning = true
+        qualityMirror = -1f
+        mainHandler.postDelayed(inCallSampler, 1200L)
+    }
+
+    private fun stopInCallSampler() {
+        samplerRunning = false
+        try { mainHandler.removeCallbacks(inCallSampler) } catch (_: Exception) { }
+        qualityMirror = -1f
+        lastQualitySnapshot = null
+        lastSrtpName = ""
+        summaryMirror.value = emptyList()
+    }
+
+    private fun refreshCallMirror() {
+        try { summaryMirror.value = readCallSummaries() } catch (_: Exception) { }
+    }
+
+    /** Keeps the RTCP numbers of the live call so the report can be written after teardown. */
+    private fun sampleStats(call: Call) {
+        try {
+            val s = call.audioStats ?: return
+            lastQualitySnapshot = listOf(
+                s.getJitterBufferSizeMs().toDouble(),
+                s.getRoundTripDelay().toDouble() * 1000.0,
+                s.getReceiverLossRate().toDouble(),
+                s.getSenderLossRate().toDouble(),
+                s.getReceiverInterarrivalJitter().toDouble() * 1000.0,
+                s.getDownloadBandwidth().toDouble(),
+                s.getUploadBandwidth().toDouble()
+            )
+            lastSrtpName = try { s.getSrtpSuite()?.name ?: "" } catch (_: Exception) { "" }
+        } catch (_: Exception) { }
+    }
+
+    /** The live call, or null when there is none / it is already being torn down. */
+    private fun liveCall(): Call? {
+        val call = try { core?.currentCall } catch (_: Exception) { null } ?: return null
+        return try {
+            when (call.state) {
+                Call.State.IncomingReceived, Call.State.OutgoingInit, Call.State.OutgoingProgress,
+                Call.State.OutgoingRinging, Call.State.OutgoingEarlyMedia, Call.State.Connected,
+                Call.State.StreamsRunning, Call.State.Paused, Call.State.Pausing, Call.State.Resuming -> call
+                else -> null
+            }
+        } catch (_: Exception) { null }
+    }
+
+    /** Cached: never touches liblinphone from the UI thread. */
+    fun callQuality(): Float = qualityMirror
+
+    /* Mid-call parameter changes (record file, low-bandwidth fallback) each cost a reINVITE.
+       Sending two of them at the same time — recording + codec watch — used to confuse the
+       session and could take the call (and the app) down, so they are serialised here. */
+    private var paramsUpdateBusy = false
+
+    private fun updateCallParams(call: Call, block: (CallParams) -> Boolean): Boolean {
+        if (paramsUpdateBusy) return false
+        val state = try { call.state } catch (_: Exception) { return false }
+        if (state != Call.State.StreamsRunning && state != Call.State.Connected) return false
+        paramsUpdateBusy = true
+        return try {
+            val c = core ?: return false
+            val params = try { c.createCallParams(call) } catch (_: Exception) { null } ?: call.currentParams
+            if (!block(params)) return false
+            call.update(params) == 0
+        } catch (_: Exception) {
+            false
+        } finally {
+            paramsUpdateBusy = false
+        }
+    }
 
     fun toggleCallRecording() {
         val a = CallBridge.activity
-        val call = core?.currentCall
+        val call = liveCall()
         if (call == null) { a?.recording = false; return }
         try {
             if (a?.recording == true) {
-                call.stopRecording()
+                try { call.stopRecording() } catch (_: Exception) { }
                 a.recording = false
+                return
+            }
+            /* Recording needs a negotiated media session; starting it while the call is still
+               ringing (or already held) is a native error. */
+            val state = try { call.state } catch (_: Exception) { null }
+            if (state != Call.State.StreamsRunning && state != Call.State.Connected) {
+                a?.errorMessage = "Recording can start once the call is connected."
                 return
             }
             val ctx = appContext ?: return
@@ -1585,9 +1816,14 @@ object SipEngine {
             if (!dir.exists()) dir.mkdirs()
             val safe = (a?.activeCallName ?: "call").filter { it.isLetterOrDigit() }.ifBlank { "call" }
             val path = File(dir, "${safe}_${System.currentTimeMillis()}.mkv").absolutePath
-            try {
-                call.params?.let { p -> p.recordFile = path; call.update(p) }
-            } catch (_: Exception) { }
+            /* The record file goes into the call parameters; the update applies it to the live
+               session. If that is not possible right now, do not call startRecording() anyway
+               (liblinphone would have no file and record nothing / error out). */
+            val applied = updateCallParams(call) { p -> p.recordFile = path; true }
+            if (!applied) {
+                /* Some providers refuse a reINVITE mid-call. Try the plain API as a fallback. */
+                try { call.params?.let { p -> p.recordFile = path } } catch (_: Exception) { }
+            }
             call.startRecording()
             if (a != null) a.recording = true
         } catch (e: Exception) {
@@ -1600,7 +1836,8 @@ object SipEngine {
         if (a.recording) return
         val ctx = appContext ?: return
         if (!ctx.getSharedPreferences("callerx", Context.MODE_PRIVATE).getBoolean("setting:autoRecord", false)) return
-        toggleCallRecording()
+        /* Give the media session a moment to settle before the reINVITE that adds the file. */
+        mainHandler.postDelayed({ if (callActive) toggleCallRecording() }, 900L)
     }
 
     /* ---------- Call waiting: answer / decline a second incoming call ---------- */
@@ -1647,18 +1884,23 @@ object SipEngine {
         if (!ctx.getSharedPreferences("callerx", Context.MODE_PRIVATE).getBoolean("setting:autoCodec", true)) return
         val r = object : Runnable {
             override fun run() {
-                val c = core ?: return
-                val call = try { c.currentCall } catch (_: Exception) { null } ?: return
+                val call = liveCall()
+                if (call == null) { codecWatch = null; return }
+                /* A reINVITE is only valid on a negotiated session, and never while a recording
+                   change is in flight (both go through the same params update). */
+                val state = try { call.state } catch (_: Exception) { null }
+                if (state != Call.State.StreamsRunning && state != Call.State.Connected) {
+                    mainHandler.postDelayed(this, 4000)
+                    return
+                }
+                if (CallBridge.activity?.recording == true) { mainHandler.postDelayed(this, 4000); return }
                 val quality = try { call.currentQuality } catch (_: Exception) { -1f }
-                if (quality in 0f..1.6f) poorQualitySamples++ else poorQualitySamples = 0
+                if (quality in 0.05f..1.6f) poorQualitySamples++ else poorQualitySamples = 0
                 if (!codecFallbackApplied && poorQualitySamples >= 2) {
-                    codecFallbackApplied = true
-                    try {
-                        val params = c.createCallParams(call) ?: call.currentParams
-                        params.setLowBandwidthEnabled(true)
-                        call.update(params)
+                    if (updateCallParams(call) { p -> p.setLowBandwidthEnabled(true); true }) {
+                        codecFallbackApplied = true
                         CallBridge.activity?.errorMessage = "Weak network detected · switched to low-bandwidth audio to keep the call stable."
-                    } catch (_: Exception) { }
+                    }
                 }
                 mainHandler.postDelayed(this, 4000)
             }
@@ -1676,7 +1918,11 @@ object SipEngine {
 
     /* ---------- DTMF keypad during a call (IVR menus, PIN codes) ---------- */
     fun sendDtmf(digit: Char) {
-        val call = core?.currentCall ?: activeCall ?: return
+        /* DTMF needs an established session; a stale `activeCall` from a call that just ended
+           must never be used. */
+        val call = liveCall() ?: return
+        val state = try { call.state } catch (_: Exception) { null }
+        if (state != Call.State.StreamsRunning && state != Call.State.Connected && state != Call.State.OutgoingEarlyMedia) return
         try { call.sendDtmf(digit) } catch (_: Exception) { }
     }
 
@@ -1693,7 +1939,12 @@ object SipEngine {
     /** Blind transfer: the far end is asked (REFER) to call [target]; our leg drops. */
     fun blindTransfer(target: String): Boolean {
         val c = core ?: run { CallBridge.activity?.errorMessage = "VoIP engine is not ready."; return false }
-        val call = c.currentCall ?: activeCall ?: run { CallBridge.activity?.errorMessage = "There is no active call to transfer."; return false }
+        val call = liveCall() ?: run { CallBridge.activity?.errorMessage = "There is no active call to transfer."; return false }
+        val state = try { call.state } catch (_: Exception) { null }
+        if (state != Call.State.StreamsRunning && state != Call.State.Connected) {
+            CallBridge.activity?.errorMessage = "Wait until the call is connected before transferring it."
+            return false
+        }
         val address = sipUriFor(c, target) ?: run {
             CallBridge.activity?.errorMessage = "Enter the number or SIP address to transfer the call to."
             return false
@@ -1721,8 +1972,8 @@ object SipEngine {
             CallBridge.activity?.errorMessage = "Attended transfer needs two calls. Use “Add call”, then press Transfer → Attended."
             return false
         }
-        val active = calls.firstOrNull { it.state == Call.State.StreamsRunning } ?: c.currentCall
-        val other = calls.firstOrNull { it != active }
+        val active = calls.firstOrNull { it.state == Call.State.StreamsRunning } ?: liveCall()
+        val other = calls.firstOrNull { it != active && it.state != Call.State.End && it.state != Call.State.Released }
         if (active == null || other == null) {
             CallBridge.activity?.errorMessage = "Attended transfer needs one active and one held call."
             return false
@@ -1845,22 +2096,26 @@ object SipEngine {
     /* ---------- Call quality report (kept for the last 30 SIP calls) ----------
        Values come straight from liblinphone's RTCP statistics: jitter, packet
        loss, round-trip delay, bandwidth and the SRTP suite in use. */
-    private fun captureCallQuality(call: Call?, number: String, name: String) {
+    /* The numbers come from the snapshot the in-call sampler took while the media was still
+       flowing; asking a call for audioStats at the moment it is being destroyed is exactly the
+       kind of native use-after-free that cannot be caught and kills the process. */
+    private fun captureCallQuality(number: String, name: String) {
         val ctx = appContext ?: return
-        val stats = try { call?.audioStats } catch (_: Exception) { null } ?: return
+        val s = lastQualitySnapshot ?: return
+        if (s.size < 7) return
         try {
             val o = JSONObject()
             o.put("number", number)
             o.put("name", name.ifBlank { number })
             o.put("ts", System.currentTimeMillis())
-            o.put("jitterMs", stats.getJitterBufferSizeMs().toDouble())
-            o.put("rttMs", stats.getRoundTripDelay().toDouble() * 1000.0)
-            o.put("loss", stats.getReceiverLossRate().toDouble())
-            o.put("localLoss", stats.getSenderLossRate().toDouble())
-            o.put("remoteJitterMs", stats.getReceiverInterarrivalJitter().toDouble() * 1000.0)
-            o.put("downKbps", stats.getDownloadBandwidth().toDouble())
-            o.put("upKbps", stats.getUploadBandwidth().toDouble())
-            o.put("srtp", try { stats.getSrtpSuite()?.name ?: "" } catch (_: Exception) { "" })
+            o.put("jitterMs", s[0])
+            o.put("rttMs", s[1])
+            o.put("loss", s[2])
+            o.put("localLoss", s[3])
+            o.put("remoteJitterMs", s[4])
+            o.put("downKbps", s[5])
+            o.put("upKbps", s[6])
+            o.put("srtp", lastSrtpName)
             val prefs = ctx.getSharedPreferences("callerx", Context.MODE_PRIVATE)
             val arr = JSONArray(prefs.getString("quality:log", "[]") ?: "[]")
             arr.put(o)
@@ -3049,6 +3304,10 @@ class MainActivity : ComponentActivity() {
         if (SipEngine.callActive) {
             callState = SipEngine.lastCallState
             callUiRequested = true
+            /* Keep the call duration instead of restarting at 00:00 — the timers in the call
+               screen only run while callStartedAt is set. */
+            callConnected = SipEngine.callStartedAtMirror > 0L
+            callStartedAt = SipEngine.callStartedAtMirror
         }
         /* Recreated while ringing/in a call (lock screen, task swipe): come back on top of
            the keyguard instead of hiding behind it. */

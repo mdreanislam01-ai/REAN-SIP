@@ -99,11 +99,27 @@ jobs:
       - name: Publish installable APK download
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: callerx-v1.5.36
-          name: CallerX Android APK v1.5.36
+          tag_name: callerx-v1.5.37
+          name: CallerX Android APK v1.5.37
           target_commitish: ${{ github.sha }}
           body: |
             Installable CallerX Android debug APK.
+
+            v1.5.37 — SIP calls no longer crash in the middle of a call:
+            - The audio-route poller re-applied an unchanged route every 1.5 s, which
+              restarted the audio HAL and liblinphone's audio stream several times a
+              second during a call. Routing now only happens when the device set, the
+              chosen route or the speaker state really changed.
+            - Returning to the app (or a Wi-Fi/mobile-data handover) sent a REGISTER in
+              the middle of the call; re-registration is now deferred until it ends.
+            - The call screen read currentQuality / audioStats / the live call list on
+              the UI thread on every recomposition; one in-call ticker samples them
+              every 2 s now and the UI only reads cached values.
+            - Mute, hold, DTMF, transfer and recording only touch a live, negotiated
+              call, and recording / codec fallback no longer send a reINVITE at the
+              same time.
+            - A recreated Activity keeps the running call timer; crash-log.txt is
+              appended to instead of overwritten.
 
             v1.5.36 — Settings is organised into groups:
             - The Settings tab is no longer one long scroll. Eleven groups are shown
