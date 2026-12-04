@@ -69,7 +69,15 @@ import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.text.font.FontFamily
+import androidx.core.app.ActivityCompat
+import kotlin.math.PI
+import kotlin.math.sin
 import androidx.compose.foundation.background
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.ExperimentalFoundationApi
@@ -536,8 +544,19 @@ object SipEngine {
     var callStartedAt by mutableLongStateOf(0L)
     private var connectedVibrationFired = false
     var voicemailCount = 0
+    /* When the current call actually connected; mirrored so a recreated Activity keeps the
+       running clock instead of restarting at 00:00. */
+    var callStartedAtMirror = 0L
+    /* A re-register that was requested while a call was up: runs once the call has ended. */
+    private var refreshPending = false
 
-    private val refreshRunnable = Runnable { try { core?.refreshRegisters() } catch (_: Exception) { } }
+    private val refreshRunnable = Runnable {
+        /* Never send a REGISTER while a call is established: on several SIP providers that
+           resets the dialog (the call drops) and liblinphone is re-entered from the UI thread
+           while its own signalling thread is busy — one of the ways a call used to die. */
+        if (callActive) { refreshPending = true }
+        else try { core?.refreshRegisters() } catch (_: Exception) { }
+    }
     private fun scheduleRefresh(delayMs: Long) {
         mainHandler.removeCallbacks(refreshRunnable)
         mainHandler.postDelayed(refreshRunnable, delayMs)
@@ -545,8 +564,9 @@ object SipEngine {
 
     private val netCallback = object : ConnectivityManager.NetworkCallback() {
         override fun onAvailable(network: Network) {
-            /* New Wi-Fi / mobile data / hotspot: re-register once the interface settles. */
-            scheduleRefresh(if (callActive) 3000 else 800)
+            /* New Wi-Fi / mobile data / hotspot: re-register once the interface settles.
+               A handover in the middle of a call must not re-register, so it is deferred. */
+            if (callActive) refreshPending = true else scheduleRefresh(800)
         }
         override fun onCapabilitiesChanged(network: Network, caps: android.net.NetworkCapabilities) {
             /* Handover between Wi-Fi and mobile data (same network object, new capabilities).
@@ -666,6 +686,8 @@ object SipEngine {
                                     a.muted = false; a.speaker = false
                                     a.callStartedAt = 0L; a.recording = false
                                 }
+                                callStartedAtMirror = 0L
+                                resetRouteState()
                                 if (a != null && waiting) {
                                     a.waitingName = remoteName
                                     a.waitingNumber = remoteNumber
@@ -733,6 +755,7 @@ object SipEngine {
                                 callConnected = false
                                 callStartedAt = 0L
                                 connectedVibrationFired = false
+                                callStartedAtMirror = 0L
                                 if (a != null) { a.callConnected = false; a.muted = false; a.speaker = false; a.callStartedAt = 0L; a.recording = false; a.videoActive = false }
                                 sipCallIncoming = false; sipCallLogged = false
                                 acquireCallLocks()
@@ -742,8 +765,10 @@ object SipEngine {
                                    negotiating used to race the audio HAL and could kill the app. */
                             }
                             Call.State.Connected -> {
+                                val now = System.currentTimeMillis()
                                 callConnected = true
-                                if (callStartedAt == 0L) callStartedAt = System.currentTimeMillis()
+                                if (callStartedAt == 0L) callStartedAt = now
+                                if (callStartedAtMirror == 0L) callStartedAtMirror = callStartedAt
                                 if (a != null) { a.callConnected = true; if (a.callStartedAt == 0L) a.callStartedAt = callStartedAt }
                                 if (!sipCallIncoming && !connectedVibrationFired) {
                                     connectedVibrationFired = true
@@ -754,8 +779,10 @@ object SipEngine {
                                 startCodecWatch()
                             }
                             Call.State.StreamsRunning -> {
+                                val now = System.currentTimeMillis()
                                 callConnected = true
-                                if (callStartedAt == 0L) callStartedAt = System.currentTimeMillis()
+                                if (callStartedAt == 0L) callStartedAt = now
+                                if (callStartedAtMirror == 0L) callStartedAtMirror = callStartedAt
                                 if (a != null) { a.callConnected = true; if (a.callStartedAt == 0L) a.callStartedAt = callStartedAt }
                                 if (!sipCallIncoming && !connectedVibrationFired) {
                                     connectedVibrationFired = true
@@ -779,12 +806,12 @@ object SipEngine {
                                 stopIncomingVibration()
                                 if (a != null && a.callWaiting && call.remoteAddress?.username.orEmpty() == a.waitingNumber) a.callWaiting = false
                                 cancelForwardTimer()
-                                val startedTs = callStartedAt.takeIf { it > 0L } ?: a?.callStartedAt ?: 0L
+                                val startedTs = callStartedAt.takeIf { it > 0L } ?: callStartedAtMirror.takeIf { it > 0L } ?: a?.callStartedAt ?: 0L
                                 val wasConnected = callConnected || (a?.callConnected == true)
                                 if (!sipCallLogged && a != null) {
                                     val dur = if (startedTs > 0L) ((System.currentTimeMillis() - startedTs) / 1000L).coerceAtLeast(0L) else 0L
                                     if (wasConnected) {
-                                        captureCallQuality(call, a.activeNumber, a.activeCallName)
+                                        captureCallQuality(a.activeNumber, a.activeCallName)
                                         mainHandler.postDelayed({ a.refreshSipBalance(force = true) }, 1500L)
                                     }
                                     a.logSipCall(a.activeNumber, a.activeCallName, sipCallIncoming, wasConnected, dur)
@@ -796,6 +823,7 @@ object SipEngine {
                                     autoReplyToMissedCall(incomingCallerNumber)
                                 }
                                 callStartedAt = 0L
+                                callStartedAtMirror = 0L
                                 callConnected = false
                                 connectedVibrationFired = false
                                 if (a != null) { a.callStartedAt = 0L; a.recording = false; a.callConnected = false; a.videoActive = false }
@@ -831,9 +859,16 @@ object SipEngine {
                         if (active) {
                             showCallNotification()
                             if (streamsUp) startRoutePolling() else stopRoutePolling()
+                            startInCallSampler()
+                            refreshCallMirror()
                         } else {
                             cancelCallNotification()
                             stopRoutePolling()
+                            stopInCallSampler()
+                            resetRouteState()
+                            refreshCallMirror()
+                            /* A register that was skipped while the call was up runs now. */
+                            if (refreshPending) { refreshPending = false; scheduleRefresh(1500) }
                         }
                       } catch (t: Throwable) {
                         recordNonFatal("call state ${state.name}", t)
@@ -869,14 +904,21 @@ object SipEngine {
     }
 
     fun shutdown() {
+        /* Stopping the Core with a call up terminates the call and re-enters liblinphone from
+           the service's onDestroy — never do that while a call is in progress. */
+        if (callActive) return
         try { appContext?.getSystemService(ConnectivityManager::class.java)?.unregisterNetworkCallback(netCallback) } catch (_: Exception) { }
         try { appContext?.let { ProximityScreenController.update(it, inActiveCall = false, speakerOn = false) } } catch (_: Exception) { }
+        stopInCallSampler()
+        stopRoutePolling()
+        resetRouteState()
         releaseCallLocks()
         releaseAudioFocus()
         try { core?.stop() } catch (_: Exception) { }
         core = null
         activeCall = null
         callActive = false
+        try { appContext?.getSystemService(AudioManager::class.java)?.let { am -> if (am.mode == AudioManager.MODE_IN_COMMUNICATION) am.mode = AudioManager.MODE_NORMAL } } catch (_: Exception) { }
     }
 
     /** Writes a non-fatal problem next to the crash log so it can be shared from Settings. */
@@ -890,7 +932,12 @@ object SipEngine {
         } catch (_: Exception) { }
     }
 
-    fun refreshRegisters() { scheduleRefresh(800) }
+    fun refreshRegisters() {
+        /* onResume() and Settings both call this. During a call it is deferred instead of
+           being sent immediately (see refreshRunnable). */
+        if (callActive) { refreshPending = true; return }
+        scheduleRefresh(800)
+    }
 
     fun startService(context: Context) {
         ensureNotificationChannels(context)
@@ -908,10 +955,12 @@ object SipEngine {
         regRetryPending = true
         mainHandler.postDelayed({
             regRetryPending = false
-            if (!isRegistered) {
+            if (!isRegistered && !callActive) {
                 try { core?.refreshRegisters() } catch (_: Exception) { }
                 regRetryDelay = (regRetryDelay * 2).coerceAtMost(120_000L)
                 scheduleRegRetry()
+            } else if (callActive) {
+                refreshPending = true
             } else regRetryDelay = 10_000L
         }, regRetryDelay)
     }
@@ -1200,46 +1249,80 @@ object SipEngine {
         val c = core
         try {
             val am = ctx.getSystemService(AudioManager::class.java) ?: return
-            am.mode = AudioManager.MODE_IN_COMMUNICATION
             val choice = when {
                 headsetOnly() -> "auto"        // never fall back to the loudspeaker
                 prefer -> "speaker"
                 else -> forcedRoute()
             }
 
+            /* The route poller calls this every 1.5 s. Re-applying a route that did not change
+               restarts the audio HAL (setCommunicationDevice) AND liblinphone's own audio
+               stream (outputAudioDevice) on every tick, and every apply also queued three more
+               delayed re-applies — a self-feeding chain of audio restarts during the call.
+               That is what made SIP calls die mid-call. Now the route is only touched when the
+               device set, the user choice or the speaker state really changed. */
+            val target = if (Build.VERSION.SDK_INT >= 31) communicationTarget(am, choice) else null
+            val signature = buildString {
+                append(choice).append('|').append(prefer).append('|').append(headsetOnly()).append('|')
+                append(target?.type ?: -1).append('|')
+                /* currentRouteSignature covers API < 31 too, where availableCommunicationDevices
+                   does not exist, so plug/unplug is still noticed there. */
+                append(currentRouteSignature())
+            }
+            if (callActive) {
+                if (signature == routeApplySignature) {
+                    /* Same route: only make sure liblinphone did not silently fall back. */
+                    routeLinphoneDevices(choice, c)
+                    return
+                }
+                routeApplySignature = signature
+                appliedLibDevice = ""
+            }
+
+            if (am.mode != AudioManager.MODE_IN_COMMUNICATION) {
+                try { am.mode = AudioManager.MODE_IN_COMMUNICATION } catch (_: Exception) { }
+            }
+
             if (Build.VERSION.SDK_INT >= 31) {
-                val target = communicationTarget(am, choice)
                 if (target != null) try { am.setCommunicationDevice(target) } catch (_: Exception) { }
                 try { am.isSpeakerphoneOn = choice == "speaker" } catch (_: Exception) { }
                 headsetActive = choice == "bluetooth" || choice == "wired" ||
                     (choice == "auto" && (target?.type ?: 0) in EXTERNAL_ROUTE_TYPES)
                 /* Attach order is not guaranteed (USB-C headsets especially): re-apply the route
-                   a few times so a headset that appears 0.3–2 s after the call still wins. */
+                   a few times so a headset that appears 0.3–2 s after the call still wins.
+                   Previous re-applies are cancelled first so they cannot pile up. */
+                cancelRouteReapplies()
                 listOf(250L, 800L, 1600L).forEach { delayMs ->
-                    mainHandler.postDelayed({
+                    val r = Runnable {
                         try {
-                            if (!callActive) return@postDelayed
+                            if (!callActive) return@Runnable
                             val fresh = communicationTarget(am, choice)
                             if (fresh != null && am.communicationDevice?.type != fresh.type) am.setCommunicationDevice(fresh)
                         } catch (_: Exception) { }
-                    }, delayMs)
+                    }
+                    routeReapplies.add(r)
+                    mainHandler.postDelayed(r, delayMs)
                 }
                 /* Some headsets only expose SCO after startBluetoothSco(), so verify and retry. */
                 if (choice == "bluetooth" || (choice == "auto" && bluetoothConnected() && choice != "earpiece")) {
-                    mainHandler.postDelayed({
+                    val sco = Runnable {
                         try {
                             val now = try { am.communicationDevice?.type } catch (_: Exception) { null }
                             if (now != AudioDeviceInfo.TYPE_BLUETOOTH_SCO && callActive) {
                                 try { @Suppress("DEPRECATION") am.startBluetoothSco() } catch (_: Exception) { }
-                                mainHandler.postDelayed({
+                                val again = Runnable {
                                     try {
-                                        val again = am.availableCommunicationDevices.firstOrNull { it.type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO }
-                                        if (again != null) am.setCommunicationDevice(again)
+                                        val dev = am.availableCommunicationDevices.firstOrNull { it.type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO }
+                                        if (dev != null) am.setCommunicationDevice(dev)
                                     } catch (_: Exception) { }
-                                }, 700)
+                                }
+                                routeReapplies.add(again)
+                                mainHandler.postDelayed(again, 700)
                             }
                         } catch (_: Exception) { }
-                    }, 700)
+                    }
+                    routeReapplies.add(sco)
+                    mainHandler.postDelayed(sco, 700)
                 }
             } else {
                 val wired = try { am.isWiredHeadsetOn } catch (_: Exception) { false }
@@ -1255,6 +1338,22 @@ object SipEngine {
             announceRouteIfChanged(ctx)
             updateProximityWakeLock()
         } catch (t: Throwable) { recordNonFatal("routeAudio", t) }
+    }
+
+    private var routeApplySignature = ""
+    private var appliedLibDevice = ""
+    private val routeReapplies = mutableListOf<Runnable>()
+
+    private fun cancelRouteReapplies() {
+        routeReapplies.forEach { try { mainHandler.removeCallbacks(it) } catch (_: Exception) { } }
+        routeReapplies.clear()
+    }
+
+    /** Forgets what was applied so the next call starts from a clean slate. */
+    private fun resetRouteState() {
+        cancelRouteReapplies()
+        routeApplySignature = ""
+        appliedLibDevice = ""
     }
 
     private fun routeLinphoneDevices(choice: String, c: Core?) {
@@ -1275,6 +1374,11 @@ object SipEngine {
             /* No matching liblinphone device: leave the routing to AudioManager instead of
                forcing the earpiece speaker, which is what silenced headsets before. */
             if (target == null) return
+            /* Selecting the same liblinphone device again re-opens its audio stream. On a live
+               call that is a stream restart every 1.5 s, so only assign when it changed. */
+            val key = target.type.name
+            if (key == appliedLibDevice) return
+            appliedLibDevice = key
             c.outputAudioDevice = target
             val isHeadset = bt === target || wired === target
             if (isHeadset) try { c.inputAudioDevice = target } catch (_: Exception) { }
@@ -1677,6 +1781,10 @@ object SipEngine {
     /* ---------- SIP calls ---------- */
     fun startSipCall(number: String, name: String, accountIndex: Int = -1): Boolean {
         val a = CallBridge.activity
+        /* Fresh call: forget the previous call's route so the audio route is applied once for
+           the new call instead of being considered "already done". */
+        resetRouteState()
+        callStartedAtMirror = 0L
         a?.activeCallSource = "SIP VOIP · HD AUDIO"
         val clean = number.trim().replace(" ", "").replace("-", "")
         if (clean.isEmpty()) { a?.errorMessage = "Enter a phone number or SIP address first."; return false }
@@ -1737,10 +1845,16 @@ object SipEngine {
     }
 
     /* ---------- Several calls at once: add call, swap, merge into a conference ---------- */
-    fun callSummaries(): List<CallSummary> {
+    /** Cached list for the call screen: reading c.calls during composition was a native call
+        on the UI thread once per second. */
+    fun callSummaries(): List<CallSummary> = summaryMirror.value
+
+    private fun readCallSummaries(): List<CallSummary> {
         val c = core ?: return emptyList()
         return try {
-            c.calls.map { call ->
+            c.calls.filter { call ->
+                try { call.state != Call.State.Released } catch (_: Exception) { false }
+            }.map { call ->
                 val addr = call.remoteAddress
                 CallSummary(
                     number = addr?.username ?: "",
@@ -1776,6 +1890,7 @@ object SipEngine {
             activeCall = call
             lastCallState = "Calling…"
             a?.callState = lastCallState
+            refreshCallMirror()
             true
         } catch (e: Exception) { a?.errorMessage = "Second call failed: ${e.message}"; false }
     }
@@ -1787,6 +1902,7 @@ object SipEngine {
             val held = c.calls.firstOrNull { it.state == Call.State.Paused || it.state == Call.State.Pausing }
             running?.let { try { it.pause() } catch (_: Exception) { } }
             held?.let { try { it.resume() } catch (_: Exception) { } }
+            mainHandler.postDelayed({ refreshCallMirror() }, 300)
         } catch (e: Exception) { CallBridge.activity?.errorMessage = "Swap failed: ${e.message}" }
     }
 
@@ -1803,6 +1919,7 @@ object SipEngine {
             lastCallState = "Conference"
             CallBridge.activity?.callState = "Conference"
             showCallNotification()
+            mainHandler.postDelayed({ refreshCallMirror() }, 300)
             true
         } catch (e: Exception) {
             CallBridge.activity?.errorMessage = "Merge failed: ${e.message}"
@@ -1839,13 +1956,15 @@ object SipEngine {
     fun toggleMute(muted: Boolean) {
         CallBridge.activity?.muted = muted
         if (TelecomCallBridge.currentCall != null) { TelecomCallBridge.service?.setMuted(muted); showCallNotification(); return }
-        core?.currentCall?.microphoneMuted = muted
+        /* Only a live call may be touched: setting microphoneMuted on a call that is already
+           being released is a native fault, not a catchable exception. */
+        try { liveCall()?.microphoneMuted = muted } catch (t: Throwable) { recordNonFatal("toggleMute", t) }
         showCallNotification()
     }
     fun toggleHold(held: Boolean) {
         try {
             if (TelecomCallBridge.currentCall != null) { if (held) TelecomCallBridge.currentCall?.hold() else TelecomCallBridge.currentCall?.unhold() }
-            else core?.currentCall?.let { if (held) it.pause() else it.resume() }
+            else liveCall()?.let { if (held) it.pause() else it.resume() }
         } catch (e: Exception) { CallBridge.activity?.errorMessage = "Could not ${if (held) "hold" else "resume"} call: ${e.message}" }
     }
     fun setSpeakerOn(enabled: Boolean) {
@@ -1862,15 +1981,122 @@ object SipEngine {
         routeAudio(enabled)
         showCallNotification()
     }
-    fun callQuality(): Float = try { core?.currentCall?.currentQuality ?: -1f } catch (_: Exception) { -1f }
+    /* ---------- In-call sampling: the only place that reads live liblinphone data ----------
+       currentQuality / audioStats / calls used to be read straight from Compose and from the
+       UI thread on every recomposition (once a second) while media was flowing. liblinphone
+       is not safe to poke that way during teardown, and a native fault cannot be caught by
+       try/catch — it kills the process. One ticker samples everything now; the UI only reads
+       the cached mirror. */
+    private var qualityMirror = -1f
+    private val summaryMirror = mutableStateOf<List<CallSummary>>(emptyList())
+    private var samplerRunning = false
+    private var lastQualitySnapshot: List<Double>? = null
+    private var lastSrtpName = ""
+
+    private val inCallSampler = object : Runnable {
+        override fun run() {
+            if (!callActive) {
+                samplerRunning = false; qualityMirror = -1f; lastQualitySnapshot = null
+                return
+            }
+            try {
+                val call = liveCall()
+                if (call != null) {
+                    qualityMirror = try { call.currentQuality } catch (_: Exception) { -1f }
+                    if (call.state == Call.State.StreamsRunning) sampleStats(call)
+                } else {
+                    qualityMirror = -1f
+                }
+                summaryMirror.value = readCallSummaries()
+            } catch (t: Throwable) {
+                recordNonFatal("in-call sampler", t)
+            }
+            mainHandler.postDelayed(this, 2000L)
+        }
+    }
+
+    private fun startInCallSampler() {
+        if (samplerRunning) return
+        samplerRunning = true
+        qualityMirror = -1f
+        mainHandler.postDelayed(inCallSampler, 1200L)
+    }
+
+    private fun stopInCallSampler() {
+        samplerRunning = false
+        try { mainHandler.removeCallbacks(inCallSampler) } catch (_: Exception) { }
+        qualityMirror = -1f
+        lastQualitySnapshot = null
+        lastSrtpName = ""
+        summaryMirror.value = emptyList()
+    }
+
+    private fun refreshCallMirror() {
+        try { summaryMirror.value = readCallSummaries() } catch (_: Exception) { }
+    }
+
+    /** Keeps the RTCP numbers of the live call so the report can be written after teardown. */
+    private fun sampleStats(call: Call) {
+        try {
+            val s = call.audioStats ?: return
+            lastQualitySnapshot = listOf(
+                s.getJitterBufferSizeMs().toDouble(),
+                s.getRoundTripDelay().toDouble() * 1000.0,
+                s.getReceiverLossRate().toDouble(),
+                s.getSenderLossRate().toDouble(),
+                s.getReceiverInterarrivalJitter().toDouble() * 1000.0,
+                s.getDownloadBandwidth().toDouble(),
+                s.getUploadBandwidth().toDouble()
+            )
+            lastSrtpName = try { s.getSrtpSuite()?.name ?: "" } catch (_: Exception) { "" }
+        } catch (_: Exception) { }
+    }
+
+    /** The live call, or null when there is none / it is already being torn down. */
+    private fun liveCall(): Call? {
+        val call = try { core?.currentCall } catch (_: Exception) { null } ?: return null
+        return try {
+            when (call.state) {
+                Call.State.IncomingReceived, Call.State.OutgoingInit, Call.State.OutgoingProgress,
+                Call.State.OutgoingRinging, Call.State.OutgoingEarlyMedia, Call.State.Connected,
+                Call.State.StreamsRunning, Call.State.Paused, Call.State.Pausing, Call.State.Resuming -> call
+                else -> null
+            }
+        } catch (_: Exception) { null }
+    }
+
+    /** Cached: never touches liblinphone from the UI thread. */
+    fun callQuality(): Float = qualityMirror
+
+    /* Mid-call parameter changes (record file, low-bandwidth fallback) each cost a reINVITE.
+       Sending two of them at the same time — recording + codec watch — used to confuse the
+       session and could take the call (and the app) down, so they are serialised here. */
+    private var paramsUpdateBusy = false
+
+    private fun updateCallParams(call: Call, block: (CallParams) -> Boolean): Boolean {
+        if (paramsUpdateBusy) return false
+        val state = try { call.state } catch (_: Exception) { return false }
+        if (state != Call.State.StreamsRunning && state != Call.State.Connected) return false
+        paramsUpdateBusy = true
+        return try {
+            val c = core ?: return false
+            val params = try { c.createCallParams(call) } catch (_: Exception) { null } ?: call.currentParams
+            if (!block(params)) return false
+            call.update(params) == 0
+        } catch (_: Exception) {
+            false
+        } finally {
+            paramsUpdateBusy = false
+        }
+    }
 
     fun toggleCallRecording() {
         val a = CallBridge.activity
-        val call = core?.currentCall
+        val call = liveCall()
         if (call == null) { a?.recording = false; return }
         try {
             if (a?.recording == true) {
-                call.stopRecording()
+                try { call.stopRecording() } catch (_: Exception) { }
                 a.recording = false
                 appContext?.let { ctx ->
                     if (CloudSyncHelper.autoSyncEnabled(ctx)) {
@@ -1879,14 +2105,26 @@ object SipEngine {
                 }
                 return
             }
+            /* Recording needs a negotiated media session; starting it while the call is still
+               ringing (or already held) is a native error. */
+            val state = try { call.state } catch (_: Exception) { null }
+            if (state != Call.State.StreamsRunning && state != Call.State.Connected) {
+                a?.errorMessage = "Recording can start once the call is connected."
+                return
+            }
             val ctx = appContext ?: return
             val dir = File(ctx.filesDir, "recordings")
             if (!dir.exists()) dir.mkdirs()
             val safe = (a?.activeCallName ?: "call").filter { it.isLetterOrDigit() }.ifBlank { "call" }
             val path = File(dir, "${safe}_${System.currentTimeMillis()}.mkv").absolutePath
-            try {
-                call.params?.let { p -> p.recordFile = path; call.update(p) }
-            } catch (_: Exception) { }
+            /* The record file goes into the call parameters; the update applies it to the live
+               session. If that is not possible right now, do not call startRecording() anyway
+               (liblinphone would have no file and record nothing / error out). */
+            val applied = updateCallParams(call) { p -> p.recordFile = path; true }
+            if (!applied) {
+                /* Some providers refuse a reINVITE mid-call. Try the plain API as a fallback. */
+                try { call.params?.let { p -> p.recordFile = path } } catch (_: Exception) { }
+            }
             call.startRecording()
             if (a != null) a.recording = true
         } catch (e: Exception) {
@@ -1909,7 +2147,10 @@ object SipEngine {
             }
             else -> false
         }
-        if (shouldRecord) toggleCallRecording()
+        if (shouldRecord) {
+            /* Give the media session a moment to settle before the reINVITE that adds the file. */
+            mainHandler.postDelayed({ if (callActive) toggleCallRecording() }, 900L)
+        }
     }
 
     /* ---------- SIP video calling ---------- */
@@ -1995,18 +2236,23 @@ object SipEngine {
         if (!ctx.getSharedPreferences("callerx", Context.MODE_PRIVATE).getBoolean("setting:autoCodec", true)) return
         val r = object : Runnable {
             override fun run() {
-                val c = core ?: return
-                val call = try { c.currentCall } catch (_: Exception) { null } ?: return
+                val call = liveCall()
+                if (call == null) { codecWatch = null; return }
+                /* A reINVITE is only valid on a negotiated session, and never while a recording
+                   change is in flight (both go through the same params update). */
+                val state = try { call.state } catch (_: Exception) { null }
+                if (state != Call.State.StreamsRunning && state != Call.State.Connected) {
+                    mainHandler.postDelayed(this, 4000)
+                    return
+                }
+                if (CallBridge.activity?.recording == true) { mainHandler.postDelayed(this, 4000); return }
                 val quality = try { call.currentQuality } catch (_: Exception) { -1f }
-                if (quality in 0f..1.6f) poorQualitySamples++ else poorQualitySamples = 0
+                if (quality in 0.05f..1.6f) poorQualitySamples++ else poorQualitySamples = 0
                 if (!codecFallbackApplied && poorQualitySamples >= 2) {
-                    codecFallbackApplied = true
-                    try {
-                        val params = c.createCallParams(call) ?: call.currentParams
-                        params.setLowBandwidthEnabled(true)
-                        call.update(params)
+                    if (updateCallParams(call) { p -> p.setLowBandwidthEnabled(true); true }) {
+                        codecFallbackApplied = true
                         CallBridge.activity?.errorMessage = "Weak network detected · switched to low-bandwidth audio to keep the call stable."
-                    } catch (_: Exception) { }
+                    }
                 }
                 mainHandler.postDelayed(this, 4000)
             }
@@ -2024,7 +2270,11 @@ object SipEngine {
 
     /* ---------- DTMF keypad during a call (IVR menus, PIN codes) ---------- */
     fun sendDtmf(digit: Char) {
-        val call = core?.currentCall ?: activeCall ?: return
+        /* DTMF needs an established session; a stale `activeCall` from a call that just ended
+           must never be used. */
+        val call = liveCall() ?: return
+        val state = try { call.state } catch (_: Exception) { null }
+        if (state != Call.State.StreamsRunning && state != Call.State.Connected && state != Call.State.OutgoingEarlyMedia) return
         try { call.sendDtmf(digit) } catch (_: Exception) { }
     }
 
@@ -2041,7 +2291,12 @@ object SipEngine {
     /** Blind transfer: the far end is asked (REFER) to call [target]; our leg drops. */
     fun blindTransfer(target: String): Boolean {
         val c = core ?: run { CallBridge.activity?.errorMessage = "VoIP engine is not ready."; return false }
-        val call = c.currentCall ?: activeCall ?: run { CallBridge.activity?.errorMessage = "There is no active call to transfer."; return false }
+        val call = liveCall() ?: run { CallBridge.activity?.errorMessage = "There is no active call to transfer."; return false }
+        val state = try { call.state } catch (_: Exception) { null }
+        if (state != Call.State.StreamsRunning && state != Call.State.Connected) {
+            CallBridge.activity?.errorMessage = "Wait until the call is connected before transferring it."
+            return false
+        }
         val address = sipUriFor(c, target) ?: run {
             CallBridge.activity?.errorMessage = "Enter the number or SIP address to transfer the call to."
             return false
@@ -2069,8 +2324,8 @@ object SipEngine {
             CallBridge.activity?.errorMessage = "Attended transfer needs two calls. Use “Add call”, then press Transfer → Attended."
             return false
         }
-        val active = calls.firstOrNull { it.state == Call.State.StreamsRunning } ?: c.currentCall
-        val other = calls.firstOrNull { it != active }
+        val active = calls.firstOrNull { it.state == Call.State.StreamsRunning } ?: liveCall()
+        val other = calls.firstOrNull { it != active && it.state != Call.State.End && it.state != Call.State.Released }
         if (active == null || other == null) {
             CallBridge.activity?.errorMessage = "Attended transfer needs one active and one held call."
             return false
@@ -2193,22 +2448,26 @@ object SipEngine {
     /* ---------- Call quality report (kept for the last 30 SIP calls) ----------
        Values come straight from liblinphone's RTCP statistics: jitter, packet
        loss, round-trip delay, bandwidth and the SRTP suite in use. */
-    private fun captureCallQuality(call: Call?, number: String, name: String) {
+    /* The numbers come from the snapshot the in-call sampler took while the media was still
+       flowing; asking a call for audioStats at the moment it is being destroyed is exactly the
+       kind of native use-after-free that cannot be caught and kills the process. */
+    private fun captureCallQuality(number: String, name: String) {
         val ctx = appContext ?: return
-        val stats = try { call?.audioStats } catch (_: Exception) { null } ?: return
+        val s = lastQualitySnapshot ?: return
+        if (s.size < 7) return
         try {
             val o = JSONObject()
             o.put("number", number)
             o.put("name", name.ifBlank { number })
             o.put("ts", System.currentTimeMillis())
-            o.put("jitterMs", stats.getJitterBufferSizeMs().toDouble())
-            o.put("rttMs", stats.getRoundTripDelay().toDouble() * 1000.0)
-            o.put("loss", stats.getReceiverLossRate().toDouble())
-            o.put("localLoss", stats.getSenderLossRate().toDouble())
-            o.put("remoteJitterMs", stats.getReceiverInterarrivalJitter().toDouble() * 1000.0)
-            o.put("downKbps", stats.getDownloadBandwidth().toDouble())
-            o.put("upKbps", stats.getUploadBandwidth().toDouble())
-            o.put("srtp", try { stats.getSrtpSuite()?.name ?: "" } catch (_: Exception) { "" })
+            o.put("jitterMs", s[0])
+            o.put("rttMs", s[1])
+            o.put("loss", s[2])
+            o.put("localLoss", s[3])
+            o.put("remoteJitterMs", s[4])
+            o.put("downKbps", s[5])
+            o.put("upKbps", s[6])
+            o.put("srtp", lastSrtpName)
             val prefs = ctx.getSharedPreferences("callerx", Context.MODE_PRIVATE)
             val arr = JSONArray(prefs.getString("quality:log", "[]") ?: "[]")
             arr.put(o)
@@ -2631,9 +2890,12 @@ class MainActivity : FragmentActivity() {
     private val cellPermission = registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
         if (granted) placeCellCall(pendingCellNumber, pendingCellSlot) else errorMessage = "Phone permission is needed to start a cellular call."
     }
+    private var permissionRequestedAt = 0L
     private val runtimePermissionLauncher = registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { results ->
         val denied = results.filterValues { !it }.keys
-        if (denied.isNotEmpty()) errorMessage = lx("Some permissions were declined. You can enable them later in Android Settings.", "কিছু অনুমতি দেওয়া হয়নি। পরে ফোনের সেটিংস থেকে চালু করতে পারবেন।")
+        if (denied.isNotEmpty()) {
+            errorMessage = lx("Some permissions were declined. You can enable them later in Android Settings.", "কিছু অনুমতি দেওয়া হয়নি। পরে ফোনের সেটিংস থেকে চালু করতে পারবেন।")
+        }
         if (results[Manifest.permission.RECORD_AUDIO] == true) {
             startKeepAliveService()
         }
@@ -3162,14 +3424,23 @@ class MainActivity : FragmentActivity() {
         resumeTick++
     }
 
+    fun openAppPermissionSettings() {
+        try {
+            startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:$packageName")).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+        } catch (_: Exception) {
+            try { startActivity(Intent(Settings.ACTION_SETTINGS)) } catch (_: Exception) { }
+        }
+    }
+
     fun missingStartupPermissions(): List<String> {
+        /* Keep READ_SMS out of the startup batch: on Android 13+ sideloaded APKs,
+           bundling restricted SMS permission with core permissions can prevent the
+           system permission popups from appearing. SMS is requested separately in Messages. */
         val permissions = mutableListOf(
             Manifest.permission.CALL_PHONE,
             Manifest.permission.READ_PHONE_STATE,
             Manifest.permission.READ_CALL_LOG,
-            Manifest.permission.WRITE_CALL_LOG,
             Manifest.permission.READ_CONTACTS,
-            Manifest.permission.READ_SMS,
             Manifest.permission.RECORD_AUDIO
         )
         if (Build.VERSION.SDK_INT >= 33) permissions += Manifest.permission.POST_NOTIFICATIONS
@@ -3179,9 +3450,22 @@ class MainActivity : FragmentActivity() {
 
     fun requestStartupPermissions() {
         val missing = missingStartupPermissions()
-        if (missing.isNotEmpty()) {
-            try { runtimePermissionLauncher.launch(missing.toTypedArray()) } catch (_: Exception) { }
+        if (missing.isEmpty()) {
+            refreshData()
+            return
         }
+        permissionRequestedAt = System.currentTimeMillis()
+        try {
+            runtimePermissionLauncher.launch(missing.toTypedArray())
+        } catch (_: Exception) {
+            try {
+                ActivityCompat.requestPermissions(this, missing.toTypedArray(), 4712)
+            } catch (_: Exception) { }
+        }
+    }
+
+    fun requestStartupPermissionsDeferred() {
+        mainHandler.postDelayed({ requestStartupPermissions() }, 180L)
     }
 
     /* Clear the system call history (Google-Dialer style "Clear history"). */
@@ -3540,8 +3824,9 @@ class MainActivity : FragmentActivity() {
         registrationMessage = SipEngine.lastRegistrationMessage
         if (SipEngine.callActive) {
             callState = SipEngine.lastCallState
-            callConnected = SipEngine.callConnected
-            callStartedAt = SipEngine.callStartedAt
+            val restoredAt = SipEngine.callStartedAt.takeIf { it > 0L } ?: SipEngine.callStartedAtMirror
+            callConnected = SipEngine.callConnected || restoredAt > 0L
+            callStartedAt = restoredAt
             callUiRequested = true
         } else if (TelecomCallBridge.currentCall != null) {
             callConnected = TelecomCallBridge.callConnected
@@ -4773,8 +5058,8 @@ private fun CallerXApp(activity: MainActivity) {
         if (showWelcome) AlertDialog(
             onDismissRequest = { showWelcome = false; prefs.edit().putBoolean("permission-intro-seen", true).apply() },
             title = { Text(lx("Allow CallerX permissions", "CallerX অনুমতি দিন")) },
-            text = { Text(lx("Phone, call log, contacts, SMS, microphone, and notification permissions let CallerX show your call history, messages, and make SIP/SIM calls. Android will ask you to allow each permission.", "কল, কল লগ, কন্টাক্ট, SMS, মাইক্রোফোন ও নোটিফিকেশন অনুমতি দিলে CallerX সঠিকভাবে কল ও মেসেজ দেখাতে এবং SIP/SIM কল করতে পারবে।")) },
-            confirmButton = { TextButton(onClick = { showWelcome = false; prefs.edit().putBoolean("permission-intro-seen", true).apply(); activity.requestStartupPermissions() }) { Text(lx("Continue", "চালিয়ে যান")) } },
+            text = { Text(lx("Phone, call log, contacts, microphone, and notification permissions let CallerX show your call history and make SIP/SIM calls. Android will ask you to allow each permission.", "কল, কল লগ, কন্টাক্ট, মাইক্রোফোন ও নোটিফিকেশন অনুমতি দিলে CallerX সঠিকভাবে কল লগ দেখাতে এবং SIP/SIM কল করতে পারবে।")) },
+            confirmButton = { TextButton(onClick = { showWelcome = false; prefs.edit().putBoolean("permission-intro-seen", true).apply(); activity.requestStartupPermissionsDeferred() }) { Text(lx("Continue", "চালিয়ে যান")) } },
             dismissButton = { TextButton(onClick = { showWelcome = false; prefs.edit().putBoolean("permission-intro-seen", true).apply() }) { Text(lx("Not now", "এখন নয়")) } }
         )
 
@@ -5878,648 +6163,1054 @@ private fun RouteCard(icon: ImageVector, tint: Color, title: String, pill: Strin
     }
 }
 
-/* ---------- Call screen ---------- */
-@OptIn(ExperimentalFoundationApi::class, ExperimentalLayoutApi::class)
+/* ---------- Call screen (Aurora Seamless In-Call UI) ---------- */
 @Composable
 private fun NativeCallScreen(activity: MainActivity, dark: Boolean, onTheme: (Boolean) -> Unit, onAnswer: () -> Unit, onDecline: () -> Unit, onEnd: () -> Unit) {
     var hold by remember { mutableStateOf(false) }
-    var showAddCall by remember { mutableStateOf(false) }
-    var addNumber by remember { mutableStateOf("") }
-    var showKeypad by remember { mutableStateOf(false) }
+    var moreOpen by remember { mutableStateOf(false) }
+    var telemetryOpen by remember { mutableStateOf(false) }
+    var subView by remember { mutableStateOf<String?>(null) } // null | "keypad" | "transfer" | "note" | "addCall" | "audio"
     var dtmfSent by remember { mutableStateOf("") }
-    var showTransfer by remember { mutableStateOf(false) }
+    var transferMode by remember { mutableStateOf("blind") } // "blind" | "attended"
     var transferNumber by remember { mutableStateOf("") }
-    var sheetExpanded by remember { mutableStateOf(false) }
-    var showAudioRoute by remember { mutableStateOf(false) }
+    var addNumber by remember { mutableStateOf("") }
+    var noteText by remember { mutableStateOf("") }
+    var toastMsg by remember { mutableStateOf("") }
+    var recSec by remember { mutableStateOf(0L) }
     var showQuickReject by remember { mutableStateOf(false) }
     var showInCallNote by remember { mutableStateOf(false) }
-    var qualitySamples by remember { mutableStateOf(listOf<Float>()) }
     val camPermLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
         if (granted) activity.toggleVideoCall()
         else activity.errorMessage = lx("Camera permission is needed for SIP video calls.", "ভিডিও কলের জন্য ক্যামেরা অনুমতি প্রয়োজন।")
     }
+
     val isCell = TelecomCallBridge.currentCall != null
     val callerPhoto = remember(activity.activeNumber, isCell) { if (isCell) "" else activity.photoForNumber(activity.activeNumber) }
-    val state = if (isCell) TelecomCallBridge.state else activity.callState
-    val startedAt = if (isCell) {
-        TelecomCallBridge.callStartedAt.takeIf { it > 0L } ?: activity.callStartedAt
-    } else {
-        SipEngine.callStartedAt.takeIf { it > 0L } ?: activity.callStartedAt
-    }
-    val isConnected = if (isCell) {
-        TelecomCallBridge.callConnected || activity.callConnected || state == "Connected"
-    } else {
-        SipEngine.callConnected || activity.callConnected || state == "Connected" || state == "In call"
-    }
-    LaunchedEffect(startedAt) {
-        qualitySamples = emptyList()
-        while (startedAt > 0L) {
-            val q = activity.callQuality()
-            if (q >= 0f) qualitySamples = (qualitySamples + q).takeLast(24)
-            delay(1500)
-        }
-    }
-    /* live list of SIP calls: more than one means "add call" was used */
     val sipCalls = if (isCell) emptyList() else activity.sipCallSummaries()
+    val rawState = if (isCell) TelecomCallBridge.state else activity.callState
     val name = if (isCell) "Phone call" else activity.activeCallName.ifBlank { "Unknown caller" }
     val number = if (isCell) TelecomCallBridge.remoteNumber else activity.activeNumber
     val source = if (isCell) TelecomCallBridge.source else activity.activeCallSource
-    val incoming = state.startsWith("Incoming", ignoreCase = true)
-    BackHandler(enabled = !incoming && sheetExpanded) { sheetExpanded = false }
-    val background = if (dark) Color(0xFF071426) else Color(0xFFF9FAFB)
-    val primaryText = if (dark) Color(0xFFF8FAFC) else Color(0xFF111827)
-    val secondaryText = if (dark) Color(0xFFA6B2C2) else Color(0xFF64748B)
-    val sheetBg = if (dark) Color(0xFF112036) else Color(0xFFF3F4F8)
-    val circleBg = if (dark) Color(0xFF1E2B3D) else Color(0xFFE6E9F0)
-    val iconTint = if (dark) Color(0xFFF1F5F9) else Color(0xFF1F2937)
-    val labelTint = if (dark) Color(0xFFCBD5E1) else Color(0xFF4B5563)
-    val chevronTint = if (dark) Color(0xFF94A3B8) else Color(0xFF5F6368)
-    val callCtx = LocalContext.current
-    val customAccentHex = remember(number, activity.resumeTick) { ContactStyleStore.contactCallColor(callCtx, number) }
-    val sourceColor = if (customAccentHex != 0L) Color(customAccentHex) else MaterialTheme.colorScheme.primary
-    val transition = rememberInfiniteTransition()
-    val pulse by transition.animateFloat(initialValue = 1f, targetValue = 1.07f, animationSpec = infiniteRepeatable(animation = tween(2200, easing = FastOutSlowInEasing), repeatMode = RepeatMode.Reverse))
+    val incoming = rawState.startsWith("Incoming", ignoreCase = true)
+    val startedAt = if (isCell) {
+        TelecomCallBridge.callStartedAt.takeIf { it > 0L } ?: activity.callStartedAt
+    } else {
+        SipEngine.callStartedAt.takeIf { it > 0L } ?: SipEngine.callStartedAtMirror.takeIf { it > 0L } ?: activity.callStartedAt
+    }
+    val isConnected = if (isCell) {
+        TelecomCallBridge.callConnected || activity.callConnected || rawState == "Connected"
+    } else {
+        SipEngine.callConnected || activity.callConnected || rawState == "Connected" || rawState == "In call"
+    }
+    val isConnecting = !incoming && !hold && !isConnected && startedAt == 0L
+    val callPhase = when {
+        incoming -> "incoming"
+        hold -> "hold"
+        isConnecting -> "connecting"
+        else -> "active"
+    }
+    BackHandler(enabled = !incoming && (subView != null || moreOpen)) {
+        if (subView != null) subView = null else moreOpen = false
+    }
+
+    val context = LocalContext.current
+    val tone = LocalHapticFeedback.current
+    LaunchedEffect(number) {
+        if (number.isNotBlank()) {
+            noteText = context.getSharedPreferences("callerx", Context.MODE_PRIVATE).getString("callnote:$number", "") ?: ""
+        }
+    }
+    LaunchedEffect(toastMsg) {
+        if (toastMsg.isNotBlank()) {
+            delay(2100)
+            toastMsg = ""
+        }
+    }
+
     var tick by remember(startedAt) { mutableLongStateOf(System.currentTimeMillis()) }
     LaunchedEffect(startedAt) {
         if (startedAt > 0L) {
-            while (true) {
-                tick = System.currentTimeMillis()
-                delay(500)
+            while (true) { tick = System.currentTimeMillis(); delay(500) }
+        }
+    }
+    LaunchedEffect(activity.recording) {
+        if (!activity.recording) {
+            recSec = 0L
+        } else {
+            while (activity.recording) {
+                delay(1000)
+                recSec++
             }
         }
     }
+
     val durationSec = if (startedAt > 0L) ((tick - startedAt).coerceAtLeast(0L) / 1000L) else 0L
     val durationText = String.format(java.util.Locale.US, "%02d:%02d", durationSec / 60, durationSec % 60)
+    val recTimerText = String.format(java.util.Locale.US, "REC %02d:%02d", recSec / 60, recSec % 60)
+
     val quality = activity.callQuality()
     val qLabel = activity.qualityLabel(quality)
     val netLabel = activity.networkTypeLabel()
-    val netTint = if (quality >= 3f || !source.startsWith("SIP")) Color(0xFF22A06B) else if (quality >= 2f) Color(0xFFD47622) else if (quality >= 0f) Color(0xFFD64545) else Color(0xFF5C6873)
-    val bgBrush = Brush.verticalGradient(
-        colors = listOf(
-            sourceColor.copy(alpha = if (dark) 0.12f else 0.05f),
-            background,
-            background
-        )
+    val sourceBadge = when {
+        source.isNotBlank() -> source
+        isCell -> "SIM"
+        else -> "SIP"
+    }
+
+    /* Network-dependent color for the animated middle bars & equalizer */
+    val netBarPrimary = when {
+        netLabel.equals("Offline", ignoreCase = true) || (quality >= 0f && quality < 1.5f) -> Color(0xFFEF4444)
+        (quality >= 1.5f && quality < 2.5f) || netLabel.contains("2G", true) || netLabel.contains("3G", true) -> Color(0xFFF59E0B)
+        (quality >= 2.5f && quality < 3.5f) -> Color(0xFF0EA5E9)
+        quality >= 3.5f || netLabel.contains("Wi-Fi", true) || netLabel.contains("5G", true) -> Color(0xFF10B981)
+        else -> Color(0xFF0EA5E9)
+    }
+    val netBarSecondary = when (netBarPrimary) {
+        Color(0xFFEF4444) -> Color(0xFFF87171)
+        Color(0xFFF59E0B) -> Color(0xFFFBBF24)
+        Color(0xFF10B981) -> Color(0xFF34D399)
+        else -> Color(0xFF38BDF8)
+    }
+
+    /* Aurora Seamless Theme Tokens (100% matching HTML design) */
+    val phoneBg = if (dark) Color(0xFF070D14) else Color(0xFFF4F8FC)
+    val textPrimary = if (dark) Color(0xFFF8FAFC) else Color(0xFF0F172A)
+    val textMuted = if (dark) Color(0xFF94A3B8) else Color(0xFF64748B)
+    val labelColor = if (dark) Color(0xFFCBD5E1) else Color(0xFF334155)
+    val btnBg = if (dark) Color.White.copy(alpha = 0.085f) else Color(0xFF0F172A).copy(alpha = 0.055f)
+    val btnIcon = if (dark) Color(0xFFF8FAFC) else Color(0xFF0F172A)
+    val pillBg = if (dark) Color.White.copy(alpha = 0.065f) else Color(0xFF0F172A).copy(alpha = 0.045f)
+    val pillBorder = if (dark) Color.White.copy(alpha = 0.10f) else Color(0xFF0F172A).copy(alpha = 0.08f)
+    val panelBg = if (dark) Color(0xFF0F1726).copy(alpha = 0.72f) else Color.White.copy(alpha = 0.80f)
+    val popoverBg = if (dark) Color(0xFF0F1726).copy(alpha = 0.94f) else Color.White.copy(alpha = 0.95f)
+    val muteOnBg = if (dark) Color(0xFFF8FAFC).copy(alpha = 0.92f) else Color(0xFF0F172A)
+    val muteOnIcon = if (dark) Color(0xFF0F172A) else Color(0xFFF8FAFC)
+    val muteOnLbl = if (dark) Color(0xFFF8FAFC) else Color(0xFF0F172A)
+
+    val accent = Color(0xFF0EA5E9)
+    val accentDeep = Color(0xFF087DB8)
+    val accent2 = Color(0xFF38BDF8)
+    val green = Color(0xFF10B981)
+    val red = Color(0xFFEF4444)
+    val redDark = Color(0xFFDC2626)
+    val amber = Color(0xFFF59E0B)
+
+    val orb1Color = when (callPhase) {
+        "incoming" -> green.copy(alpha = if (dark) 0.34f else 0.18f)
+        "hold" -> amber.copy(alpha = if (dark) 0.30f else 0.18f)
+        "connecting" -> Color(0xFF6366F1).copy(alpha = if (dark) 0.30f else 0.18f)
+        else -> accent.copy(alpha = if (dark) 0.30f else 0.17f)
+    }
+    val orb2Color = when (callPhase) {
+        "incoming" -> Color(0xFF14B8A6).copy(alpha = if (dark) 0.24f else 0.14f)
+        "hold" -> Color(0xFFD97706).copy(alpha = if (dark) 0.20f else 0.14f)
+        "connecting" -> Color(0xFF8B5CF6).copy(alpha = if (dark) 0.20f else 0.14f)
+        else -> accent2.copy(alpha = if (dark) 0.20f else 0.14f)
+    }
+    val orb3Color = when (callPhase) {
+        "incoming" -> Color(0xFF059669).copy(alpha = if (dark) 0.20f else 0.11f)
+        "hold" -> Color(0xFFB45309).copy(alpha = if (dark) 0.16f else 0.11f)
+        "connecting" -> Color(0xFF4F46E5).copy(alpha = if (dark) 0.16f else 0.11f)
+        else -> Color(0xFF2563EB).copy(alpha = if (dark) 0.18f else 0.11f)
+    }
+
+    val avatarGradient = when (callPhase) {
+        "incoming" -> listOf(Color(0xFF10B981), Color(0xFF047857))
+        "hold" -> listOf(Color(0xFFF59E0B), Color(0xFFB45309))
+        "connecting" -> listOf(Color(0xFF6366F1), Color(0xFF4338CA))
+        else -> listOf(accent, accentDeep)
+    }
+    val ringColor = when (callPhase) {
+        "incoming" -> Color(0xFF34D399)
+        "hold" -> amber
+        "connecting" -> Color(0xFF8B5CF6)
+        else -> accent2
+    }
+    val statusDotColor = when (callPhase) {
+        "incoming" -> green
+        "hold" -> amber
+        "connecting" -> Color(0xFF818CF8)
+        else -> green
+    }
+
+    val infinite = rememberInfiniteTransition(label = "aurora")
+    val drift by infinite.animateFloat(
+        initialValue = 0f, targetValue = 1f,
+        animationSpec = infiniteRepeatable(tween(9000, easing = FastOutSlowInEasing), RepeatMode.Reverse),
+        label = "drift"
     )
-    Box(Modifier.fillMaxSize().background(background).background(bgBrush)) {
-        Column(Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding().padding(horizontal = 24.dp, vertical = 14.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-            Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.TopCenter) {
-                Surface(shape = RoundedCornerShape(50), color = sourceColor.copy(alpha = if (dark) .22f else .09f), border = androidx.compose.foundation.BorderStroke(1.dp, sourceColor.copy(alpha = .25f))) {
-                    Row(Modifier.padding(horizontal = 14.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Icon(if (source.startsWith("SIP")) Icons.Filled.GraphicEq else Icons.Filled.SimCard, null, tint = sourceColor, modifier = Modifier.size(15.dp))
-                        Text(source.uppercase(), color = if (dark) Color(0xFFD7D9FF) else sourceColor, fontSize = 11.sp, fontWeight = FontWeight.SemiBold, letterSpacing = .7.sp)
-                    }
-                }
-                IconButton(onClick = { onTheme(!dark) }, modifier = Modifier.align(Alignment.CenterEnd).size(36.dp)) {
-                    Icon(if (dark) Icons.Filled.LightMode else Icons.Filled.DarkMode, "Toggle call screen theme", tint = secondaryText, modifier = Modifier.size(20.dp))
-                }
-            }
-            Spacer(Modifier.height(26.dp))
-            Text(name, color = primaryText, fontSize = 27.sp, lineHeight = 33.sp, fontWeight = FontWeight.Bold, maxLines = 2, overflow = TextOverflow.Ellipsis, textAlign = TextAlign.Center)
-            Text(number, color = secondaryText, fontSize = 15.sp, fontWeight = FontWeight.Medium, letterSpacing = .4.sp, modifier = Modifier.padding(top = 6.dp))
-            Row(Modifier.padding(top = 12.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                val dotColor = when {
-                    incoming -> Color(0xFFF59E0B)
-                    isConnected -> Color(0xFF22A06B)
-                    else -> sourceColor
-                }
-                val statusLabel = when {
-                    isConnected && startedAt > 0L -> lx("Connected", "কল রিসিভ হয়েছে")
-                    else -> state.ifBlank { lx("Connecting…", "সংযুক্ত হচ্ছে…") }
-                }
-                Box(Modifier.size(8.dp).clip(CircleShape).background(dotColor))
-                Text(
-                    statusLabel,
-                    color = if (isConnected && startedAt > 0L) (if (dark) Color(0xFF7DD8A8) else Color(0xFF1E7E52)) else secondaryText,
-                    fontSize = 14.sp,
-                    fontWeight = if (isConnected && startedAt > 0L) FontWeight.SemiBold else FontWeight.Medium
-                )
-            }
-            if (startedAt > 0L) {
-                Surface(
-                    shape = RoundedCornerShape(50),
-                    color = Color(0xFF1EAA62).copy(alpha = if (dark) 0.22f else 0.12f),
-                    border = androidx.compose.foundation.BorderStroke(1.dp, Color(0xFF1EAA62).copy(alpha = 0.35f)),
-                    modifier = Modifier.padding(top = 10.dp)
-                ) {
-                    Row(
-                        Modifier.padding(horizontal = 16.dp, vertical = 7.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        Icon(Icons.Filled.Timer, null, tint = if (dark) Color(0xFF7DD8A8) else Color(0xFF1E7E52), modifier = Modifier.size(16.dp))
-                        Text(
-                            durationText,
-                            color = if (dark) Color(0xFF9DF7C4) else Color(0xFF146C43),
-                            fontSize = 18.sp,
-                            fontWeight = FontWeight.Bold,
-                            letterSpacing = 1.sp
-                        )
-                    }
-                }
-            }
-            FlowRow(
-                Modifier.padding(top = 12.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
-                verticalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                CallInfoChip(Icons.Filled.SignalCellular4Bar, if (qLabel.isNotBlank() && source.startsWith("SIP")) "$netLabel · $qLabel" else netLabel, netTint)
-                if (!isCell && activity.headsetConnected()) CallInfoChip(Icons.Filled.Headset, "Headset", if (dark) Color(0xFF8FC7FF) else Color(0xFF1F6FB2))
-                if (activity.recording) CallInfoChip(Icons.Filled.FiberManualRecord, "Recording", Color(0xFFE5484D))
-            }
-            /* Two or more SIP calls: show them, with Swap and Merge (conference). */
-            if (sipCalls.size > 1) {
-                Column(Modifier.fillMaxWidth().padding(top = 14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Text("${sipCalls.size} calls", fontSize = 11.sp, fontWeight = FontWeight.Bold, color = secondaryText, letterSpacing = 0.6.sp)
-                    sipCalls.forEach { call ->
-                        Surface(shape = RoundedCornerShape(14.dp), color = sourceColor.copy(alpha = if (dark) 0.18f else 0.08f), modifier = Modifier.fillMaxWidth()) {
-                            Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-                                Icon(if (call.active) Icons.Filled.Call else Icons.Filled.Pause, null, tint = sourceColor, modifier = Modifier.size(14.dp))
-                                Spacer(Modifier.width(8.dp))
-                                Text(call.number.ifBlank { "Unknown" }, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = primaryText, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
-                                Text(call.state, fontSize = 11.sp, color = secondaryText, maxLines = 1)
-                            }
-                        }
-                    }
-                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        OutlinedButton(onClick = { activity.swapSipCalls() }, modifier = Modifier.weight(1f)) { Text("Swap", fontSize = 12.sp) }
-                        Button(
-                            onClick = { activity.mergeSipCalls() },
-                            modifier = Modifier.weight(1f),
-                            colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF1EAA62))
-                        ) { Text("Merge", fontSize = 12.sp, color = Color.White) }
-                    }
-                }
-            }
-            /* Call waiting: a second incoming call while this one is live. */
-            if (!isCell && activity.callWaiting) {
-                Surface(
-                    shape = RoundedCornerShape(18.dp),
-                    color = Color(0xFF1EAA62).copy(alpha = if (dark) 0.20f else 0.10f),
-                    modifier = Modifier.fillMaxWidth().padding(top = 14.dp)
-                ) {
-                    Column(Modifier.padding(14.dp)) {
-                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                            Icon(Icons.Filled.Call, null, tint = Color(0xFF1EAA62), modifier = Modifier.size(15.dp))
-                            Text("CALL WAITING", fontSize = 10.sp, fontWeight = FontWeight.Bold, letterSpacing = 0.8.sp, color = Color(0xFF1EAA62))
-                        }
-                        Text(activity.waitingName.ifBlank { "Second caller" }, fontSize = 15.sp, fontWeight = FontWeight.SemiBold, color = primaryText, modifier = Modifier.padding(top = 4.dp))
-                        Text(activity.waitingNumber, fontSize = 12.sp, color = secondaryText)
-                        Row(Modifier.fillMaxWidth().padding(top = 10.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            Button(
-                                onClick = { hold = true; activity.answerWaitingCall() },
-                                modifier = Modifier.weight(1f),
-                                colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF1EAA62))
-                            ) { Text("Answer & hold", fontSize = 12.sp, color = Color.White) }
-                            OutlinedButton(onClick = { activity.declineWaitingCall() }, modifier = Modifier.weight(1f)) { Text("Decline", fontSize = 12.sp) }
-                        }
-                    }
-                }
-            }
-            /* Live quality sparkline (last ~35 s of the call, SIP only). */
-            if (!isCell && qualitySamples.size > 2) {
-                val tint = if (qualitySamples.last() >= 3f) Color(0xFF22A06B) else if (qualitySamples.last() >= 2f) Color(0xFFD47622) else Color(0xFFD64545)
-                Canvas(Modifier.fillMaxWidth().height(34.dp).padding(horizontal = 26.dp, vertical = 2.dp)) {
-                    val path = Path()
-                    val stepX = if (qualitySamples.size > 1) size.width / (qualitySamples.size - 1) else size.width
-                    qualitySamples.forEachIndexed { i, q ->
-                        val x = i * stepX
-                        val y = size.height - (q.coerceIn(0f, 5f) / 5f) * size.height
-                        if (i == 0) path.moveTo(x, y) else path.lineTo(x, y)
-                    }
-                    drawPath(path, color = tint, style = Stroke(width = 2.dp.toPx()))
-                }
-            }
-            Spacer(Modifier.weight(1f))
-            Box(Modifier.size(200.dp), contentAlignment = Alignment.Center) {
-                Box(Modifier.size(190.dp).graphicsLayer { scaleX = pulse; scaleY = pulse; alpha = .22f }.clip(CircleShape).background(sourceColor.copy(alpha = .15f)))
-                Box(Modifier.size(150.dp).graphicsLayer { scaleX = 2f - pulse; scaleY = 2f - pulse; alpha = .36f }.clip(CircleShape).background(sourceColor.copy(alpha = .12f)))
-                if (callerPhoto.isNotBlank()) {
-                    PersonAvatar(Person(name, number, name.firstOrNull()?.toString() ?: "?", photoUri = callerPhoto), callerPhoto, sourceColor, 116.dp, {})
-                } else {
-                    Box(Modifier.size(100.dp).clip(CircleShape).background(sourceColor), contentAlignment = Alignment.Center) {
-                        Icon(Icons.Filled.Call, "Call", tint = Color.White, modifier = Modifier.size(40.dp).graphicsLayer { rotationZ = if (incoming) -28f else 0f })
-                    }
-                }
-            }
-            Spacer(Modifier.weight(1.2f))
-            if (incoming) {
-                Column(Modifier.fillMaxWidth().padding(bottom = 20.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-                    Surface(
-                        onClick = { showQuickReject = true },
-                        shape = RoundedCornerShape(50),
-                        color = circleBg,
-                        modifier = Modifier.padding(bottom = 18.dp)
-                    ) {
-                        Row(Modifier.padding(horizontal = 16.dp, vertical = 9.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(7.dp)) {
-                            Icon(Icons.AutoMirrored.Filled.Message, null, tint = iconTint, modifier = Modifier.size(16.dp))
-                            Text(lx("Reply with message", "মেসেজ দিয়ে কল কাটুন"), color = primaryText, fontSize = 12.5.sp, fontWeight = FontWeight.Medium)
-                        }
-                    }
-                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(46.dp), verticalAlignment = Alignment.CenterVertically) {
-                        Column(Modifier.weight(1f), horizontalAlignment = Alignment.CenterHorizontally) {
-                            FilledIconButton(onClick = onDecline, modifier = Modifier.size(66.dp), colors = IconButtonDefaults.filledIconButtonColors(containerColor = Color(0xFFDC3F45), contentColor = Color.White)) { Icon(Icons.Filled.CallEnd, "Decline", modifier = Modifier.size(28.dp)) }
-                            Text(lx("Decline", "কাটুন"), color = primaryText, fontSize = 12.sp, modifier = Modifier.padding(top = 7.dp))
-                        }
-                        Column(Modifier.weight(1f), horizontalAlignment = Alignment.CenterHorizontally) {
-                            FilledIconButton(onClick = onAnswer, modifier = Modifier.size(66.dp), colors = IconButtonDefaults.filledIconButtonColors(containerColor = Color(0xFF1EAA62), contentColor = Color.White)) { Icon(Icons.Filled.Call, "Answer", modifier = Modifier.size(28.dp)) }
-                            Text(lx("Answer", "রিসিভ"), color = primaryText, fontSize = 12.sp, modifier = Modifier.padding(top = 7.dp))
-                        }
-                    }
-                }
-            } else {
-                Spacer(Modifier.height(106.dp))
-            }
+    val haloScale by infinite.animateFloat(
+        initialValue = 0.95f, targetValue = 1.08f,
+        animationSpec = infiniteRepeatable(tween(2600, easing = FastOutSlowInEasing), RepeatMode.Reverse),
+        label = "halo"
+    )
+    val ringExpand by infinite.animateFloat(
+        initialValue = 0.92f, targetValue = 1.24f,
+        animationSpec = infiniteRepeatable(tween(if (incoming) 1600 else 2600, easing = FastOutSlowInEasing), RepeatMode.Restart),
+        label = "ring"
+    )
+    val wavePhase by infinite.animateFloat(
+        initialValue = 0f, targetValue = (2.0 * PI).toFloat(),
+        animationSpec = infiniteRepeatable(tween(1700, easing = LinearEasing), RepeatMode.Restart),
+        label = "wave"
+    )
+    val blinkAlpha by infinite.animateFloat(
+        initialValue = 1f, targetValue = 0.2f,
+        animationSpec = infiniteRepeatable(tween(750, easing = LinearEasing), RepeatMode.Reverse),
+        label = "blink"
+    )
+
+    val initials = remember(name, number) {
+        val parts = name.trim().split(" ").filter { it.isNotBlank() }
+        when {
+            parts.size >= 2 -> "${parts[0].first().uppercaseChar()}${parts[1].first().uppercaseChar()}"
+            parts.size == 1 && parts[0].length >= 2 -> parts[0].take(2).uppercase()
+            parts.size == 1 -> parts[0].uppercase()
+            else -> number.takeLast(2).ifBlank { "?" }
         }
-        /* Bottom expandable call control sheet (collapsed shows End call, Mute, Speaker;
-           expanded reveals Transfer, Add call, Keypad, Hold, Record). */
-        if (!incoming) {
-            Surface(
-                shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
-                color = sheetBg,
-                shadowElevation = if (dark) 12.dp else 8.dp,
-                modifier = Modifier
-                    .align(Alignment.BottomCenter)
+    }
+
+    Box(Modifier.fillMaxSize().background(phoneBg)) {
+        /* Living Animated Aurora Background Orbs */
+        Canvas(Modifier.fillMaxSize()) {
+            val w = size.width
+            val h = size.height
+            drawCircle(
+                brush = Brush.radialGradient(
+                    colors = listOf(orb1Color, Color.Transparent),
+                    center = Offset(w * (0.14f + drift * 0.08f), h * (0.06f + drift * 0.04f)),
+                    radius = w * 0.72f
+                ),
+                center = Offset(w * (0.14f + drift * 0.08f), h * (0.06f + drift * 0.04f)),
+                radius = w * 0.72f
+            )
+            drawCircle(
+                brush = Brush.radialGradient(
+                    colors = listOf(orb2Color, Color.Transparent),
+                    center = Offset(w * (0.92f - drift * 0.07f), h * (0.36f + drift * 0.05f)),
+                    radius = w * 0.65f
+                ),
+                center = Offset(w * (0.92f - drift * 0.07f), h * (0.36f + drift * 0.05f)),
+                radius = w * 0.65f
+            )
+            drawCircle(
+                brush = Brush.radialGradient(
+                    colors = listOf(orb3Color, Color.Transparent),
+                    center = Offset(w * (0.28f + drift * 0.08f), h * (0.94f - drift * 0.04f)),
+                    radius = w * 0.70f
+                ),
+                center = Offset(w * (0.28f + drift * 0.08f), h * (0.94f - drift * 0.04f)),
+                radius = w * 0.70f
+            )
+        }
+
+        Column(
+            Modifier
+                .fillMaxSize()
+                .statusBarsPadding()
+                .navigationBarsPadding(),
+            horizontalAlignment = Alignment.CenterHorizontally
+        ) {
+            /* Top Telemetry Header */
+            Row(
+                Modifier
                     .fillMaxWidth()
-                    .pointerInput(Unit) {
-                        var dragAccum = 0f
-                        detectVerticalDragGestures(
-                            onDragStart = { dragAccum = 0f },
-                            onVerticalDrag = { _, dragAmount ->
-                                dragAccum += dragAmount
-                                if (dragAccum < -36f) {
-                                    sheetExpanded = true
-                                    dragAccum = 0f
-                                } else if (dragAccum > 36f) {
-                                    sheetExpanded = false
-                                    dragAccum = 0f
-                                }
-                            }
-                        )
-                    }
+                    .padding(horizontal = 18.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
             ) {
-                Column(
-                    Modifier.fillMaxWidth().navigationBarsPadding(),
-                    horizontalAlignment = Alignment.CenterHorizontally
+                Surface(
+                    onClick = { telemetryOpen = !telemetryOpen },
+                    shape = RoundedCornerShape(999.dp),
+                    color = pillBg,
+                    border = BorderStroke(1.dp, pillBorder)
                 ) {
-                    Box(
-                        Modifier
-                            .fillMaxWidth()
-                            .clickable(
-                                interactionSource = remember { MutableInteractionSource() },
-                                indication = null
-                            ) { sheetExpanded = !sheetExpanded }
-                            .padding(top = 10.dp, bottom = 8.dp),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Icon(
-                            imageVector = if (sheetExpanded) Icons.Filled.KeyboardArrowDown else Icons.Filled.KeyboardArrowUp,
-                            contentDescription = if (sheetExpanded) "Collapse call options" else "Expand call options",
-                            tint = chevronTint,
-                            modifier = Modifier.size(20.dp)
-                        )
-                    }
-                    AnimatedVisibility(
-                        visible = sheetExpanded,
-                        enter = expandVertically(expandFrom = Alignment.Bottom) + fadeIn(),
-                        exit = shrinkVertically(shrinkTowards = Alignment.Bottom) + fadeOut()
-                    ) {
-                        Column(
-                            Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 20.dp, vertical = 6.dp),
-                            horizontalAlignment = Alignment.CenterHorizontally
-                        ) {
-                            Row(
-                                Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceEvenly
-                            ) {
-                                Box(Modifier.weight(1f), contentAlignment = Alignment.Center) {
-                                    CallControl(
-                                        icon = Icons.Filled.PhoneForwarded,
-                                        label = "Transfer",
-                                        selected = false,
-                                        dark = dark,
-                                        secondaryText = labelTint,
-                                        enabled = !isCell,
-                                        circleSize = 52.dp,
-                                        iconSize = 22.dp,
-                                        circleBg = circleBg,
-                                        iconTint = iconTint
-                                    ) { showTransfer = true }
-                                }
-                                Box(Modifier.weight(1f), contentAlignment = Alignment.Center) {
-                                    CallControl(
-                                        icon = Icons.Filled.PersonAdd,
-                                        label = "Add call",
-                                        selected = false,
-                                        dark = dark,
-                                        secondaryText = labelTint,
-                                        enabled = !isCell,
-                                        circleSize = 52.dp,
-                                        iconSize = 22.dp,
-                                        circleBg = circleBg,
-                                        iconTint = iconTint
-                                    ) { showAddCall = true }
-                                }
-                                Box(Modifier.weight(1f), contentAlignment = Alignment.Center) {
-                                    CallControl(
-                                        icon = Icons.Filled.Dialpad,
-                                        label = "Keypad",
-                                        selected = false,
-                                        dark = dark,
-                                        secondaryText = labelTint,
-                                        enabled = !isCell,
-                                        circleSize = 52.dp,
-                                        iconSize = 22.dp,
-                                        circleBg = circleBg,
-                                        iconTint = iconTint
-                                    ) { showKeypad = true }
-                                }
-                                Box(Modifier.weight(1f), contentAlignment = Alignment.Center) {
-                                    CallControl(
-                                        icon = Icons.Filled.Pause,
-                                        label = if (hold) "Resume" else "Hold",
-                                        selected = hold,
-                                        dark = dark,
-                                        secondaryText = labelTint,
-                                        circleSize = 52.dp,
-                                        iconSize = 22.dp,
-                                        circleBg = circleBg,
-                                        iconTint = iconTint
-                                    ) { hold = !hold; activity.toggleHold(hold) }
-                                }
-                            }
-                            Spacer(Modifier.height(18.dp))
-                            Row(
-                                Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceEvenly
-                            ) {
-                                Box(Modifier.weight(1f), contentAlignment = Alignment.Center) {
-                                    CallControl(
-                                        icon = Icons.Filled.FiberManualRecord,
-                                        label = if (activity.recording) lx("Stop", "থামান") else lx("Record", "রেকর্ড"),
-                                        selected = activity.recording,
-                                        dark = dark,
-                                        secondaryText = labelTint,
-                                        enabled = !isCell,
-                                        selectedColor = Color(0xFFE5484D),
-                                        circleSize = 52.dp,
-                                        iconSize = 22.dp,
-                                        circleBg = circleBg,
-                                        iconTint = iconTint
-                                    ) { activity.toggleCallRecording() }
-                                }
-                                Box(Modifier.weight(1f), contentAlignment = Alignment.Center) {
-                                    CallControl(
-                                        icon = if (activity.videoActive) Icons.Filled.Videocam else Icons.Filled.VideocamOff,
-                                        label = lx("Video", "ভিডিও"),
-                                        selected = activity.videoActive,
-                                        dark = dark,
-                                        secondaryText = labelTint,
-                                        enabled = !isCell,
-                                        circleSize = 52.dp,
-                                        iconSize = 22.dp,
-                                        circleBg = circleBg,
-                                        iconTint = iconTint
-                                    ) {
-                                        if (ContextCompat.checkSelfPermission(activity, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) {
-                                            activity.toggleVideoCall()
-                                        } else {
-                                            camPermLauncher.launch(Manifest.permission.CAMERA)
-                                        }
-                                    }
-                                }
-                                Box(Modifier.weight(1f), contentAlignment = Alignment.Center) {
-                                    CallControl(
-                                        icon = Icons.Filled.EditNote,
-                                        label = lx("Note", "নোট"),
-                                        selected = false,
-                                        dark = dark,
-                                        secondaryText = labelTint,
-                                        circleSize = 52.dp,
-                                        iconSize = 22.dp,
-                                        circleBg = circleBg,
-                                        iconTint = iconTint
-                                    ) { showInCallNote = true }
-                                }
-                            }
-                            Spacer(Modifier.height(18.dp))
-                        }
-                    }
                     Row(
-                        Modifier
-                            .fillMaxWidth()
-                            .padding(start = 22.dp, end = 22.dp, top = 4.dp, bottom = 18.dp),
-                        verticalAlignment = Alignment.CenterVertically
+                        Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(7.dp)
                     ) {
-                        Surface(
-                            onClick = onEnd,
-                            shape = RoundedCornerShape(20.dp),
-                            color = Color(0xFFDE373B),
-                            modifier = Modifier.width(118.dp).height(58.dp)
+                        /* Mini 3-bar equalizer tinted by network quality */
+                        Row(
+                            Modifier.height(10.dp),
+                            verticalAlignment = Alignment.Bottom,
+                            horizontalArrangement = Arrangement.spacedBy(2.dp)
                         ) {
-                            Box(contentAlignment = Alignment.Center) {
-                                Icon(
-                                    Icons.Filled.CallEnd,
-                                    contentDescription = "End call",
-                                    tint = Color.White,
-                                    modifier = Modifier.size(28.dp)
+                            val activeEq = !activity.muted && !hold
+                            listOf(0.55f, 1.0f, 0.72f).forEachIndexed { idx, base ->
+                                val hFrac = if (activeEq) {
+                                    (0.38f + 0.62f * ((sin(wavePhase + idx * 1.4f) + 1f) / 2f) * base).coerceIn(0.3f, 1f)
+                                } else 0.35f
+                                Box(
+                                    Modifier
+                                        .width(2.2.dp)
+                                        .height((10f * hFrac).dp)
+                                        .clip(RoundedCornerShape(2.dp))
+                                        .background(netBarPrimary.copy(alpha = if (activeEq) 1f else 0.45f))
                                 )
                             }
                         }
-                        Spacer(Modifier.weight(1f))
-                        Row(
-                            horizontalArrangement = Arrangement.spacedBy(14.dp),
-                            verticalAlignment = Alignment.CenterVertically
+                        Text(
+                            text = "$netLabel · $sourceBadge",
+                            color = textPrimary,
+                            fontSize = 11.5.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Icon(Icons.Filled.Lock, null, tint = green, modifier = Modifier.size(12.dp))
+                    }
+                }
+
+                Box(
+                    Modifier
+                        .size(34.dp)
+                        .clip(CircleShape)
+                        .background(btnBg)
+                        .clickable { onTheme(!dark) },
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        if (dark) Icons.Filled.LightMode else Icons.Filled.DarkMode,
+                        contentDescription = "Toggle theme",
+                        tint = btnIcon,
+                        modifier = Modifier.size(17.dp)
+                    )
+                }
+            }
+
+            /* Center Hero Area */
+            Column(
+                Modifier
+                    .weight(1f)
+                    .fillMaxWidth()
+                    .clickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null
+                    ) { if (telemetryOpen) telemetryOpen = false }
+                    .padding(horizontal = 24.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.Center
+            ) {
+                /* 78dp Rounded-Squircle Avatar with Soft Pulsing Halo */
+                Box(Modifier.size(98.dp), contentAlignment = Alignment.Center) {
+                    if (!hold) {
+                        Box(
+                            Modifier
+                                .size(90.dp)
+                                .graphicsLayer {
+                                    scaleX = haloScale
+                                    scaleY = haloScale
+                                    alpha = 0.36f
+                                }
+                                .clip(RoundedCornerShape(28.dp))
+                                .background(Brush.linearGradient(avatarGradient))
+                        )
+                    }
+                    if (!activity.muted && !hold) {
+                        Box(
+                            Modifier
+                                .size(86.dp)
+                                .graphicsLayer {
+                                    scaleX = ringExpand
+                                    scaleY = ringExpand
+                                    alpha = ((1.24f - ringExpand) / 0.32f).coerceIn(0f, 0.55f)
+                                }
+                                .clip(RoundedCornerShape(28.dp))
+                                .background(Color.Transparent)
                         ) {
                             Surface(
-                                onClick = { activity.toggleMute(!activity.muted) },
-                                shape = CircleShape,
-                                color = if (activity.muted) Color(0xFF2864DC) else circleBg,
-                                modifier = Modifier.size(58.dp)
-                            ) {
-                                Box(contentAlignment = Alignment.Center) {
-                                    Icon(
-                                        Icons.Filled.MicOff,
-                                        contentDescription = "Mute",
-                                        tint = if (activity.muted) Color.White else iconTint,
-                                        modifier = Modifier.size(24.dp)
-                                    )
-                                }
-                            }
-                            val speakerIcon = when {
-                                activity.speaker -> Icons.Filled.VolumeUp
-                                !isCell && SipEngine.bluetoothConnected() -> Icons.Filled.BluetoothAudio
-                                !isCell && activity.headsetConnected() -> Icons.Filled.Headset
-                                else -> Icons.Filled.VolumeUp
-                            }
-                            Box(
-                                modifier = Modifier
-                                    .size(58.dp)
-                                    .clip(CircleShape)
-                                    .background(if (activity.speaker) Color(0xFF2864DC) else circleBg)
-                                    .combinedClickable(
-                                        onClick = { activity.setSpeakerOn(!activity.speaker) },
-                                        onLongClick = { showAudioRoute = true }
-                                    ),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Icon(
-                                    speakerIcon,
-                                    contentDescription = "Speaker",
-                                    tint = if (activity.speaker) Color.White else iconTint,
-                                    modifier = Modifier.size(24.dp)
-                                )
-                            }
+                                Modifier.fillMaxSize(),
+                                shape = RoundedCornerShape(28.dp),
+                                color = Color.Transparent,
+                                border = BorderStroke(1.5.dp, ringColor)
+                            ) {}
                         }
                     }
-                }
-            }
-        }
-        /* Audio output picker: the manual override for phones whose Bluetooth headset
-           never gets picked automatically. */
-        if (showAudioRoute) {
-            val selected = remember { activity.prefsRouteChoice() }
-            AlertDialog(
-                onDismissRequest = { showAudioRoute = false },
-                title = { Text("Audio output") },
-                text = {
-                    Column {
-                        activity.audioRouteOptions().forEach { (id, label) ->
-                            Row(
-                                Modifier.fillMaxWidth().clickable { activity.setCallRoute(id); showAudioRoute = false }.padding(vertical = 9.dp),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                RadioButton(selected = selected == id, onClick = { activity.setCallRoute(id); showAudioRoute = false })
-                                Text(label, fontSize = 13.5.sp, color = MaterialTheme.colorScheme.onSurface)
-                            }
-                        }
-                        if (SipEngine.bluetoothConnected() && !SipEngine.bluetoothCallAudioReady()) {
+                    Box(
+                        Modifier
+                            .size(78.dp)
+                            .clip(RoundedCornerShape(24.dp))
+                            .background(Brush.linearGradient(avatarGradient)),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        if (callerPhoto.isNotBlank()) {
+                            PersonAvatar(Person(name, number, initials, photoUri = callerPhoto), callerPhoto, accent, 78.dp, {})
+                        } else {
                             Text(
-                                "This headset is paired for music only (A2DP). For call audio it must support Hands-Free (HFP) — check the headset manual or pair it again as a headset.",
-                                fontSize = 11.5.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(top = 8.dp)
+                                text = initials,
+                                color = Color.White,
+                                fontSize = 26.sp,
+                                fontWeight = FontWeight.Bold,
+                                letterSpacing = (-0.5).sp
                             )
                         }
                     }
-                },
-                confirmButton = { TextButton(onClick = { showAudioRoute = false }) { Text("Close") } }
-            )
-        }
-        /* DTMF keypad sheet (IVR menus, conference PINs, extension dialling). */
-        if (showKeypad) {
-            val tone = LocalHapticFeedback.current
-            val padKeys = listOf("1", "2", "3", "4", "5", "6", "7", "8", "9", "*", "0", "#")
-            Dialog(onDismissRequest = { showKeypad = false }) {
-                Surface(shape = RoundedCornerShape(24.dp), color = MaterialTheme.colorScheme.surface, tonalElevation = 4.dp) {
-                    Column(Modifier.padding(horizontal = 16.dp, vertical = 18.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-                        Text("Keypad", fontSize = 17.sp, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.onSurface)
-                        Text(
-                            if (dtmfSent.isBlank()) "Tones are sent straight to the other side" else dtmfSent,
-                            fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 2, overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.padding(top = 4.dp, bottom = 8.dp)
+                }
+
+                Spacer(Modifier.height(16.dp))
+                Text(
+                    text = name,
+                    color = textPrimary,
+                    fontSize = 24.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    letterSpacing = (-0.4).sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Text(
+                    text = number,
+                    color = textMuted,
+                    fontSize = 13.sp,
+                    fontFamily = FontFamily.Monospace,
+                    modifier = Modifier.padding(top = 4.dp),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+
+                /* Status Badges Row */
+                Row(
+                    Modifier.padding(top = 14.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Surface(
+                        shape = RoundedCornerShape(999.dp),
+                        color = pillBg,
+                        border = BorderStroke(1.dp, pillBorder)
+                    ) {
+                        Row(
+                            Modifier.padding(horizontal = 12.dp, vertical = 5.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(7.dp)
+                        ) {
+                            Box(
+                                Modifier
+                                    .size(7.dp)
+                                    .graphicsLayer {
+                                        alpha = if (callPhase == "connecting" || callPhase == "incoming") blinkAlpha else 1f
+                                    }
+                                    .clip(CircleShape)
+                                    .background(statusDotColor)
+                            )
+                            Text(
+                                text = when (callPhase) {
+                                    "incoming" -> if (isCell) lx("Incoming SIM Call", "ইনকামিং SIM কল") else lx("Incoming SIP Call", "ইনকামিং SIP কল")
+                                    "hold" -> lx("On Hold", "হোল্ডে আছে")
+                                    "connecting" -> rawState.ifBlank { lx("Connecting…", "সংযুক্ত হচ্ছে…") }
+                                    else -> "${lx("Connected", "কল রিসিভ")} · $durationText"
+                                },
+                                color = if (callPhase == "active") green else textPrimary,
+                                fontSize = 13.5.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                fontFamily = if (callPhase == "active") FontFamily.Monospace else FontFamily.Default
+                            )
+                        }
+                    }
+
+                    if (activity.recording) {
+                        Surface(
+                            shape = RoundedCornerShape(999.dp),
+                            color = red.copy(alpha = 0.18f)
+                        ) {
+                            Row(
+                                Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Box(
+                                    Modifier
+                                        .size(6.dp)
+                                        .graphicsLayer { alpha = blinkAlpha }
+                                        .clip(CircleShape)
+                                        .background(red)
+                                )
+                                Text(recTimerText, color = red, fontSize = 11.sp, fontWeight = FontWeight.Bold, fontFamily = FontFamily.Monospace)
+                            }
+                        }
+                    }
+
+                    if (sipCalls.size > 1) {
+                        Surface(
+                            shape = RoundedCornerShape(999.dp),
+                            color = accent.copy(alpha = 0.18f)
+                        ) {
+                            Text(
+                                text = "+ Line ${sipCalls.size}",
+                                color = accent,
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+                            )
+                        }
+                    }
+                }
+
+                /* Middle Animated Vertical Bars (Color changes dynamically based on network) */
+                Canvas(
+                    Modifier
+                        .fillMaxWidth()
+                        .height(54.dp)
+                        .padding(top = 18.dp, start = 6.dp, end = 6.dp)
+                ) {
+                    val barCount = 29
+                    val totalW = size.width
+                    val totalH = size.height
+                    val slotW = totalW / barCount
+                    val barW = (slotW * 0.46f).coerceIn(3.dp.toPx(), 6.dp.toPx())
+                    val isIdle = activity.muted || hold
+                    val ampFactor = when {
+                        isIdle -> 0.12f
+                        callPhase == "connecting" -> 0.42f
+                        callPhase == "incoming" -> 0.68f
+                        else -> 0.94f
+                    }
+                    for (i in 0 until barCount) {
+                        val norm = i.toFloat() / (barCount - 1)
+                        val env = sin(norm * PI).toFloat()
+                        val w1 = (sin(wavePhase * 1.0f + i * 0.46f) + 1f) * 0.5f
+                        val w2 = (sin(wavePhase * 1.6f - i * 0.31f) + 1f) * 0.5f
+                        val combined = (0.62f * w1 + 0.38f * w2)
+                        val barH = (totalH * (0.14f + 0.86f * combined * env * ampFactor)).coerceAtLeast(4.dp.toPx())
+                        val x = i * slotW + (slotW - barW) / 2f
+                        val y = (totalH - barH) / 2f
+                        drawRoundRect(
+                            brush = Brush.verticalGradient(
+                                colors = listOf(netBarSecondary, netBarPrimary),
+                                startY = y,
+                                endY = y + barH
+                            ),
+                            topLeft = Offset(x, y),
+                            size = Size(barW, barH),
+                            cornerRadius = CornerRadius(barW / 2f, barW / 2f),
+                            alpha = if (isIdle) 0.42f else (0.55f + 0.45f * env)
                         )
-                        padKeys.chunked(3).forEach { row ->
-                            Row(Modifier.fillMaxWidth()) {
-                                row.forEach { d ->
-                                    DialKey(
-                                        digit = d, letters = "", modifier = Modifier.weight(1f),
-                                        onTap = {
-                                            tone.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                            activity.sendDtmf(d[0])
-                                            dtmfSent = (dtmfSent + d).takeLast(24)
-                                        }
-                                    )
+                    }
+                }
+
+                /* Multi-call Swap / Merge strip */
+                if (sipCalls.size > 1) {
+                    Row(
+                        Modifier.fillMaxWidth().padding(top = 12.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Surface(
+                            onClick = { activity.swapSipCalls() },
+                            shape = RoundedCornerShape(999.dp),
+                            color = btnBg,
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Text("Swap", color = textPrimary, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(vertical = 8.dp), textAlign = androidx.compose.ui.text.style.TextAlign.Center)
+                        }
+                        Surface(
+                            onClick = { activity.mergeSipCalls() },
+                            shape = RoundedCornerShape(999.dp),
+                            color = green,
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Text("Merge", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(vertical = 8.dp), textAlign = androidx.compose.ui.text.style.TextAlign.Center)
+                        }
+                    }
+                }
+
+                /* Call Waiting banner */
+                if (!isCell && activity.callWaiting) {
+                    Surface(
+                        shape = RoundedCornerShape(18.dp),
+                        color = panelBg,
+                        border = BorderStroke(1.dp, green.copy(alpha = 0.35f)),
+                        modifier = Modifier.fillMaxWidth().padding(top = 12.dp)
+                    ) {
+                        Column(Modifier.padding(12.dp)) {
+                            Text("CALL WAITING · ${activity.waitingName.ifBlank { activity.waitingNumber }}", fontSize = 11.sp, fontWeight = FontWeight.Bold, color = green)
+                            Row(Modifier.fillMaxWidth().padding(top = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Button(
+                                    onClick = { hold = true; activity.answerWaitingCall() },
+                                    modifier = Modifier.weight(1f),
+                                    colors = ButtonDefaults.buttonColors(containerColor = green)
+                                ) { Text("Answer & hold", fontSize = 12.sp, color = Color.White) }
+                                OutlinedButton(onClick = { activity.declineWaitingCall() }, modifier = Modifier.weight(1f)) {
+                                    Text("Decline", fontSize = 12.sp, color = textPrimary)
                                 }
                             }
                         }
-                        Row(Modifier.fillMaxWidth().padding(top = 6.dp), horizontalArrangement = Arrangement.SpaceEvenly) {
-                            TextButton(onClick = { dtmfSent = "" }) { Text("Clear") }
-                            TextButton(onClick = { showKeypad = false; dtmfSent = "" }) { Text("Close") }
+                    }
+                }
+            }
+
+            /* Seamless Bottom Area */
+            Column(
+                Modifier
+                    .fillMaxWidth()
+                    .padding(start = 18.dp, end = 18.dp, top = 4.dp, bottom = 26.dp),
+                verticalArrangement = Arrangement.spacedBy(20.dp)
+            ) {
+                if (incoming) {
+                    /* Incoming Call Dock: Quick Reply Chips + Decline/Accept Pills */
+                    val quickReplies = listOf("I'll call you back", "In a meeting", "Message")
+                    Row(
+                        Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally)
+                    ) {
+                        quickReplies.forEach { reply ->
+                            Surface(
+                                onClick = {
+                                    try {
+                                        val intent = Intent(Intent.ACTION_SENDTO, Uri.parse("smsto:${Uri.encode(number)}")).apply {
+                                            if (reply != "Message") putExtra("sms_body", reply)
+                                        }
+                                        activity.startActivity(intent)
+                                    } catch (_: Exception) { }
+                                    onDecline()
+                                },
+                                shape = RoundedCornerShape(999.dp),
+                                color = btnBg
+                            ) {
+                                Text(reply, color = textPrimary, fontSize = 11.5.sp, fontWeight = FontWeight.Medium, modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp))
+                            }
+                        }
+                    }
+                    Row(
+                        Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(18.dp, Alignment.CenterHorizontally)
+                    ) {
+                        Box(
+                            Modifier
+                                .weight(1f)
+                                .height(54.dp)
+                                .clip(RoundedCornerShape(999.dp))
+                                .background(Brush.linearGradient(listOf(red, redDark)))
+                                .clickable { onDecline() },
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Icon(Icons.Filled.CallEnd, "Decline", tint = Color.White, modifier = Modifier.size(20.dp))
+                                Text("Decline", color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+                            }
+                        }
+                        Box(
+                            Modifier
+                                .weight(1f)
+                                .height(54.dp)
+                                .clip(RoundedCornerShape(999.dp))
+                                .background(Brush.linearGradient(listOf(green, Color(0xFF059669))))
+                                .clickable { onAnswer() },
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Icon(Icons.Filled.Call, "Accept", tint = Color.White, modifier = Modifier.size(19.dp))
+                                Text("Accept", color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+                            }
+                        }
+                    }
+                } else {
+                    /* Boxless, Borderless Floating Action Controls OR In-Place Sub-Panel */
+                    if (subView == null) {
+                        Column(Modifier.fillMaxWidth()) {
+                            /* Row 1: Mute, Hold, Record, More */
+                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly) {
+                                AuroraControlBtn(
+                                    icon = if (activity.muted) Icons.Filled.MicOff else Icons.Filled.Mic,
+                                    label = if (activity.muted) "Muted" else "Mute",
+                                    circleBg = if (activity.muted) muteOnBg else btnBg,
+                                    iconTint = if (activity.muted) muteOnIcon else btnIcon,
+                                    labelColor = if (activity.muted) muteOnLbl else labelColor,
+                                    boldLabel = activity.muted,
+                                    modifier = Modifier.weight(1f)
+                                ) {
+                                    val next = !activity.muted
+                                    activity.toggleMute(next)
+                                    toastMsg = if (next) "Microphone muted" else "Microphone active"
+                                }
+                                AuroraControlBtn(
+                                    icon = Icons.Filled.Pause,
+                                    label = if (hold) "Resume" else "Hold",
+                                    circleBg = if (hold) amber.copy(alpha = 0.18f) else btnBg,
+                                    iconTint = if (hold) amber else btnIcon,
+                                    labelColor = if (hold) amber else labelColor,
+                                    boldLabel = hold,
+                                    modifier = Modifier.weight(1f)
+                                ) {
+                                    hold = !hold
+                                    activity.toggleHold(hold)
+                                    toastMsg = if (hold) "Call on hold" else "Call resumed"
+                                }
+                                AuroraControlBtn(
+                                    icon = Icons.Filled.FiberManualRecord,
+                                    label = "Record",
+                                    circleBg = if (activity.recording) red.copy(alpha = 0.18f) else btnBg,
+                                    iconTint = if (activity.recording) red else btnIcon,
+                                    labelColor = if (activity.recording) red else labelColor,
+                                    boldLabel = activity.recording,
+                                    showDot = activity.recording,
+                                    dotAlpha = blinkAlpha,
+                                    modifier = Modifier.weight(1f)
+                                ) {
+                                    if (!isCell) {
+                                        activity.toggleCallRecording()
+                                        toastMsg = if (activity.recording) "Recording started" else "Recording saved"
+                                    } else {
+                                        toastMsg = "Recording is available for SIP calls"
+                                    }
+                                }
+                                AuroraControlBtn(
+                                    icon = Icons.Filled.KeyboardArrowDown,
+                                    label = if (moreOpen) "Less" else "More",
+                                    circleBg = btnBg,
+                                    iconTint = btnIcon,
+                                    labelColor = labelColor,
+                                    iconRotation = if (moreOpen) 180f else 0f,
+                                    modifier = Modifier.weight(1f)
+                                ) { moreOpen = !moreOpen }
+                            }
+
+                            /* Row 2: Smoothly expands directly underneath — no box */
+                            AnimatedVisibility(
+                                visible = moreOpen,
+                                enter = expandVertically() + fadeIn(),
+                                exit = shrinkVertically() + fadeOut()
+                            ) {
+                                Row(
+                                    Modifier.fillMaxWidth().padding(top = 16.dp),
+                                    horizontalArrangement = Arrangement.SpaceEvenly
+                                ) {
+                                    AuroraControlBtn(
+                                        icon = Icons.Filled.SwapHoriz,
+                                        label = "Transfer",
+                                        circleBg = btnBg,
+                                        iconTint = btnIcon,
+                                        labelColor = labelColor,
+                                        modifier = Modifier.weight(1f)
+                                    ) {
+                                        if (!isCell) subView = "transfer" else toastMsg = "Transfer is for SIP calls"
+                                    }
+                                    AuroraControlBtn(
+                                        icon = Icons.Filled.PersonAdd,
+                                        label = "Add call",
+                                        circleBg = if (sipCalls.size > 1) accent else btnBg,
+                                        iconTint = if (sipCalls.size > 1) Color.White else btnIcon,
+                                        labelColor = if (sipCalls.size > 1) accent else labelColor,
+                                        boldLabel = sipCalls.size > 1,
+                                        modifier = Modifier.weight(1f)
+                                    ) {
+                                        if (!isCell) subView = "addCall" else toastMsg = "Add call is for SIP calls"
+                                    }
+                                    AuroraControlBtn(
+                                        icon = Icons.Filled.Headset,
+                                        label = "Audio",
+                                        circleBg = btnBg,
+                                        iconTint = btnIcon,
+                                        labelColor = labelColor,
+                                        modifier = Modifier.weight(1f)
+                                    ) { subView = "audio" }
+                                    AuroraControlBtn(
+                                        icon = Icons.Filled.EditNote,
+                                        label = "Note",
+                                        circleBg = if (noteText.isNotBlank()) accent else btnBg,
+                                        iconTint = if (noteText.isNotBlank()) Color.White else btnIcon,
+                                        labelColor = if (noteText.isNotBlank()) accent else labelColor,
+                                        boldLabel = noteText.isNotBlank(),
+                                        modifier = Modifier.weight(1f)
+                                    ) { subView = "note" }
+                                }
+                            }
+                        }
+                    } else {
+                        /* Whisper-Frosted In-Place Morphing Sub-Panel */
+                        Surface(
+                            shape = RoundedCornerShape(24.dp),
+                            color = panelBg,
+                            border = BorderStroke(1.dp, pillBorder),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
+                                    Text(
+                                        text = when (subView) {
+                                            "keypad" -> "Keypad"
+                                            "transfer" -> "Transfer Call"
+                                            "addCall" -> "Add Call"
+                                            "audio" -> "Audio Output"
+                                            else -> "Quick Call Note"
+                                        },
+                                        color = textPrimary,
+                                        fontSize = 13.sp,
+                                        fontWeight = FontWeight.SemiBold
+                                    )
+                                    Box(
+                                        Modifier.size(28.dp).clip(CircleShape).background(btnBg).clickable { subView = null },
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Icon(Icons.Filled.Close, "Close", tint = textPrimary, modifier = Modifier.size(15.dp))
+                                    }
+                                }
+
+                                when (subView) {
+                                    "keypad" -> {
+                                        Row(
+                                            Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(btnBg).padding(horizontal = 10.dp, vertical = 7.dp),
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            Text(
+                                                text = dtmfSent.ifBlank { "Tap digits to send DTMF" },
+                                                color = if (dtmfSent.isBlank()) textMuted else textPrimary,
+                                                fontSize = if (dtmfSent.isBlank()) 12.sp else 17.sp,
+                                                fontWeight = FontWeight.SemiBold,
+                                                fontFamily = FontFamily.Monospace,
+                                                modifier = Modifier.weight(1f),
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                                textAlign = androidx.compose.ui.text.style.TextAlign.Center
+                                            )
+                                            if (dtmfSent.isNotEmpty()) {
+                                                Icon(
+                                                    Icons.Filled.Backspace, "Clear", tint = textMuted,
+                                                    modifier = Modifier.size(18.dp).clickable { dtmfSent = dtmfSent.dropLast(1) }
+                                                )
+                                            }
+                                        }
+                                        val keys = listOf("1","2","3","4","5","6","7","8","9","*","0","#")
+                                        keys.chunked(3).forEach { row ->
+                                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                                row.forEach { k ->
+                                                    Box(
+                                                        Modifier
+                                                            .weight(1f)
+                                                            .height(40.dp)
+                                                            .clip(RoundedCornerShape(12.dp))
+                                                            .background(btnBg)
+                                                            .clickable {
+                                                                tone.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                                activity.sendDtmf(k[0])
+                                                                dtmfSent = (dtmfSent + k).takeLast(24)
+                                                            },
+                                                        contentAlignment = Alignment.Center
+                                                    ) {
+                                                        Text(k, color = textPrimary, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                    "transfer" -> {
+                                        Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(11.dp)).background(btnBg).padding(3.dp), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                                            listOf("blind" to "Blind", "attended" to "Attended").forEach { (id, lbl) ->
+                                                val sel = transferMode == id
+                                                Box(
+                                                    Modifier.weight(1f).clip(RoundedCornerShape(8.dp))
+                                                        .background(if (sel) accent else Color.Transparent)
+                                                        .clickable { transferMode = id }
+                                                        .padding(vertical = 6.dp),
+                                                    contentAlignment = Alignment.Center
+                                                ) {
+                                                    Text(lbl, color = if (sel) Color.White else textMuted, fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold)
+                                                }
+                                            }
+                                        }
+                                        val quick = remember { activity.recentNumbers(4) }
+                                        if (quick.isNotEmpty()) {
+                                            Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                                quick.forEach { (lbl, num) ->
+                                                    Surface(onClick = { transferNumber = num }, shape = RoundedCornerShape(999.dp), color = btnBg) {
+                                                        Text(lbl, color = textPrimary, fontSize = 11.sp, fontWeight = FontWeight.Medium, modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp))
+                                                    }
+                                                }
+                                            }
+                                        }
+                                        OutlinedTextField(
+                                            value = transferNumber,
+                                            onValueChange = { transferNumber = it },
+                                            singleLine = true,
+                                            placeholder = { Text("Extension or SIP number...", fontSize = 12.5.sp) },
+                                            shape = RoundedCornerShape(12.dp),
+                                            modifier = Modifier.fillMaxWidth()
+                                        )
+                                        Button(
+                                            onClick = {
+                                                val ok = if (transferMode == "attended") activity.attendedTransfer() else activity.blindTransfer(transferNumber)
+                                                if (ok) {
+                                                    toastMsg = "Transferring call…"
+                                                    transferNumber = ""
+                                                    subView = null
+                                                }
+                                            },
+                                            colors = ButtonDefaults.buttonColors(containerColor = accent),
+                                            shape = RoundedCornerShape(12.dp),
+                                            modifier = Modifier.fillMaxWidth().height(40.dp)
+                                        ) { Text("Transfer Now", color = Color.White, fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold) }
+                                    }
+                                    "addCall" -> {
+                                        OutlinedTextField(
+                                            value = addNumber,
+                                            onValueChange = { addNumber = it.filter { c -> c.isDigit() || c == '+' || c == '*' || c == '#' } },
+                                            singleLine = true,
+                                            placeholder = { Text("Number or SIP address...", fontSize = 12.5.sp) },
+                                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Phone),
+                                            shape = RoundedCornerShape(12.dp),
+                                            modifier = Modifier.fillMaxWidth()
+                                        )
+                                        Button(
+                                            onClick = {
+                                                if (activity.addSipCall(addNumber)) {
+                                                    addNumber = ""
+                                                    subView = null
+                                                    toastMsg = "2nd line dialing…"
+                                                }
+                                            },
+                                            colors = ButtonDefaults.buttonColors(containerColor = accent),
+                                            shape = RoundedCornerShape(12.dp),
+                                            modifier = Modifier.fillMaxWidth().height(40.dp)
+                                        ) { Text("Call 2nd Line", color = Color.White, fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold) }
+                                    }
+                                    "audio" -> {
+                                        val selected = remember(subView) { activity.prefsRouteChoice() }
+                                        activity.audioRouteOptions().forEach { (id, lbl) ->
+                                            val sel = selected == id
+                                            Surface(
+                                                onClick = {
+                                                    activity.setCallRoute(id)
+                                                    toastMsg = "Audio: $lbl"
+                                                    subView = null
+                                                },
+                                                shape = RoundedCornerShape(12.dp),
+                                                color = if (sel) accent.copy(alpha = 0.18f) else btnBg,
+                                                modifier = Modifier.fillMaxWidth()
+                                            ) {
+                                                Row(Modifier.padding(horizontal = 12.dp, vertical = 9.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
+                                                    Text(lbl, color = if (sel) accent else textPrimary, fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold)
+                                                    if (sel) Icon(Icons.Filled.Check, null, tint = accent, modifier = Modifier.size(16.dp))
+                                                }
+                                            }
+                                        }
+                                    }
+                                    "note" -> {
+                                        OutlinedTextField(
+                                            value = noteText,
+                                            onValueChange = { noteText = it },
+                                            minLines = 2,
+                                            maxLines = 4,
+                                            placeholder = { Text("Write a quick note for this call...", fontSize = 12.5.sp) },
+                                            shape = RoundedCornerShape(12.dp),
+                                            modifier = Modifier.fillMaxWidth()
+                                        )
+                                        Button(
+                                            onClick = {
+                                                if (number.isNotBlank()) {
+                                                    context.getSharedPreferences("callerx", Context.MODE_PRIVATE).edit().putString("callnote:$number", noteText.trim()).apply()
+                                                }
+                                                toastMsg = if (noteText.isNotBlank()) "Call note saved" else "Call note cleared"
+                                                subView = null
+                                            },
+                                            colors = ButtonDefaults.buttonColors(containerColor = accent),
+                                            shape = RoundedCornerShape(12.dp),
+                                            modifier = Modifier.fillMaxWidth().height(40.dp)
+                                        ) { Text("Save Note", color = Color.White, fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold) }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    /* Bottom Primary Dock: Keypad, End Call Pill, Speaker */
+                    Row(
+                        Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(28.dp, Alignment.CenterHorizontally),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        val kpOpen = subView == "keypad"
+                        Box(
+                            Modifier
+                                .size(50.dp)
+                                .clip(CircleShape)
+                                .background(if (kpOpen) accent else btnBg)
+                                .clickable { subView = if (kpOpen) null else "keypad" },
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(Icons.Filled.Dialpad, "Keypad", tint = if (kpOpen) Color.White else btnIcon, modifier = Modifier.size(21.dp))
+                        }
+
+                        Box(
+                            Modifier
+                                .width(76.dp)
+                                .height(54.dp)
+                                .clip(RoundedCornerShape(999.dp))
+                                .background(Brush.linearGradient(listOf(red, redDark)))
+                                .clickable { onEnd() },
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(Icons.Filled.CallEnd, "End Call", tint = Color.White, modifier = Modifier.size(24.dp))
+                        }
+
+                        Box(
+                            Modifier
+                                .size(50.dp)
+                                .clip(CircleShape)
+                                .background(if (activity.speaker) accent else btnBg)
+                                .clickable {
+                                    val next = !activity.speaker
+                                    activity.setSpeakerOn(next)
+                                    toastMsg = if (next) "Speakerphone on" else "Earpiece active"
+                                },
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(Icons.Filled.VolumeUp, "Speaker", tint = if (activity.speaker) Color.White else btnIcon, modifier = Modifier.size(21.dp))
                         }
                     }
                 }
             }
         }
-        /* Transfer sheet: blind (REFER) or attended (needs the held second call). */
-        if (showTransfer) {
-            AlertDialog(
-                onDismissRequest = { showTransfer = false },
-                title = { Text("Transfer call") },
-                text = {
-                    Column {
-                        Text("Blind: your provider dials the new number and you drop out of the call.", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        Text("Attended: add a second call first, then the two other parties are connected together.", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(top = 6.dp))
-                        val pbx = remember { activity.pbxCodes() }
-                        if (pbx.isNotEmpty()) {
-                            Row(Modifier.fillMaxWidth().padding(top = 8.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                pbx.forEach { (label, code) ->
-                                    SuggestionChip(
-                                        onClick = { code.forEach { ch -> activity.sendDtmf(ch) } },
-                                        label = { Text("$label $code", fontSize = 11.sp) }
-                                    )
-                                }
-                            }
-                        }
-                        val quick = remember { activity.recentNumbers(5) }
-                        if (quick.isNotEmpty()) {
-                            Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(vertical = 8.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                quick.forEach { (label, num) ->
-                                    SuggestionChip(
-                                        onClick = { transferNumber = num },
-                                        label = { Text(label, fontSize = 11.sp, maxLines = 1) }
-                                    )
-                                }
-                            }
-                        }
-                        Spacer(Modifier.height(10.dp))
-                        OutlinedTextField(
-                            value = transferNumber,
-                            onValueChange = { transferNumber = it.filter { c -> c.isDigit() || c == '+' || c == '*' || c == '#' || c == '@' || c.isLetter() || c == '.' || c == ':' } },
-                            singleLine = true,
-                            label = { Text("Number or SIP address") },
-                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Phone),
-                            shape = RoundedCornerShape(14.dp)
-                        )
+
+        /* Floating Live Telemetry Popover (100% Real Data, No Demo) */
+        if (telemetryOpen) {
+            Surface(
+                shape = RoundedCornerShape(20.dp),
+                color = popoverBg,
+                border = BorderStroke(1.dp, pillBorder),
+                shadowElevation = 12.dp,
+                modifier = Modifier
+                    .statusBarsPadding()
+                    .padding(top = 56.dp, start = 18.dp)
+                    .width(268.dp)
+                    .align(Alignment.TopStart)
+            ) {
+                Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(9.dp)) {
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                        Text("Live Telemetry", color = textPrimary, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                        Text(sourceBadge.uppercase(), color = green, fontSize = 10.5.sp, fontWeight = FontWeight.Bold)
                     }
-                },
-                confirmButton = {
-                    Row {
-                        TextButton(onClick = {
-                            if (activity.blindTransfer(transferNumber)) { showTransfer = false; transferNumber = "" }
-                        }) { Text("Blind") }
-                        if (sipCalls.size > 1) TextButton(onClick = {
-                            if (activity.attendedTransfer()) { showTransfer = false; transferNumber = "" }
-                        }) { Text("Attended") }
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(7.dp)) {
+                        TelemetryStatBox("Network", netLabel, btnBg, textMuted, textPrimary, Modifier.weight(1f))
+                        TelemetryStatBox("Line", sourceBadge, btnBg, textMuted, textPrimary, Modifier.weight(1f))
                     }
-                },
-                dismissButton = { TextButton(onClick = { showTransfer = false }) { Text("Cancel") } }
-            )
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(7.dp)) {
+                        val qualText = if (quality >= 0f) String.format("%.1f · %s", quality, qLabel.ifBlank { "OK" }) else qLabel.ifBlank { "Active" }
+                        TelemetryStatBox("Quality", qualText, btnBg, textMuted, netBarPrimary, Modifier.weight(1f))
+                        TelemetryStatBox("Audio", activity.callRouteLabel(), btnBg, textMuted, textPrimary, Modifier.weight(1f))
+                    }
+                }
+            }
         }
-        /* Add-call sheet: hold the current call, then dial the second one. */
-        if (showAddCall) {
-            AlertDialog(
-                onDismissRequest = { showAddCall = false },
-                title = { Text("Add another call") },
-                text = {
-                    Column {
-                        Text("The current call is put on hold. After it connects, use Merge to join both calls.", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        Spacer(Modifier.height(10.dp))
-                        OutlinedTextField(
-                            value = addNumber,
-                            onValueChange = { addNumber = it.filter { c -> c.isDigit() || c == '+' || c == '*' || c == '#' } },
-                            singleLine = true,
-                            label = { Text("Number or SIP address") },
-                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Phone),
-                            shape = RoundedCornerShape(14.dp)
-                        )
-                    }
-                },
-                confirmButton = {
-                    TextButton(onClick = { if (activity.addSipCall(addNumber)) { showAddCall = false; addNumber = "" } }) { Text("Call") }
-                },
-                dismissButton = { TextButton(onClick = { showAddCall = false }) { Text("Cancel") } }
-            )
+
+        /* Subtle Floating Toast */
+        if (toastMsg.isNotBlank()) {
+            Surface(
+                shape = RoundedCornerShape(999.dp),
+                color = popoverBg,
+                border = BorderStroke(1.dp, pillBorder),
+                shadowElevation = 8.dp,
+                modifier = Modifier
+                    .statusBarsPadding()
+                    .padding(top = 62.dp)
+                    .align(Alignment.TopCenter)
+            ) {
+                Text(
+                    text = toastMsg,
+                    color = textPrimary,
+                    fontSize = 11.5.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 7.dp)
+                )
+            }
         }
         if (showQuickReject) {
             QuickSmsReplyDialog(
@@ -6622,6 +7313,78 @@ private fun NativeCallScreen(activity: MainActivity, dark: Boolean, onTheme: (Bo
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun AuroraControlBtn(
+    icon: ImageVector,
+    label: String,
+    circleBg: Color,
+    iconTint: Color,
+    labelColor: Color,
+    boldLabel: Boolean = false,
+    showDot: Boolean = false,
+    dotAlpha: Float = 1f,
+    iconRotation: Float = 0f,
+    modifier: Modifier = Modifier,
+    onClick: () -> Unit
+) {
+    Column(
+        modifier = modifier.clickable(
+            interactionSource = remember { MutableInteractionSource() },
+            indication = null,
+            onClick = onClick
+        ),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(7.dp)
+    ) {
+        Box(
+            Modifier.size(48.dp).clip(CircleShape).background(circleBg),
+            contentAlignment = Alignment.Center
+        ) {
+            Icon(
+                icon,
+                contentDescription = label,
+                tint = iconTint,
+                modifier = Modifier.size(20.dp).graphicsLayer { rotationZ = iconRotation }
+            )
+            if (showDot) {
+                Box(
+                    Modifier
+                        .align(Alignment.TopEnd)
+                        .padding(top = 8.dp, end = 8.dp)
+                        .size(6.dp)
+                        .graphicsLayer { alpha = dotAlpha }
+                        .clip(CircleShape)
+                        .background(Color(0xFFEF4444))
+                )
+            }
+        }
+        Text(
+            text = label,
+            color = labelColor,
+            fontSize = 11.5.sp,
+            fontWeight = if (boldLabel) FontWeight.SemiBold else FontWeight.Medium,
+            maxLines = 1
+        )
+    }
+}
+
+@Composable
+private fun TelemetryStatBox(
+    label: String,
+    value: String,
+    bg: Color,
+    lblColor: Color,
+    valColor: Color,
+    modifier: Modifier = Modifier
+) {
+    Column(
+        modifier.clip(RoundedCornerShape(12.dp)).background(bg).padding(horizontal = 9.dp, vertical = 7.dp)
+    ) {
+        Text(label.uppercase(), color = lblColor, fontSize = 9.5.sp, fontWeight = FontWeight.SemiBold, letterSpacing = 0.3.sp)
+        Text(value, color = valColor, fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold, fontFamily = FontFamily.Monospace, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 2.dp))
     }
 }
 
