@@ -102,8 +102,8 @@ jobs:
       - name: Publish installable APK download
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: callerx-v1.5.43
-          name: CallerX Android APK v1.5.43
+          tag_name: callerx-v1.5.44
+          name: CallerX Android APK v1.5.44
           target_commitish: ${{ github.sha }}
           body: |
             Installable CallerX Android APK.

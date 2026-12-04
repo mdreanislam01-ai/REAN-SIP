@@ -1153,6 +1153,7 @@ object SipPortalStore {
     const val AMARIP_URL = "https://amarip.net/"
     var version by mutableStateOf(0)
     val liveStatus = mutableStateMapOf<String, String>()
+    @Volatile var activeWebAccountKey: String = ""
 
     fun accountKey(user: String, domain: String): String =
         "${user.trim()}@${domain.trim().lowercase(Locale.US)}"
