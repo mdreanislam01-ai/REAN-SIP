@@ -31,6 +31,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
@@ -97,6 +98,7 @@ fun CallAnalyticsScreen(recents: List<Person>, onBack: () -> Unit) {
                     value = "${stats.sipCalls}",
                     sub = "${stats.sipMinutes} ${lx("min", "মিনিট")}",
                     tint = sipColor,
+                    icon = Icons.Filled.Cloud,
                     modifier = Modifier.weight(1f)
                 )
                 AnalyticsStatCard(
@@ -104,6 +106,7 @@ fun CallAnalyticsScreen(recents: List<Person>, onBack: () -> Unit) {
                     value = "${stats.simCalls}",
                     sub = "${stats.simMinutes} ${lx("min", "মিনিট")}",
                     tint = simColor,
+                    icon = Icons.Filled.SimCard,
                     modifier = Modifier.weight(1f)
                 )
             }
@@ -113,6 +116,7 @@ fun CallAnalyticsScreen(recents: List<Person>, onBack: () -> Unit) {
                     value = "${stats.totalCalls}",
                     sub = "${stats.sipMinutes + stats.simMinutes} ${lx("min total", "মিনিট মোট")}",
                     tint = Color(0xFF7B61FF),
+                    icon = Icons.Filled.Call,
                     modifier = Modifier.weight(1f)
                 )
                 AnalyticsStatCard(
@@ -120,6 +124,7 @@ fun CallAnalyticsScreen(recents: List<Person>, onBack: () -> Unit) {
                     value = "${stats.missedCalls}",
                     sub = if (stats.totalCalls > 0) "${(stats.missedCalls * 100 / stats.totalCalls)}% ${lx("rate", "হার")}" else "0%",
                     tint = missedColor,
+                    icon = Icons.Filled.CallMissed,
                     modifier = Modifier.weight(1f)
                 )
             }
@@ -224,7 +229,7 @@ fun CallAnalyticsScreen(recents: List<Person>, onBack: () -> Unit) {
 }
 
 @Composable
-private fun AnalyticsStatCard(title: String, value: String, sub: String, tint: Color, modifier: Modifier = Modifier) {
+private fun AnalyticsStatCard(title: String, value: String, sub: String, tint: Color, icon: ImageVector, modifier: Modifier = Modifier) {
     Card(
         shape = RoundedCornerShape(20.dp),
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
@@ -232,7 +237,9 @@ private fun AnalyticsStatCard(title: String, value: String, sub: String, tint: C
     ) {
         Column(Modifier.padding(14.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                Box(Modifier.size(8.dp).clip(CircleShape).background(tint))
+                Box(Modifier.size(22.dp).clip(CircleShape).background(tint.copy(alpha = 0.14f)), contentAlignment = Alignment.Center) {
+                    Icon(icon, null, tint = tint, modifier = Modifier.size(13.dp))
+                }
                 Text(title, fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
             Text(value, fontSize = 24.sp, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.onSurface, modifier = Modifier.padding(top = 6.dp))
@@ -261,6 +268,7 @@ fun RoutingRulesScreen(onBack: () -> Unit) {
     if (showAdd) {
         AlertDialog(
             onDismissRequest = { showAdd = false },
+            icon = { Icon(Icons.Filled.AltRoute, null, tint = MaterialTheme.colorScheme.primary) },
             title = { Text(lx("Add Smart Route Rule", "স্মার্ট রাউটিং নিয়ম যোগ করুন")) },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -277,6 +285,7 @@ fun RoutingRulesScreen(onBack: () -> Unit) {
                         onValueChange = { pattern = it.take(32) },
                         singleLine = true,
                         label = { Text(lx("Prefix or range", "প্রিফিক্স বা রেঞ্জ")) },
+                        leadingIcon = { Icon(Icons.Filled.Dialpad, null, modifier = Modifier.size(18.dp)) },
                         shape = RoundedCornerShape(14.dp)
                     )
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -284,6 +293,7 @@ fun RoutingRulesScreen(onBack: () -> Unit) {
                             FilterChip(
                                 selected = route == r,
                                 onClick = { route = r },
+                                leadingIcon = { Icon(if (r == "SIP") Icons.Filled.Cloud else Icons.Filled.SimCard, null, modifier = Modifier.size(15.dp)) },
                                 label = { Text(r, fontSize = 12.sp) },
                                 shape = RoundedCornerShape(50)
                             )
@@ -300,7 +310,11 @@ fun RoutingRulesScreen(onBack: () -> Unit) {
                         pattern = ""
                         showAdd = false
                     }
-                ) { Text(lx("Save", "সংরক্ষণ")) }
+                ) {
+                    Icon(Icons.Filled.Check, null, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(4.dp))
+                    Text(lx("Save", "সংরক্ষণ"))
+                }
             },
             dismissButton = { TextButton(onClick = { showAdd = false }) { Text(lx("Cancel", "বাতিল")) } }
         )
@@ -403,6 +417,7 @@ fun QrShowDialog(title: String, subtitle: String, payload: String, onDismiss: ()
     val bitmap = remember(payload) { QrTools.encodeQrBitmap(payload, 560) }
     AlertDialog(
         onDismissRequest = onDismiss,
+        icon = { Icon(Icons.Filled.QrCode2, null, tint = MaterialTheme.colorScheme.primary) },
         title = { Text(title, maxLines = 1, overflow = TextOverflow.Ellipsis) },
         text = {
             Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
@@ -435,7 +450,11 @@ fun QrShowDialog(title: String, subtitle: String, payload: String, onDismiss: ()
                         Toast.makeText(context, lx("Could not share QR", "শেয়ার করা যায়নি"), Toast.LENGTH_SHORT).show()
                     }
                 }
-            }) { Text(lx("Share QR", "শেয়ার")) }
+            }) {
+                Icon(Icons.Filled.Share, null, modifier = Modifier.size(16.dp))
+                Spacer(Modifier.width(4.dp))
+                Text(lx("Share QR", "শেয়ার"))
+            }
         },
         dismissButton = { TextButton(onClick = onDismiss) { Text(lx("Close", "বন্ধ")) } }
     )
@@ -471,6 +490,7 @@ fun QrScannerDialog(onResult: (QrParseResult) -> Unit, onDismiss: () -> Unit) {
 
     AlertDialog(
         onDismissRequest = onDismiss,
+        icon = { Icon(Icons.Filled.QrCodeScanner, null, tint = MaterialTheme.colorScheme.primary) },
         title = { Text(lx("Scan QR Code", "QR কোড স্ক্যান")) },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -512,6 +532,7 @@ fun QrScannerDialog(onResult: (QrParseResult) -> Unit, onDismiss: () -> Unit) {
                     value = manualText,
                     onValueChange = { manualText = it },
                     label = { Text(lx("Or paste QR / SIP URI", "অথবা QR / SIP লিংক পেস্ট করুন")) },
+                    leadingIcon = { Icon(Icons.Filled.Link, null, modifier = Modifier.size(18.dp)) },
                     singleLine = true,
                     shape = RoundedCornerShape(14.dp)
                 )
@@ -522,6 +543,8 @@ fun QrScannerDialog(onResult: (QrParseResult) -> Unit, onDismiss: () -> Unit) {
         },
         confirmButton = {
             TextButton(enabled = manualText.isNotBlank(), onClick = { processRaw(manualText) }) {
+                Icon(Icons.Filled.FileDownload, null, modifier = Modifier.size(16.dp))
+                Spacer(Modifier.width(4.dp))
                 Text(lx("Import", "ইম্পোর্ট"))
             }
         },
@@ -539,6 +562,7 @@ fun CallNoteDialog(number: String, name: String, onDismiss: () -> Unit, onChange
 
     AlertDialog(
         onDismissRequest = onDismiss,
+        icon = { Icon(Icons.Filled.EditNote, null, tint = MaterialTheme.colorScheme.primary) },
         title = { Text(lx("Call notes · ${name.ifBlank { number }}", "কল নোট · ${name.ifBlank { number }}"), maxLines = 1, overflow = TextOverflow.Ellipsis) },
         text = {
             Column(Modifier.heightIn(max = 360.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -546,6 +570,7 @@ fun CallNoteDialog(number: String, name: String, onDismiss: () -> Unit, onChange
                     value = draft,
                     onValueChange = { draft = it.take(300) },
                     placeholder = { Text(lx("Write a quick note about this call…", "এই কল সম্পর্কে নোট লিখুন…")) },
+                    leadingIcon = { Icon(Icons.Filled.Notes, null, modifier = Modifier.size(18.dp)) },
                     minLines = 2,
                     maxLines = 4,
                     shape = RoundedCornerShape(14.dp),
@@ -619,6 +644,7 @@ fun ReminderPickerDialog(number: String, name: String, onDismiss: () -> Unit) {
 
     AlertDialog(
         onDismissRequest = onDismiss,
+        icon = { Icon(Icons.Filled.NotificationsActive, null, tint = MaterialTheme.colorScheme.primary) },
         title = { Text(lx("Callback reminder", "কল ব্যাক রিমাইন্ডার")) },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -628,6 +654,7 @@ fun ReminderPickerDialog(number: String, name: String, onDismiss: () -> Unit) {
                     onValueChange = { note = it.take(120) },
                     singleLine = true,
                     label = { Text(lx("Optional note", "ঐচ্ছিক নোট")) },
+                    leadingIcon = { Icon(Icons.Filled.EditNote, null, modifier = Modifier.size(18.dp)) },
                     shape = RoundedCornerShape(14.dp)
                 )
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -635,12 +662,20 @@ fun ReminderPickerDialog(number: String, name: String, onDismiss: () -> Unit) {
                         onClick = { scheduleAt(System.currentTimeMillis() + 15 * 60_000L) },
                         modifier = Modifier.weight(1f),
                         shape = RoundedCornerShape(12.dp)
-                    ) { Text(lx("15 min", "১৫ মিনিট"), fontSize = 12.sp) }
+                    ) {
+                        Icon(Icons.Filled.Timer, null, modifier = Modifier.size(15.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text(lx("15 min", "১৫ মিনিট"), fontSize = 12.sp)
+                    }
                     OutlinedButton(
                         onClick = { scheduleAt(System.currentTimeMillis() + 60 * 60_000L) },
                         modifier = Modifier.weight(1f),
                         shape = RoundedCornerShape(12.dp)
-                    ) { Text(lx("1 hour", "১ ঘণ্টা"), fontSize = 12.sp) }
+                    ) {
+                        Icon(Icons.Filled.Schedule, null, modifier = Modifier.size(15.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text(lx("1 hour", "১ ঘণ্টা"), fontSize = 12.sp)
+                    }
                 }
                 OutlinedButton(
                     onClick = {
@@ -663,6 +698,7 @@ fun ReminderPickerDialog(number: String, name: String, onDismiss: () -> Unit) {
                         onValueChange = { customMins = it.filter { c -> c.isDigit() }.take(4) },
                         singleLine = true,
                         label = { Text(lx("Minutes", "মিনিট")) },
+                        leadingIcon = { Icon(Icons.Filled.HourglassEmpty, null, modifier = Modifier.size(18.dp)) },
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                         shape = RoundedCornerShape(14.dp),
                         modifier = Modifier.weight(1f)
@@ -674,7 +710,11 @@ fun ReminderPickerDialog(number: String, name: String, onDismiss: () -> Unit) {
                             scheduleAt(System.currentTimeMillis() + m * 60_000L)
                         },
                         shape = RoundedCornerShape(14.dp)
-                    ) { Text(lx("Set", "সেট")) }
+                    ) {
+                        Icon(Icons.Filled.AlarmAdd, null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text(lx("Set", "সেট"))
+                    }
                 }
                 if (existing.isNotEmpty()) {
                     HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
@@ -708,6 +748,7 @@ fun QuickSmsReplyDialog(number: String, name: String, onSendAndDecline: (String)
 
     AlertDialog(
         onDismissRequest = onDismiss,
+        icon = { Icon(Icons.Filled.Quickreply, null, tint = MaterialTheme.colorScheme.primary) },
         title = { Text(lx("Reject with message", "মেসেজ দিয়ে কল কাটুন")) },
         text = {
             Column(Modifier.heightIn(max = 380.dp).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -730,6 +771,7 @@ fun QuickSmsReplyDialog(number: String, name: String, onSendAndDecline: (String)
                     value = custom,
                     onValueChange = { custom = it.take(160) },
                     label = { Text(lx("Write custom reply…", "নিজের মতো লিখুন…")) },
+                    leadingIcon = { Icon(Icons.Filled.Edit, null, modifier = Modifier.size(18.dp)) },
                     shape = RoundedCornerShape(14.dp),
                     modifier = Modifier.fillMaxWidth()
                 )
@@ -743,7 +785,11 @@ fun QuickSmsReplyDialog(number: String, name: String, onSendAndDecline: (String)
                     QuickSmsStore.addCustom(context, txt)
                     onSendAndDecline(txt)
                 }
-            ) { Text(lx("Send & Decline", "পাঠিয়ে কল কাটুন")) }
+            ) {
+                Icon(Icons.AutoMirrored.Filled.Send, null, modifier = Modifier.size(16.dp))
+                Spacer(Modifier.width(4.dp))
+                Text(lx("Send & Decline", "পাঠিয়ে কল কাটুন"))
+            }
         },
         dismissButton = { TextButton(onClick = onDismiss) { Text(lx("Cancel", "বাতিল")) } }
     )
@@ -758,6 +804,7 @@ fun CodecPriorityDialog(onApply: () -> Unit, onDismiss: () -> Unit) {
 
     AlertDialog(
         onDismissRequest = onDismiss,
+        icon = { Icon(Icons.Filled.Tune, null, tint = MaterialTheme.colorScheme.primary) },
         title = { Text(lx("Audio Codecs & Bandwidth", "অডিও কোডেক ও ব্যান্ডউইথ")) },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -773,6 +820,8 @@ fun CodecPriorityDialog(onApply: () -> Unit, onDismiss: () -> Unit) {
                         modifier = Modifier.fillMaxWidth()
                     ) {
                         Row(Modifier.padding(horizontal = 12.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+                            Icon(Icons.Filled.GraphicEq, null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(8.dp))
                             Text("${idx + 1}. $codec", fontSize = 13.5.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
                             IconButton(
                                 enabled = idx > 0,
@@ -796,6 +845,8 @@ fun CodecPriorityDialog(onApply: () -> Unit, onDismiss: () -> Unit) {
                     }
                 }
                 Row(Modifier.fillMaxWidth().padding(top = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Icon(Icons.Filled.Speed, null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(20.dp))
+                    Spacer(Modifier.width(10.dp))
                     Column(Modifier.weight(1f)) {
                         Text(lx("Low-bandwidth mode", "লো-ব্যান্ডউইথ মোড"), fontSize = 13.5.sp, fontWeight = FontWeight.Medium)
                         Text(lx("Cap audio bitrate for weak 2G/3G links", "দুর্বল নেটওয়ার্কে ডেটা সাশ্রয় করে"), fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -810,7 +861,11 @@ fun CodecPriorityDialog(onApply: () -> Unit, onDismiss: () -> Unit) {
                 SipCodecConfig.setLowBandwidth(context, lowBw)
                 onApply()
                 onDismiss()
-            }) { Text(lx("Apply", "প্রয়োগ করুন")) }
+            }) {
+                Icon(Icons.Filled.Check, null, modifier = Modifier.size(16.dp))
+                Spacer(Modifier.width(4.dp))
+                Text(lx("Apply", "প্রয়োগ করুন"))
+            }
         },
         dismissButton = { TextButton(onClick = onDismiss) { Text(lx("Cancel", "বাতিল")) } }
     )
