@@ -530,6 +530,7 @@ object SipEngine {
     var lastRegistrationMessage by mutableStateOf("SIP Offline")
     var lastCallState by mutableStateOf("")
     var callActive by mutableStateOf(false)
+    var voicemailCount = 0
 
     private val refreshRunnable = Runnable { try { core?.refreshRegisters() } catch (_: Exception) { } }
     private fun scheduleRefresh(delayMs: Long) {
@@ -1261,6 +1262,15 @@ object SipEngine {
                 try { params.setExpires(300) } catch (_: Exception) { }
                 /* Media encryption is negotiated per call (see startSipCall / answerCall). */
                 val account = c.createAccount(params) ?: continue
+                account.addListener(object : AccountListenerStub() {
+                    override fun onMessageWaitingIndicationChanged(account: Account, mwi: MessageWaitingIndication) {
+                        val cnt = if (mwi.hasMessageWaiting()) mwi.summaries.sumOf { it.nbNew }.coerceAtLeast(1) else 0
+                        mainHandler.post {
+                            voicemailCount = cnt
+                            CallBridge.activity?.sipVoicemailCount = cnt
+                        }
+                    }
+                })
                 c.addAuthInfo(auth)
                 c.addAccount(account)
                 if (a.isDefault && default == null) default = account
@@ -2109,6 +2119,7 @@ class MainActivity : FragmentActivity() {
     var callState by mutableStateOf("")
     var activeNumber by mutableStateOf("")
     var videoActive by mutableStateOf(false)
+    var sipVoicemailCount by mutableIntStateOf(SipEngine.voicemailCount)
 
     fun canUseBiometric(): Boolean {
         return try {
@@ -7014,11 +7025,11 @@ private fun SettingsScreen(
                 /* ---------- App lock & call alerts ---------- */
                 "lock" -> {
                     subRow(Icons.Filled.Lock, "App lock (PIN)", if (pinDraft.isBlank()) "Off · lock CallerX with a 4-digit PIN" else "On · PIN required when the app opens") { showPinDialog = true }
-                    subRow(Icons.Filled.Fingerprint, lx("Biometric / Fingerprint unlock", "ফিঙ্গারপ্রিন্ট আনলক"), if (!activity.biometricSupported()) lx("No biometric hardware enrolled on this device", "ডিভাইসে বায়োমেট্রিক সেট করা নেই") else if (bioLock) lx("On · unlock CallerX with fingerprint / face", "চালু · ফিঙ্গারপ্রিন্ট দিয়ে আনলক হবে") else lx("Off · use PIN only", "বন্ধ · শুধু পিন ব্যবহার হবে")) {
+                    subRow(Icons.Filled.Fingerprint, lx("Biometric / Fingerprint unlock", "ফিঙ্গারপ্রিন্ট আনলক"), if (!activity.canUseBiometric()) lx("No biometric hardware enrolled on this device", "ডিভাইসে বায়োমেট্রিক সেট করা নেই") else if (bioLock) lx("On · unlock CallerX with fingerprint / face", "চালু · ফিঙ্গারপ্রিন্ট দিয়ে আনলক হবে") else lx("Off · use PIN only", "বন্ধ · শুধু পিন ব্যবহার হবে")) {
                         if (pinDraft.isBlank()) {
                             activity.errorMessage = lx("Set a 4-digit PIN first before enabling biometric lock.", "বায়োমেট্রিক চালুর আগে একটি ৪-অঙ্কের পিন সেট করুন।")
-                        } else if (activity.biometricSupported()) {
-                            bioLock = !bioLock; prefs.edit().putBoolean("setting:bioLock", bioLock).apply()
+                        } else if (activity.canUseBiometric()) {
+                            bioLock = !bioLock; prefs.edit().putBoolean("setting:biometricLock", bioLock).apply()
                         }
                     }
                     subRow(Icons.Filled.Pin, "Skip app PIN during calls", if (activity.pinSkipDuringCall()) "On · the PIN keypad never covers an incoming call" else "Off · the PIN keypad also covers calls") {
