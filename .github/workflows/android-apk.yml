@@ -99,11 +99,22 @@ jobs:
       - name: Publish installable APK download
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: callerx-v1.5.38
-          name: CallerX Android APK v1.5.38
+          tag_name: callerx-v1.5.39
+          name: CallerX Android APK v1.5.39
           target_commitish: ${{ github.sha }}
           body: |
             Installable CallerX Android debug APK.
+
+            v1.5.39 — Sonic Glass In-Call UI:
+            - Full Sonic Glass In-Call UI during calls (Light, Dark & AMOLED themes, EN / বাংলা):
+              ambient sonic mesh background, live 4-bar equalizer telemetry pill & popover,
+              pulsing status pill with Connected · MM:SS timer, animated 3-ring Sonic Audio Orb
+              + 7-bar mini waveform, and collapsible glass control dock (4x2 action grid +
+              in-place Keypad, Transfer, Add Call, Note & Audio sub-panels + End / Mute / Speaker).
+            - Incoming call glass action bar with Reply with SMS (QuickSmsReplyDialog) and
+              pulsing green Accept / red Decline buttons.
+            - Includes all v1.5.38 SIP mid-call stability, USB-C/Bluetooth headset fix,
+              startup permissions, single answer haptic, and CallerX-v<version>.apk naming.
 
             v1.5.38 — Unified all-in-one release (Aurora In-Call UI + SIP stability + headset audio + full calling features):
             - Integrated SIP Video calling toggle, CallNotesStore sync, Quick SMS Reply dialog,
