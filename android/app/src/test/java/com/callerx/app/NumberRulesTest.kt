@@ -84,4 +84,29 @@ class NumberRulesTest {
         assertEquals(1, stats.simMinutes)
         assertEquals(7, stats.days.size)
     }
+
+    @Test
+    fun computeBudgetSummary_calculatesMonthlyMinutesAndCosts() {
+        val now = 1_733_097_600_000L
+        val lastMonth = now - 40L * 24L * 3600_000L
+        val calls = listOf(
+            Person("A", "101", "A", ts = now - 60_000L, dur = 180L, source = "SIP"),
+            Person("B", "017", "B", ts = now - 120_000L, dur = 120L, source = "SIM 1"),
+            Person("Old", "102", "O", ts = lastMonth, dur = 600L, source = "SIP")
+        )
+        val cfg = BudgetConfig(sipLimitMin = 10, simLimitMin = 4, sipRatePerMin = 0.5, simRatePerMin = 1.2, currency = "৳")
+        val sum = computeBudgetSummary(calls, cfg, now)
+        assertEquals(3, sum.sipUsedMin)
+        assertEquals(2, sum.simUsedMin)
+        assertEquals(1.5, sum.sipCost, 0.001)
+        assertEquals(2.4, sum.simCost, 0.001)
+        assertEquals(0.3f, sum.sipRatio, 0.001f)
+        assertEquals(0.5f, sum.simRatio, 0.001f)
+    }
+
+    @Test
+    fun sipMessageStore_normalizesPeerAddress() {
+        assertEquals("1001@pbx.local", SipMessageStore.normalizePeer("sip:1001@pbx.local;transport=tls"))
+        assertEquals("1002", SipMessageStore.normalizePeer("  sips:1002  "))
+    }
 }

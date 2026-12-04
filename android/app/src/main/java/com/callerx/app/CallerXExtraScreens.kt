@@ -77,15 +77,35 @@ private fun ExtraTopBar(title: String, onBack: () -> Unit, trailing: (@Composabl
 /* ---------- 1. Call Analytics Screen ---------- */
 @Composable
 fun CallAnalyticsScreen(recents: List<Person>, onBack: () -> Unit) {
+    val context = LocalContext.current
     val stats = remember(recents) { computeCallAnalytics(recents) }
+    var budgetCfg by remember { mutableStateOf(BudgetStore.load(context)) }
+    var showBudgetEdit by remember { mutableStateOf(false) }
+    val budget = remember(recents, budgetCfg) { computeBudgetSummary(recents, budgetCfg) }
     val primary = MaterialTheme.colorScheme.primary
     val sipColor = Color(0xFF1EAA62)
     val simColor = primary
     val missedColor = Color(0xFFDC3F45)
     val maxDay = remember(stats) { stats.days.maxOfOrNull { it.sipCalls + it.simCalls }?.coerceAtLeast(1) ?: 1 }
 
+    if (showBudgetEdit) {
+        BudgetSettingsDialog(
+            initial = budgetCfg,
+            onSave = {
+                BudgetStore.save(context, it)
+                budgetCfg = it
+                showBudgetEdit = false
+            },
+            onDismiss = { showBudgetEdit = false }
+        )
+    }
+
     Column(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
-        ExtraTopBar(lx("Call Analytics", "কল অ্যানালিটিক্স"), onBack)
+        ExtraTopBar(lx("Call Analytics", "কল অ্যানালিটিক্স"), onBack) {
+            IconButton(onClick = { showBudgetEdit = true }) {
+                Icon(Icons.Filled.AccountBalanceWallet, lx("Budget", "বাজেট"), tint = primary)
+            }
+        }
         Column(
             Modifier
                 .fillMaxSize()
@@ -223,6 +243,63 @@ fun CallAnalyticsScreen(recents: List<Person>, onBack: () -> Unit) {
                         fontSize = 12.sp,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
+                }
+            }
+            Card(
+                shape = RoundedCornerShape(20.dp),
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                        Icon(Icons.Filled.AccountBalanceWallet, null, tint = primary, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(8.dp))
+                        Text(lx("This Month's Minute Budget & Cost", "এই মাসের মিনিট বাজেট ও খরচ"), fontSize = 14.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
+                        TextButton(onClick = { showBudgetEdit = true }) {
+                            Icon(Icons.Filled.Edit, null, modifier = Modifier.size(14.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text(lx("Configure", "সেট করুন"), fontSize = 11.5.sp)
+                        }
+                    }
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Column(Modifier.weight(1f)) {
+                            Text("SIP: ${budget.sipUsedMin} ${if (budgetCfg.sipLimitMin > 0) "/ ${budgetCfg.sipLimitMin} " else ""}${lx("min", "মি.")}", fontSize = 12.5.sp, fontWeight = FontWeight.Medium)
+                            if (budgetCfg.sipLimitMin > 0) {
+                                Spacer(Modifier.height(4.dp))
+                                LinearProgressIndicator(
+                                    progress = { budget.sipRatio.coerceIn(0f, 1f) },
+                                    color = if (budget.sipRatio >= 1f) missedColor else sipColor,
+                                    modifier = Modifier.fillMaxWidth().height(7.dp).clip(RoundedCornerShape(50))
+                                )
+                            }
+                            if (budgetCfg.sipRatePerMin > 0.0) {
+                                Text("${budgetCfg.currency}${String.format("%.2f", budget.sipCost)}", fontSize = 11.5.sp, color = sipColor, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(top = 3.dp))
+                            }
+                        }
+                        Column(Modifier.weight(1f)) {
+                            Text("SIM: ${budget.simUsedMin} ${if (budgetCfg.simLimitMin > 0) "/ ${budgetCfg.simLimitMin} " else ""}${lx("min", "মি.")}", fontSize = 12.5.sp, fontWeight = FontWeight.Medium)
+                            if (budgetCfg.simLimitMin > 0) {
+                                Spacer(Modifier.height(4.dp))
+                                LinearProgressIndicator(
+                                    progress = { budget.simRatio.coerceIn(0f, 1f) },
+                                    color = if (budget.simRatio >= 1f) missedColor else simColor,
+                                    modifier = Modifier.fillMaxWidth().height(7.dp).clip(RoundedCornerShape(50))
+                                )
+                            }
+                            if (budgetCfg.simRatePerMin > 0.0) {
+                                Text("${budgetCfg.currency}${String.format("%.2f", budget.simCost)}", fontSize = 11.5.sp, color = simColor, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(top = 3.dp))
+                            }
+                        }
+                    }
+                    if ((budgetCfg.sipLimitMin > 0 && budget.sipUsedMin >= budgetCfg.sipLimitMin) || (budgetCfg.simLimitMin > 0 && budget.simUsedMin >= budgetCfg.simLimitMin)) {
+                        Surface(shape = RoundedCornerShape(12.dp), color = missedColor.copy(alpha = 0.12f), modifier = Modifier.fillMaxWidth()) {
+                            Row(Modifier.padding(10.dp), verticalAlignment = Alignment.CenterVertically) {
+                                Icon(Icons.Filled.Warning, null, tint = missedColor, modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.width(8.dp))
+                                Text(lx("Monthly minute limit reached!", "মাসিক মিনিট সীমা পূর্ণ হয়েছে!"), fontSize = 12.sp, color = missedColor, fontWeight = FontWeight.SemiBold)
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -871,3 +948,553 @@ fun CodecPriorityDialog(onApply: () -> Unit, onDismiss: () -> Unit) {
         dismissButton = { TextButton(onClick = onDismiss) { Text(lx("Cancel", "বাতিল")) } }
     )
 }
+
+/* ---------- 9. Monthly Minute Budget & Rate Dialog ---------- */
+@Composable
+fun BudgetSettingsDialog(initial: BudgetConfig, onSave: (BudgetConfig) -> Unit, onDismiss: () -> Unit) {
+    var sipLimit by remember { mutableStateOf(if (initial.sipLimitMin > 0) initial.sipLimitMin.toString() else "") }
+    var simLimit by remember { mutableStateOf(if (initial.simLimitMin > 0) initial.simLimitMin.toString() else "") }
+    var sipRate by remember { mutableStateOf(if (initial.sipRatePerMin > 0.0) initial.sipRatePerMin.toString() else "") }
+    var simRate by remember { mutableStateOf(if (initial.simRatePerMin > 0.0) initial.simRatePerMin.toString() else "") }
+    var currency by remember { mutableStateOf(initial.currency) }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        icon = { Icon(Icons.Filled.AccountBalanceWallet, null, tint = MaterialTheme.colorScheme.primary) },
+        title = { Text(lx("Monthly Budget & Call Rates", "মাসিক মিনিট বাজেট ও খরচ")) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedTextField(
+                    value = sipLimit,
+                    onValueChange = { sipLimit = it.filter { c -> c.isDigit() }.take(5) },
+                    singleLine = true,
+                    label = { Text(lx("SIP monthly limit (minutes, 0 = off)", "SIP মাসিক সীমা (মিনিট)")) },
+                    leadingIcon = { Icon(Icons.Filled.Cloud, null, modifier = Modifier.size(18.dp)) },
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                    shape = RoundedCornerShape(14.dp)
+                )
+                OutlinedTextField(
+                    value = simLimit,
+                    onValueChange = { simLimit = it.filter { c -> c.isDigit() }.take(5) },
+                    singleLine = true,
+                    label = { Text(lx("SIM monthly limit (minutes, 0 = off)", "SIM মাসিক সীমা (মিনিট)")) },
+                    leadingIcon = { Icon(Icons.Filled.SimCard, null, modifier = Modifier.size(18.dp)) },
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                    shape = RoundedCornerShape(14.dp)
+                )
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedTextField(
+                        value = sipRate,
+                        onValueChange = { sipRate = it.filter { c -> c.isDigit() || c == '.' }.take(6) },
+                        singleLine = true,
+                        label = { Text(lx("SIP /min", "SIP /মি.")) },
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier.weight(1f)
+                    )
+                    OutlinedTextField(
+                        value = simRate,
+                        onValueChange = { simRate = it.filter { c -> c.isDigit() || c == '.' }.take(6) },
+                        singleLine = true,
+                        label = { Text(lx("SIM /min", "SIM /মি.")) },
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+                OutlinedTextField(
+                    value = currency,
+                    onValueChange = { currency = it.take(4) },
+                    singleLine = true,
+                    label = { Text(lx("Currency symbol (৳ / $)", "মুদ্রা প্রতীক (৳ / $)")) },
+                    leadingIcon = { Icon(Icons.Filled.AttachMoney, null, modifier = Modifier.size(18.dp)) },
+                    shape = RoundedCornerShape(14.dp)
+                )
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = {
+                onSave(
+                    BudgetConfig(
+                        sipLimitMin = sipLimit.toIntOrNull() ?: 0,
+                        simLimitMin = simLimit.toIntOrNull() ?: 0,
+                        sipRatePerMin = sipRate.toDoubleOrNull() ?: 0.0,
+                        simRatePerMin = simRate.toDoubleOrNull() ?: 0.0,
+                        currency = currency.ifBlank { "৳" }
+                    )
+                )
+            }) {
+                Icon(Icons.Filled.Check, null, modifier = Modifier.size(16.dp))
+                Spacer(Modifier.width(4.dp))
+                Text(lx("Save", "সেভ"))
+            }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text(lx("Cancel", "বাতিল")) } }
+    )
+}
+
+/* ---------- 10. BLF (Office Extension Status Board) Screen ---------- */
+@Composable
+fun BlfBoardScreen(
+    defaultDomain: String,
+    pickupPrefix: String,
+    onCallExt: (String, String) -> Unit,
+    onPickupExt: (String) -> Unit,
+    onRefreshBlf: () -> Unit,
+    onBack: () -> Unit
+) {
+    val context = LocalContext.current
+    var items by remember { mutableStateOf(BlfStore.all(context)) }
+    var showAdd by remember { mutableStateOf(false) }
+    var extDraft by remember { mutableStateOf("") }
+    var labelDraft by remember { mutableStateOf("") }
+    var domainDraft by remember { mutableStateOf(defaultDomain) }
+
+    if (showAdd) {
+        AlertDialog(
+            onDismissRequest = { showAdd = false },
+            icon = { Icon(Icons.Filled.Groups, null, tint = MaterialTheme.colorScheme.primary) },
+            title = { Text(lx("Add Office Extension (BLF)", "অফিস এক্সটেনশন যোগ করুন")) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedTextField(
+                        value = extDraft,
+                        onValueChange = { extDraft = it.take(32) },
+                        singleLine = true,
+                        label = { Text(lx("Extension or SIP user (e.g. 102)", "এক্সটেনশন (যেমন 102)")) },
+                        leadingIcon = { Icon(Icons.Filled.Dialpad, null, modifier = Modifier.size(18.dp)) },
+                        shape = RoundedCornerShape(14.dp)
+                    )
+                    OutlinedTextField(
+                        value = labelDraft,
+                        onValueChange = { labelDraft = it.take(40) },
+                        singleLine = true,
+                        label = { Text(lx("Colleague name / desk", "নাম বা ডেস্ক")) },
+                        leadingIcon = { Icon(Icons.Filled.Person, null, modifier = Modifier.size(18.dp)) },
+                        shape = RoundedCornerShape(14.dp)
+                    )
+                    OutlinedTextField(
+                        value = domainDraft,
+                        onValueChange = { domainDraft = it.take(64) },
+                        singleLine = true,
+                        label = { Text(lx("SIP domain (optional)", "SIP ডোমেইন (ঐচ্ছিক)")) },
+                        leadingIcon = { Icon(Icons.Filled.Cloud, null, modifier = Modifier.size(18.dp)) },
+                        shape = RoundedCornerShape(14.dp)
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(enabled = extDraft.isNotBlank(), onClick = {
+                    BlfStore.add(context, extDraft, labelDraft, domainDraft)
+                    items = BlfStore.all(context)
+                    extDraft = ""; labelDraft = ""
+                    showAdd = false
+                    onRefreshBlf()
+                }) {
+                    Icon(Icons.Filled.Add, null, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(4.dp))
+                    Text(lx("Add", "যোগ"))
+                }
+            },
+            dismissButton = { TextButton(onClick = { showAdd = false }) { Text(lx("Cancel", "বাতিল")) } }
+        )
+    }
+
+    Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
+        Column(Modifier.fillMaxSize()) {
+            ExtraTopBar(lx("Extension Status (BLF)", "অফিস এক্সটেনশন স্ট্যাটাস"), onBack) {
+                IconButton(onClick = onRefreshBlf) {
+                    Icon(Icons.Filled.Refresh, lx("Refresh", "রিফ্রেশ"), tint = MaterialTheme.colorScheme.primary)
+                }
+            }
+            LazyColumn(
+                Modifier.fillMaxSize(),
+                contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 96.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                item {
+                    Surface(
+                        shape = RoundedCornerShape(16.dp),
+                        color = MaterialTheme.colorScheme.primary.copy(alpha = 0.08f),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text(
+                            lx(
+                                "Monitor office extensions via SIP presence (BLF). Tap Call to dial or Pickup ($pickupPrefix) to answer a ringing desk.",
+                                "SIP প্রেজেন্সের মাধ্যমে অফিস এক্সটেনশনের লাইভ অবস্থা দেখুন। এক ট্যাপে কল বা পিকআপ ($pickupPrefix) করুন।"
+                            ),
+                            fontSize = 12.sp,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(14.dp)
+                        )
+                    }
+                }
+                if (items.isEmpty()) {
+                    item {
+                        Column(Modifier.fillMaxWidth().padding(vertical = 44.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                            Icon(Icons.Filled.Groups, null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(44.dp))
+                            Text(lx("No extensions added", "কোনো এক্সটেনশন যোগ করা হয়নি"), fontSize = 16.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(top = 10.dp))
+                            Text(lx("Tap + Add extension to monitor colleagues.", "সহকর্মীদের স্ট্যাটাস দেখতে + এক্সটেনশন যোগ করুন।"), fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(top = 4.dp))
+                        }
+                    }
+                }
+                items(items, key = { it.id }) { item ->
+                    val status = BlfStore.statuses[item.ext] ?: BlfStatus.UNKNOWN
+                    val (dotColor, statusText) = when (status) {
+                        BlfStatus.FREE -> Color(0xFF1EAA62) to lx("Available", "ফ্রি / অনলাইন")
+                        BlfStatus.BUSY -> Color(0xFFDC3F45) to lx("Busy / On call", "ব্যস্ত / কলে আছেন")
+                        BlfStatus.DND -> Color(0xFFD97706) to lx("Away / DND", "ব্যস্ত (DND)")
+                        BlfStatus.OFFLINE -> Color(0xFF6B7280) to lx("Offline", "অফলাইন")
+                        BlfStatus.UNKNOWN -> Color(0xFF64748B) to lx("Subscribed · waiting", "অপেক্ষমান")
+                    }
+                    Card(
+                        shape = RoundedCornerShape(18.dp),
+                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Row(Modifier.fillMaxWidth().padding(14.dp), verticalAlignment = Alignment.CenterVertically) {
+                            Box(Modifier.size(42.dp).clip(CircleShape).background(dotColor.copy(alpha = 0.14f)), contentAlignment = Alignment.Center) {
+                                Box(Modifier.size(13.dp).clip(CircleShape).background(dotColor))
+                            }
+                            Column(Modifier.weight(1f).padding(start = 12.dp)) {
+                                Text("${item.label} · ${item.ext}", fontSize = 14.5.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                Text(statusText, fontSize = 12.sp, color = dotColor, fontWeight = FontWeight.Medium)
+                            }
+                            IconButton(onClick = { onCallExt(item.ext, item.label) }) {
+                                Icon(Icons.Filled.Call, lx("Call", "কল"), tint = Color(0xFF1EAA62))
+                            }
+                            if (pickupPrefix.isNotBlank()) {
+                                IconButton(onClick = { onPickupExt("$pickupPrefix${item.ext}") }) {
+                                    Icon(Icons.Filled.PhoneInTalk, lx("Pickup", "পিকআপ"), tint = MaterialTheme.colorScheme.primary)
+                                }
+                            }
+                            IconButton(onClick = {
+                                BlfStore.delete(context, item.id)
+                                items = BlfStore.all(context)
+                            }) {
+                                Icon(Icons.Filled.Delete, lx("Delete", "মুছুন"), tint = Color(0xFFDC3F45), modifier = Modifier.size(19.dp))
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        ExtendedFloatingActionButton(
+            onClick = { showAdd = true },
+            icon = { Icon(Icons.Filled.Add, null) },
+            text = { Text(lx("Add extension", "এক্সটেনশন")) },
+            containerColor = MaterialTheme.colorScheme.primary,
+            contentColor = MaterialTheme.colorScheme.onPrimary,
+            modifier = Modifier.align(Alignment.BottomEnd).navigationBarsPadding().padding(18.dp)
+        )
+    }
+}
+
+/* ---------- 11. Live SIP Log Viewer Screen ---------- */
+@Composable
+fun SipLogViewerScreen(onBack: () -> Unit) {
+    val context = LocalContext.current
+    var filter by remember { mutableStateOf("All") }
+    val fmt = remember { SimpleDateFormat("HH:mm:ss", Locale.getDefault()) }
+    val logs = SipLogBuffer.entries
+    val visible = remember(logs.size, filter) {
+        when (filter) {
+            "SIP" -> logs.filter { it.domain.contains("sip", true) || it.message.contains("REGISTER", true) || it.message.contains("INVITE", true) || it.message.contains("belle-sip", true) }
+            "Errors" -> logs.filter { it.level.equals("Error", true) || it.level.equals("Warning", true) }
+            else -> logs
+        }
+    }
+
+    Column(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
+        ExtraTopBar(lx("Live SIP Logs", "লাইভ SIP লগ"), onBack) {
+            IconButton(onClick = {
+                val txt = visible.take(150).joinToString("\n") { "${fmt.format(Date(it.ts))} [${it.level}/${it.domain}] ${it.message}" }
+                try {
+                    val share = Intent(Intent.ACTION_SEND).apply { type = "text/plain"; putExtra(Intent.EXTRA_TEXT, txt) }
+                    context.startActivity(Intent.createChooser(share, lx("Share SIP Logs", "SIP লগ শেয়ার")))
+                } catch (_: Exception) { }
+            }) {
+                Icon(Icons.Filled.Share, lx("Share", "শেয়ার"), tint = MaterialTheme.colorScheme.primary)
+            }
+            IconButton(onClick = { SipLogBuffer.clear() }) {
+                Icon(Icons.Filled.DeleteSweep, lx("Clear", "মুছুন"), tint = Color(0xFFDC3F45))
+            }
+        }
+        Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            listOf("All" to Icons.Filled.FormatListBulleted, "SIP" to Icons.Filled.Cloud, "Errors" to Icons.Filled.ErrorOutline).forEach { (f, fIcon) ->
+                FilterChip(
+                    selected = filter == f,
+                    onClick = { filter = f },
+                    leadingIcon = { Icon(fIcon, null, modifier = Modifier.size(15.dp)) },
+                    label = { Text(f, fontSize = 12.sp) },
+                    shape = RoundedCornerShape(50)
+                )
+            }
+        }
+        if (visible.isEmpty()) {
+            Column(Modifier.fillMaxSize().padding(28.dp), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
+                Icon(Icons.Filled.Terminal, null, tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(44.dp))
+                Text(lx("No log entries yet", "এখনো কোনো লগ নেই"), fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(top = 10.dp))
+            }
+        } else {
+            LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                items(visible) { e ->
+                    val lvlColor = when {
+                        e.level.equals("Error", true) -> Color(0xFFDC3F45)
+                        e.level.equals("Warning", true) -> Color(0xFFD97706)
+                        else -> MaterialTheme.colorScheme.primary
+                    }
+                    Surface(shape = RoundedCornerShape(10.dp), color = MaterialTheme.colorScheme.surface) {
+                        Column(Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 7.dp)) {
+                            Text("${fmt.format(Date(e.ts))} · ${e.level} · ${e.domain}", fontSize = 10.sp, fontWeight = FontWeight.Bold, color = lvlColor)
+                            Text(e.message, fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurface, maxLines = 4, overflow = TextOverflow.Ellipsis)
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/* ---------- 12. SIP SIMPLE Chat Thread Dialog ---------- */
+@Composable
+fun SipChatDialog(
+    initialPeer: String,
+    initialName: String,
+    onSendSip: (peer: String, text: String) -> Unit,
+    onCallPeer: (peer: String) -> Unit,
+    onDismiss: () -> Unit
+) {
+    val context = LocalContext.current
+    var peer by remember { mutableStateOf(initialPeer) }
+    var draft by remember { mutableStateOf("") }
+    val ver = SipMessageStore.version
+    val messages = remember(peer, ver) { if (peer.isBlank()) emptyList() else SipMessageStore.forPeer(context, peer) }
+    val fmt = remember { SimpleDateFormat("h:mm a", Locale.getDefault()) }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        icon = { Icon(Icons.Filled.Forum, null, tint = MaterialTheme.colorScheme.primary) },
+        title = {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    if (peer.isBlank()) lx("New SIP Message", "নতুন SIP মেসেজ")
+                    else "${initialName.ifBlank { SipMessageStore.normalizePeer(peer) }}",
+                    modifier = Modifier.weight(1f),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                if (peer.isNotBlank()) {
+                    IconButton(onClick = { onDismiss(); onCallPeer(peer) }, modifier = Modifier.size(32.dp)) {
+                        Icon(Icons.Filled.Call, lx("Call", "কল"), tint = Color(0xFF1EAA62), modifier = Modifier.size(18.dp))
+                    }
+                }
+            }
+        },
+        text = {
+            Column(Modifier.heightIn(max = 380.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                if (initialPeer.isBlank()) {
+                    OutlinedTextField(
+                        value = peer,
+                        onValueChange = { peer = it.trim() },
+                        singleLine = true,
+                        label = { Text(lx("SIP extension or sip:user@domain", "SIP নম্বর বা sip:user@domain")) },
+                        leadingIcon = { Icon(Icons.Filled.Cloud, null, modifier = Modifier.size(18.dp)) },
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+                Column(
+                    Modifier
+                        .weight(1f, fill = false)
+                        .heightIn(min = 120.dp, max = 230.dp)
+                        .verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    if (messages.isEmpty()) {
+                        Text(lx("Send an instant SIP MESSAGE (RFC 3428) over your registered VoIP account.", "আপনার SIP অ্যাকাউন্ট দিয়ে সরাসরি ফ্রি SIP মেসেজ পাঠান।"), fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                    messages.forEach { m ->
+                        Column(
+                            Modifier.fillMaxWidth(),
+                            horizontalAlignment = if (m.outgoing) Alignment.End else Alignment.Start
+                        ) {
+                            Surface(
+                                shape = RoundedCornerShape(14.dp),
+                                color = if (m.outgoing) MaterialTheme.colorScheme.primary.copy(alpha = 0.16f) else MaterialTheme.colorScheme.surfaceVariant
+                            ) {
+                                Column(Modifier.padding(horizontal = 11.dp, vertical = 7.dp)) {
+                                    Text(m.text, fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurface)
+                                    Text("${fmt.format(Date(m.ts))} · ${m.status}", fontSize = 9.5.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                }
+                            }
+                        }
+                    }
+                }
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    OutlinedTextField(
+                        value = draft,
+                        onValueChange = { draft = it.take(500) },
+                        placeholder = { Text(lx("Type SIP message…", "মেসেজ লিখুন…")) },
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier.weight(1f)
+                    )
+                    FilledIconButton(
+                        enabled = peer.isNotBlank() && draft.isNotBlank(),
+                        onClick = {
+                            val txt = draft.trim()
+                            draft = ""
+                            onSendSip(peer, txt)
+                        }
+                    ) {
+                        Icon(Icons.AutoMirrored.Filled.Send, lx("Send", "পাঠান"), modifier = Modifier.size(18.dp))
+                    }
+                }
+            }
+        },
+        confirmButton = { TextButton(onClick = onDismiss) { Text(lx("Close", "বন্ধ")) } }
+    )
+}
+
+/* ---------- 13. Per-Contact Custom Ringtone & Call Screen Color Dialog ---------- */
+@Composable
+fun ContactStyleDialog(
+    number: String,
+    name: String,
+    onPickRingtone: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    val context = LocalContext.current
+    var selectedColor by remember(number) { mutableStateOf(ContactStyleStore.contactCallColor(context, number)) }
+    val ringLabel = ContactStyleStore.contactRingtoneLabel(context, number)
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        icon = { Icon(Icons.Filled.Palette, null, tint = MaterialTheme.colorScheme.primary) },
+        title = { Text(lx("Call Style · ${name.ifBlank { number }}", "কল স্টাইল · ${name.ifBlank { number }}"), maxLines = 1, overflow = TextOverflow.Ellipsis) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Surface(
+                    onClick = onPickRingtone,
+                    shape = RoundedCornerShape(14.dp),
+                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Row(Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Icon(Icons.Filled.MusicNote, null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(20.dp))
+                        Column(Modifier.weight(1f).padding(start = 10.dp)) {
+                            Text(lx("Custom ringtone", "আলাদা রিংটোন"), fontSize = 13.5.sp, fontWeight = FontWeight.SemiBold)
+                            Text(ringLabel.ifBlank { lx("Using default ringtone", "ডিফল্ট রিংটোন চলছে") }, fontSize = 11.5.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                        Icon(Icons.Filled.ChevronRight, null, modifier = Modifier.size(18.dp))
+                    }
+                }
+                if (ringLabel.isNotBlank()) {
+                    TextButton(onClick = {
+                        ContactStyleStore.setContactRingtone(context, number, "", "")
+                        onDismiss()
+                    }) {
+                        Icon(Icons.Filled.Clear, null, modifier = Modifier.size(15.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text(lx("Reset to default ringtone", "ডিফল্ট রিংটোন ফেরান"), fontSize = 12.sp)
+                    }
+                }
+                Text(lx("Caller screen accent color", "কল স্ক্রিন রঙ"), fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Box(
+                        Modifier
+                            .size(32.dp)
+                            .clip(CircleShape)
+                            .background(MaterialTheme.colorScheme.surfaceVariant)
+                            .clickable {
+                                selectedColor = 0L
+                                ContactStyleStore.setContactCallColor(context, number, 0L)
+                            },
+                        contentAlignment = Alignment.Center
+                    ) {
+                        if (selectedColor == 0L) Icon(Icons.Filled.Check, null, modifier = Modifier.size(16.dp))
+                        else Icon(Icons.Filled.FormatColorReset, null, modifier = Modifier.size(15.dp))
+                    }
+                    ContactStyleStore.presetColors.forEach { hex ->
+                        Box(
+                            Modifier
+                                .size(32.dp)
+                                .clip(CircleShape)
+                                .background(Color(hex))
+                                .clickable {
+                                    selectedColor = hex
+                                    ContactStyleStore.setContactCallColor(context, number, hex)
+                                },
+                            contentAlignment = Alignment.Center
+                        ) {
+                            if (selectedColor == hex) Icon(Icons.Filled.Check, null, tint = Color.White, modifier = Modifier.size(16.dp))
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = { TextButton(onClick = onDismiss) { Text(lx("Done", "সম্পন্ন")) } }
+    )
+}
+
+/* ---------- 14. Voice Clarity / Noise Cancellation Profile Dialog ---------- */
+@Composable
+fun VoiceProfileDialog(onApply: () -> Unit, onDismiss: () -> Unit) {
+    val context = LocalContext.current
+    var profile by remember { mutableStateOf(VoiceProfileConfig.current(context)) }
+    var echo by remember { mutableStateOf(VoiceProfileConfig.echoCancelEnabled(context)) }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        icon = { Icon(Icons.Filled.RecordVoiceOver, null, tint = MaterialTheme.colorScheme.primary) },
+        title = { Text(lx("Voice Clarity & Noise Control", "ভয়েস ক্লিয়ারিটি ও নয়েজ কন্ট্রোল")) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                listOf(
+                    Triple(VoiceProfileConfig.NOISE_CLEAR, lx("Noise Clear (Recommended)", "নয়েজ ক্লিয়ার (সুপারিশকৃত)"), lx("Echo cancellation + adaptive clarity for outdoor calls", "বাইরের শব্দ কমিয়ে স্পষ্ট কথা")),
+                    Triple(VoiceProfileConfig.STANDARD, lx("Standard Studio", "স্ট্যান্ডার্ড স্টুডিও"), lx("Full-band audio for quiet indoor Wi-Fi", "শান্ত ঘরে হাই-কোয়ালিটি অডিও")),
+                    Triple(VoiceProfileConfig.LOW_DATA, lx("Low-Data / Weak 3G", "লো-ডেটা / দুর্বল নেটওয়ার্ক"), lx("Caps bitrate to prevent choppy audio", "দুর্বল সিগন্যালে কল কাটা রোধ করে"))
+                ).forEach { (id, title, sub) ->
+                    val chosen = profile == id
+                    Surface(
+                        onClick = { profile = id },
+                        shape = RoundedCornerShape(14.dp),
+                        color = if (chosen) MaterialTheme.colorScheme.primary.copy(alpha = 0.12f) else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Row(Modifier.padding(10.dp), verticalAlignment = Alignment.CenterVertically) {
+                            RadioButton(selected = chosen, onClick = { profile = id })
+                            Column(Modifier.padding(start = 4.dp)) {
+                                Text(title, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                                Text(sub, fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            }
+                        }
+                    }
+                }
+                Row(Modifier.fillMaxWidth().padding(top = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Icon(Icons.Filled.GraphicEq, null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(20.dp))
+                    Spacer(Modifier.width(10.dp))
+                    Column(Modifier.weight(1f)) {
+                        Text(lx("Hardware echo cancellation", "ইকো ক্যান্সেলেশন"), fontSize = 13.5.sp, fontWeight = FontWeight.Medium)
+                        Text(lx("Removes speaker echo during calls", "কলের সময় প্রতিধ্বনি দূর করে"), fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                    Switch(checked = echo, onCheckedChange = { echo = it })
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = {
+                VoiceProfileConfig.set(context, profile)
+                VoiceProfileConfig.setEchoCancel(context, echo)
+                onApply()
+                onDismiss()
+            }) {
+                Icon(Icons.Filled.Check, null, modifier = Modifier.size(16.dp))
+                Spacer(Modifier.width(4.dp))
+                Text(lx("Apply", "প্রয়োগ করুন"))
+            }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text(lx("Cancel", "বাতিল")) } }
+    )
+}
+

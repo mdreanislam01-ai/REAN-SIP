@@ -17,9 +17,12 @@ import android.net.Uri
 import android.os.Build
 import android.provider.CallLog
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateListOf
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.core.app.NotificationCompat
+import androidx.documentfile.provider.DocumentFile
 import com.google.zxing.BarcodeFormat
 import com.google.zxing.BinaryBitmap
 import com.google.zxing.MultiFormatReader
@@ -28,6 +31,7 @@ import com.google.zxing.common.HybridBinarizer
 import com.google.zxing.qrcode.QRCodeWriter
 import org.json.JSONArray
 import org.json.JSONObject
+import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Calendar
 import java.util.Date
@@ -592,3 +596,357 @@ object SipCodecConfig {
             .edit().putBoolean("setting:lowBw", on).apply()
     }
 }
+
+/* ---------- 10. SIP SIMPLE Chat / Messaging Store ---------- */
+data class SipChatMessage(
+    val id: String,
+    val peer: String,
+    val displayName: String,
+    val text: String,
+    val outgoing: Boolean,
+    val status: String, // "Sent", "Delivered", "Failed", "Received"
+    val ts: Long
+)
+
+object SipMessageStore {
+    private const val PREF_KEY = "sip_chat:messages"
+    var version by mutableStateOf(0)
+
+    fun normalizePeer(raw: String): String {
+        val clean = raw.trim().removePrefix("sip:").removePrefix("sips:")
+        return clean.substringBefore("@").ifBlank { clean }
+    }
+
+    fun all(context: Context): List<SipChatMessage> {
+        val raw = context.getSharedPreferences("callerx", Context.MODE_PRIVATE).getString(PREF_KEY, "") ?: ""
+        if (raw.isBlank()) return emptyList()
+        return try {
+            val arr = JSONArray(raw)
+            (0 until arr.length()).mapNotNull { i ->
+                val o = arr.optJSONObject(i) ?: return@mapNotNull null
+                SipChatMessage(
+                    id = o.optString("id"),
+                    peer = o.optString("peer"),
+                    displayName = o.optString("displayName"),
+                    text = o.optString("text"),
+                    outgoing = o.optBoolean("outgoing"),
+                    status = o.optString("status", "Sent"),
+                    ts = o.optLong("ts")
+                )
+            }.sortedBy { it.ts }
+        } catch (_: Exception) { emptyList() }
+    }
+
+    fun threads(context: Context): List<SipChatMessage> {
+        return all(context).sortedByDescending { it.ts }
+            .distinctBy { normalizePeer(it.peer) }
+    }
+
+    fun forPeer(context: Context, peer: String): List<SipChatMessage> {
+        val key = normalizePeer(peer)
+        return all(context).filter { normalizePeer(it.peer) == key }
+    }
+
+    fun add(context: Context, peer: String, displayName: String, text: String, outgoing: Boolean, status: String = if (outgoing) "Sent" else "Received"): SipChatMessage {
+        val msg = SipChatMessage(
+            id = "${System.currentTimeMillis()}-${(100..999).random()}",
+            peer = peer.trim(),
+            displayName = displayName.ifBlank { normalizePeer(peer) },
+            text = text.trim(),
+            outgoing = outgoing,
+            status = status,
+            ts = System.currentTimeMillis()
+        )
+        val list = (all(context) + msg).takeLast(400)
+        save(context, list)
+        version++
+        return msg
+    }
+
+    fun updateStatus(context: Context, id: String, status: String) {
+        val list = all(context).map { if (it.id == id) it.copy(status = status) else it }
+        save(context, list)
+        version++
+    }
+
+    fun clearPeer(context: Context, peer: String) {
+        val key = normalizePeer(peer)
+        save(context, all(context).filterNot { normalizePeer(it.peer) == key })
+        version++
+    }
+
+    private fun save(context: Context, list: List<SipChatMessage>) {
+        val arr = JSONArray()
+        list.forEach { m ->
+            arr.put(JSONObject().apply {
+                put("id", m.id); put("peer", m.peer); put("displayName", m.displayName)
+                put("text", m.text); put("outgoing", m.outgoing); put("status", m.status); put("ts", m.ts)
+            })
+        }
+        context.getSharedPreferences("callerx", Context.MODE_PRIVATE).edit().putString(PREF_KEY, arr.toString()).apply()
+    }
+}
+
+/* ---------- 11. Per-Contact & Per-Account Ringtone + Call Color ---------- */
+object ContactStyleStore {
+    val presetColors = listOf(
+        0xFF1F6FEB, // Cobalt Blue
+        0xFF1EAA62, // Emerald
+        0xFF7B61FF, // Violet
+        0xFFE65100, // Deep Orange
+        0xFFC62828, // Crimson
+        0xFF00838F, // Teal
+        0xFFAD1457  // Berry
+    )
+
+    private fun keyFor(number: String): String =
+        canonicalDigits(number).ifBlank { number.trim() }
+
+    fun contactRingtoneUri(context: Context, number: String): String {
+        val k = keyFor(number); if (k.isBlank()) return ""
+        return context.getSharedPreferences("callerx", Context.MODE_PRIVATE).getString("ring:c:$k", "") ?: ""
+    }
+
+    fun contactRingtoneLabel(context: Context, number: String): String {
+        val k = keyFor(number); if (k.isBlank()) return ""
+        return context.getSharedPreferences("callerx", Context.MODE_PRIVATE).getString("ringLabel:c:$k", "") ?: ""
+    }
+
+    fun setContactRingtone(context: Context, number: String, uri: String, label: String) {
+        val k = keyFor(number); if (k.isBlank()) return
+        context.getSharedPreferences("callerx", Context.MODE_PRIVATE).edit()
+            .putString("ring:c:$k", uri)
+            .putString("ringLabel:c:$k", label)
+            .apply()
+    }
+
+    fun contactCallColor(context: Context, number: String): Long {
+        val k = keyFor(number); if (k.isBlank()) return 0L
+        return context.getSharedPreferences("callerx", Context.MODE_PRIVATE).getLong("color:c:$k", 0L)
+    }
+
+    fun setContactCallColor(context: Context, number: String, argb: Long) {
+        val k = keyFor(number); if (k.isBlank()) return
+        context.getSharedPreferences("callerx", Context.MODE_PRIVATE).edit()
+            .putLong("color:c:$k", argb)
+            .apply()
+    }
+
+    fun accountRingtoneUri(context: Context, accountKey: String): String {
+        if (accountKey.isBlank()) return ""
+        return context.getSharedPreferences("callerx", Context.MODE_PRIVATE).getString("ring:acc:$accountKey", "") ?: ""
+    }
+
+    fun accountRingtoneLabel(context: Context, accountKey: String): String {
+        if (accountKey.isBlank()) return ""
+        return context.getSharedPreferences("callerx", Context.MODE_PRIVATE).getString("ringLabel:acc:$accountKey", "") ?: ""
+    }
+
+    fun setAccountRingtone(context: Context, accountKey: String, uri: String, label: String) {
+        if (accountKey.isBlank()) return
+        context.getSharedPreferences("callerx", Context.MODE_PRIVATE).edit()
+            .putString("ring:acc:$accountKey", uri)
+            .putString("ringLabel:acc:$accountKey", label)
+            .apply()
+    }
+}
+
+/* ---------- 12. BLF (Busy Lamp Field) Office Extension Status Board ---------- */
+data class BlfExtension(val id: String, val ext: String, val label: String, val domain: String = "")
+
+enum class BlfStatus { FREE, BUSY, DND, OFFLINE, UNKNOWN }
+
+object BlfStore {
+    private const val PREF_KEY = "blf:extensions"
+    val statuses = mutableStateMapOf<String, BlfStatus>()
+
+    fun all(context: Context): List<BlfExtension> {
+        val raw = context.getSharedPreferences("callerx", Context.MODE_PRIVATE).getString(PREF_KEY, "") ?: ""
+        if (raw.isBlank()) return emptyList()
+        return try {
+            val arr = JSONArray(raw)
+            (0 until arr.length()).mapNotNull { i ->
+                val o = arr.optJSONObject(i) ?: return@mapNotNull null
+                val ext = o.optString("ext")
+                if (ext.isBlank()) null
+                else BlfExtension(o.optString("id"), ext, o.optString("label", ext), o.optString("domain"))
+            }
+        } catch (_: Exception) { emptyList() }
+    }
+
+    fun add(context: Context, ext: String, label: String, domain: String = "") {
+        val clean = ext.trim()
+        if (clean.isBlank()) return
+        val list = all(context).toMutableList()
+        list.removeAll { it.ext.equals(clean, ignoreCase = true) }
+        list.add(BlfExtension("${System.currentTimeMillis()}-${(10..99).random()}", clean, label.ifBlank { clean }, domain.trim()))
+        save(context, list)
+    }
+
+    fun delete(context: Context, id: String) {
+        save(context, all(context).filterNot { it.id == id })
+    }
+
+    private fun save(context: Context, list: List<BlfExtension>) {
+        val arr = JSONArray()
+        list.forEach { e ->
+            arr.put(JSONObject().apply {
+                put("id", e.id); put("ext", e.ext); put("label", e.label); put("domain", e.domain)
+            })
+        }
+        context.getSharedPreferences("callerx", Context.MODE_PRIVATE).edit().putString(PREF_KEY, arr.toString()).apply()
+    }
+}
+
+/* ---------- 13. Live SIP Log Buffer & Voice Noise Profile ---------- */
+data class SipLogEntry(val ts: Long, val level: String, val domain: String, val message: String)
+
+object SipLogBuffer {
+    val entries = mutableStateListOf<SipLogEntry>()
+
+    fun append(level: String, domain: String, message: String) {
+        val entry = SipLogEntry(System.currentTimeMillis(), level, domain, message)
+        entries.add(0, entry)
+        if (entries.size > 250) {
+            entries.removeRange(250, entries.size)
+        }
+    }
+
+    fun clear() {
+        entries.clear()
+    }
+}
+
+object VoiceProfileConfig {
+    const val STANDARD = "standard"
+    const val NOISE_CLEAR = "noise_clear"
+    const val LOW_DATA = "low_data"
+
+    fun current(context: Context): String =
+        context.getSharedPreferences("callerx", Context.MODE_PRIVATE).getString("setting:voiceProfile", NOISE_CLEAR) ?: NOISE_CLEAR
+
+    fun set(context: Context, profile: String) {
+        context.getSharedPreferences("callerx", Context.MODE_PRIVATE).edit().putString("setting:voiceProfile", profile).apply()
+    }
+
+    fun echoCancelEnabled(context: Context): Boolean =
+        context.getSharedPreferences("callerx", Context.MODE_PRIVATE).getBoolean("setting:echoCancel", true)
+
+    fun setEchoCancel(context: Context, on: Boolean) {
+        context.getSharedPreferences("callerx", Context.MODE_PRIVATE).edit().putBoolean("setting:echoCancel", on).apply()
+    }
+}
+
+/* ---------- 14. Monthly Minute Budget & Call Cost Tracker ---------- */
+data class BudgetConfig(
+    val sipLimitMin: Int = 0,
+    val simLimitMin: Int = 0,
+    val sipRatePerMin: Double = 0.0,
+    val simRatePerMin: Double = 0.0,
+    val currency: String = "৳"
+)
+
+data class BudgetSummary(
+    val sipUsedMin: Int,
+    val simUsedMin: Int,
+    val sipCost: Double,
+    val simCost: Double,
+    val sipRatio: Float,
+    val simRatio: Float
+)
+
+object BudgetStore {
+    fun load(context: Context): BudgetConfig {
+        val p = context.getSharedPreferences("callerx", Context.MODE_PRIVATE)
+        return BudgetConfig(
+            sipLimitMin = p.getInt("budget:sipLimit", 0),
+            simLimitMin = p.getInt("budget:simLimit", 0),
+            sipRatePerMin = p.getFloat("budget:sipRate", 0f).toDouble(),
+            simRatePerMin = p.getFloat("budget:simRate", 0f).toDouble(),
+            currency = p.getString("budget:currency", "৳") ?: "৳"
+        )
+    }
+
+    fun save(context: Context, cfg: BudgetConfig) {
+        context.getSharedPreferences("callerx", Context.MODE_PRIVATE).edit()
+            .putInt("budget:sipLimit", cfg.sipLimitMin.coerceAtLeast(0))
+            .putInt("budget:simLimit", cfg.simLimitMin.coerceAtLeast(0))
+            .putFloat("budget:sipRate", cfg.sipRatePerMin.toFloat().coerceAtLeast(0f))
+            .putFloat("budget:simRate", cfg.simRatePerMin.toFloat().coerceAtLeast(0f))
+            .putString("budget:currency", cfg.currency.ifBlank { "৳" })
+            .apply()
+    }
+}
+
+fun computeBudgetSummary(recents: List<Person>, cfg: BudgetConfig, nowMs: Long = System.currentTimeMillis()): BudgetSummary {
+    val cal = Calendar.getInstance().apply {
+        timeInMillis = nowMs
+        set(Calendar.DAY_OF_MONTH, 1)
+        set(Calendar.HOUR_OF_DAY, 0); set(Calendar.MINUTE, 0); set(Calendar.SECOND, 0); set(Calendar.MILLISECOND, 0)
+    }
+    val monthStart = cal.timeInMillis
+    val thisMonth = recents.filter { it.ts >= monthStart && it.dur > 0L }
+    val sipSec = thisMonth.filter { it.source.contains("SIP", ignoreCase = true) }.sumOf { it.dur }
+    val simSec = thisMonth.filter { !it.source.contains("SIP", ignoreCase = true) }.sumOf { it.dur }
+    val sipMin = ((sipSec + 59L) / 60L).toInt()
+    val simMin = ((simSec + 59L) / 60L).toInt()
+    val sipRatio = if (cfg.sipLimitMin > 0) (sipMin.toFloat() / cfg.sipLimitMin.toFloat()).coerceIn(0f, 1.5f) else 0f
+    val simRatio = if (cfg.simLimitMin > 0) (simMin.toFloat() / cfg.simLimitMin.toFloat()).coerceIn(0f, 1.5f) else 0f
+    return BudgetSummary(
+        sipUsedMin = sipMin,
+        simUsedMin = simMin,
+        sipCost = sipMin * cfg.sipRatePerMin,
+        simCost = simMin * cfg.simRatePerMin,
+        sipRatio = sipRatio,
+        simRatio = simRatio
+    )
+}
+
+/* ---------- 15. Cloud / Backup Folder Sync for Notes & Recordings ---------- */
+object CloudSyncHelper {
+    fun isAutoSyncEnabled(context: Context): Boolean =
+        context.getSharedPreferences("callerx", Context.MODE_PRIVATE).getBoolean("setting:autoSyncMedia", false)
+
+    fun setAutoSyncEnabled(context: Context, on: Boolean) {
+        context.getSharedPreferences("callerx", Context.MODE_PRIVATE).edit().putBoolean("setting:autoSyncMedia", on).apply()
+    }
+
+    fun hasBackupFolder(context: Context): Boolean =
+        !context.getSharedPreferences("callerx", Context.MODE_PRIVATE).getString("backup:folderUri", "").isNullOrBlank()
+
+    fun syncNotesNow(context: Context): Boolean {
+        val folderUri = context.getSharedPreferences("callerx", Context.MODE_PRIVATE).getString("backup:folderUri", "").orEmpty()
+        if (folderUri.isBlank()) return false
+        return try {
+            val tree = DocumentFile.fromTreeUri(context, Uri.parse(folderUri)) ?: return false
+            val notes = CallNotesStore.all(context)
+            val fmt = SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.getDefault())
+            val sb = StringBuilder()
+            notes.forEach { n ->
+                sb.append("[").append(fmt.format(Date(n.ts))).append("] ")
+                    .append(n.name).append(" (").append(n.number).append("): ")
+                    .append(n.text).append("\n")
+            }
+            tree.findFile("callerx-notes.txt")?.delete()
+            val out = tree.createFile("text/plain", "callerx-notes.txt") ?: return false
+            context.contentResolver.openOutputStream(out.uri)?.use { it.write(sb.toString().toByteArray(Charsets.UTF_8)) }
+            true
+        } catch (_: Exception) { false }
+    }
+
+    fun syncRecordingFile(context: Context, file: File): Boolean {
+        val folderUri = context.getSharedPreferences("callerx", Context.MODE_PRIVATE).getString("backup:folderUri", "").orEmpty()
+        if (folderUri.isBlank() || !file.exists()) return false
+        return try {
+            val tree = DocumentFile.fromTreeUri(context, Uri.parse(folderUri)) ?: return false
+            val sub = tree.findFile("Recordings") ?: tree.createDirectory("Recordings") ?: tree
+            if (sub.findFile(file.name) != null) return true
+            val out = sub.createFile("audio/wav", file.name) ?: return false
+            context.contentResolver.openOutputStream(out.uri)?.use { dest ->
+                file.inputStream().use { src -> src.copyTo(dest) }
+            }
+            true
+        } catch (_: Exception) { false }
+    }
+}
+
