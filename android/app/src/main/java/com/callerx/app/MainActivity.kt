@@ -57,6 +57,7 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.Crossfade
 import androidx.compose.animation.core.*
 import androidx.compose.animation.core.animate
 import androidx.compose.animation.core.exponentialDecay
@@ -104,6 +105,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
@@ -142,6 +144,24 @@ private val Palette = listOf(
     Color(0xFFC34F86), Color(0xFF455FC2), Color(0xFF168C8C), Color(0xFFCA4545), Color(0xFF68717D)
 )
 private val PaletteNames = listOf("Blue", "Green", "Purple", "Orange", "Pink", "Indigo", "Teal", "Red", "Gray")
+private fun avatarTint(key: String, fallback: Color): Color {
+    val clean = key.trim()
+    if (clean.isBlank()) return fallback
+    val idx = (clean.hashCode().and(0x7fffffff)) % Palette.size
+    return Palette[idx]
+}
+private fun openAddContact(context: Context, number: String = "", name: String = "") {
+    try {
+        val i = Intent(ContactsContract.Intents.Insert.ACTION).apply {
+            type = ContactsContract.Contacts.CONTENT_TYPE
+            if (number.isNotBlank()) putExtra(ContactsContract.Intents.Insert.PHONE, number)
+            if (name.isNotBlank() && name != number) putExtra(ContactsContract.Intents.Insert.NAME, name)
+        }
+        context.startActivity(i)
+    } catch (_: Exception) {
+        Toast.makeText(context, "No contacts app is available on this device.", Toast.LENGTH_SHORT).show()
+    }
+}
 /* One entry of the live call list shown on the call screen. */
 data class CallSummary(val number: String, val state: String, val active: Boolean)
 
@@ -3684,13 +3704,32 @@ private fun CallerXApp(activity: MainActivity) {
             SipFormScreen(activity, sipFormIndex, onBack = { screen = "sip" },
                 onSave = { entry, idx -> activity.upsertAccount(entry, idx); screen = "sip" })
         } else if (screen == "dialer") {
-            DialerScreen(number, { number = it }, contacts, onBack = { screen = "home" }, onCall = { requestCall(number, "Dialed number") }, onCallPerson = { p -> requestCall(p.number, p.name) }, onVoicemail = { activity.dialVoicemail() })
+            val availRoutes = remember(activity.accountsTick, activity.resumeTick) {
+                listOf("SIP", "SIM 1", "SIM 2").filter { activity.routeAvailable(it) }
+            }
+            DialerScreen(
+                number = number,
+                onNumber = { number = it },
+                contacts = contacts,
+                availableRoutes = availRoutes,
+                onBack = { screen = "home" },
+                onCall = { requestCall(number, "Dialed number") },
+                onCallWithRoute = { r ->
+                    val clean = number.filter { it.isDigit() || it == '+' || it == '*' || it == '#' }
+                    if (clean.isBlank()) activity.errorMessage = "Enter a phone number first."
+                    else placeCall(r, clean, "Dialed number")
+                },
+                onCallPerson = { p -> requestCall(p.number, p.name) },
+                onVoicemail = { activity.dialVoicemail() }
+            )
         } else if (screen == "contact" && selected != null) {
             ContactDetailScreen(activity, selected!!, recentCalls,
                 onBack = { selected = null; screen = "home" },
                 onCall = { requestCall(selected!!.number, selected!!.name) },
                 onMessage = { activity.openSms(selected!!.number) },
-                onEdit = { activity.openSystemContactEdit(selected!!.number) })
+                onEdit = { activity.openSystemContactEdit(selected!!.number) },
+                onSpeedDial = { speedDialPerson = selected!! },
+                onShare = { activity.shareContact(selected!!.name, selected!!.number) })
         } else if (screen == "profile") {
             ProfileScreen(activity, onBack = { screen = "settings" }, onTheme = { screen = "theme" }, onSettings = { screen = "settings" }, onNotifications = { activity.openNotificationSettings() })
         } else if (screen == "theme") {
@@ -3773,45 +3812,54 @@ private fun CallerXApp(activity: MainActivity) {
                             focus = searchFocus,
                             recentSearches = recentSearches,
                             onPickRecent = { q -> query = q },
+                            onClearRecent = { prefs.edit().remove("search:recent").apply(); recentSearches = emptyList() },
+                            onDialer = { screen = "dialer" },
                             onSearchDone = { if (query.isNotBlank()) { saveRecentSearch(prefs, query); recentSearches = loadRecentSearches(prefs); searchTick++ }; keyboardController?.hide() },
                             resultText = if (debouncedQuery.isBlank()) "" else "$hits result${if (hits == 1) "" else "s"}",
                             onSip = { showSipInfo = true }
                         )
                     }
-                    when (tab) {
-                        "Calls" -> CallsTab(recentCalls, contacts, photoByNumber, filter, { filter = it }, debouncedQuery,
-                            onAvatar = { p -> selected = p; screen = "contact" },
-                            onCall = { p -> requestCall(p.number, p.name) },
-                            onMessage = { p -> activity.openSms(p.number) },
-                            onSpeedDial = { p -> speedDialPerson = p },
-                            onQuickReply = { p -> quickReplyPerson = p },
-                            onShare = { p -> activity.shareContact(p.name, p.number) },
-                            onDeleteRow = { p -> activity.deleteCallLogEntry(p.number, p.ts) },
-                            onClearHistory = { activity.clearCallHistory() }, onKeypad = { screen = "dialer" },
-                            onDeleteNumber = { p -> activity.deleteCallLogNumber(p.number) })
-                        "Favorites" -> FavoritesTab(
-                            contacts.filter { it.number in favoriteNumbers },
-                            favoriteNumbers,
-                            photoByNumber,
-                            onOpen = { p -> selected = p; screen = "contact" },
-                            onCall = { p -> requestCall(p.number, p.name) },
-                            onMessage = { p -> activity.openSms(p.number) },
-                            onUnstar = { p -> val norm = p.number.filter { it.isDigit() || it == '+' }; prefs.edit().putBoolean("fav:$norm", false).apply(); activity.resumeTick++ })
-                        "Contacts" -> {
-                            ContactsTab(contacts, debouncedQuery, favoriteNumbers,
+                    Crossfade(targetState = tab, animationSpec = tween(180), modifier = Modifier.weight(1f), label = "HomeTabs") { activeTab ->
+                        when (activeTab) {
+                            "Calls" -> CallsTab(recentCalls, contacts, photoByNumber, filter, { filter = it }, debouncedQuery,
+                                onAvatar = { p -> selected = p; screen = "contact" },
+                                onCall = { p -> requestCall(p.number, p.name) },
+                                onMessage = { p -> activity.openSms(p.number) },
+                                onSpeedDial = { p -> speedDialPerson = p },
+                                onQuickReply = { p -> quickReplyPerson = p },
+                                onShare = { p -> activity.shareContact(p.name, p.number) },
+                                onDeleteRow = { p -> activity.deleteCallLogEntry(p.number, p.ts) },
+                                onClearHistory = { activity.clearCallHistory() }, onKeypad = { screen = "dialer" },
+                                onDeleteNumber = { p -> activity.deleteCallLogNumber(p.number) },
+                                onBlock = { p -> activity.setBlocked(p.number, !activity.isBlockedNumber(p.number)) },
+                                isBlocked = { p -> activity.isBlockedNumber(p.number) },
+                                onAddContact = { p -> openAddContact(context, p.number, p.name) })
+                            "Favorites" -> FavoritesTab(
+                                contacts.filter { it.number in favoriteNumbers },
+                                favoriteNumbers,
+                                photoByNumber,
                                 onOpen = { p -> selected = p; screen = "contact" },
                                 onCall = { p -> requestCall(p.number, p.name) },
                                 onMessage = { p -> activity.openSms(p.number) },
-                                onSpeedDial = { p -> speedDialPerson = p })
+                                onUnstar = { p -> val norm = p.number.filter { it.isDigit() || it == '+' }; prefs.edit().putBoolean("fav:$norm", false).apply(); activity.resumeTick++ },
+                                onBrowseContacts = { tab = "Contacts"; query = "" })
+                            "Contacts" -> {
+                                ContactsTab(contacts, debouncedQuery, favoriteNumbers,
+                                    onOpen = { p -> selected = p; screen = "contact" },
+                                    onCall = { p -> requestCall(p.number, p.name) },
+                                    onMessage = { p -> activity.openSms(p.number) },
+                                    onSpeedDial = { p -> speedDialPerson = p },
+                                    onNewContact = { openAddContact(context) })
+                            }
+                            "Messages" -> MessagesTab(activity, messages, debouncedQuery, onCall = { num -> requestCall(num, num) })
+                            else -> SettingsScreen(activity, dark, { dark = it; prefs.edit().putBoolean("dark", it).apply() },
+                                onSip = { screen = "sip" }, onTheme = { screen = "theme" }, onProfile = { screen = "profile" },
+                                onBlocked = { screen = "blocked" }, onRoute = { showRouteDialog = true }, onDialer = { showDialerDialog = true },
+                                onPower = { activity.openPowerSettings() }, onSpeedDial = { screen = "speeddial" }, onRecordings = { screen = "recordings" }, onForwarding = { screen = "forwarding" }, onQuality = { screen = "quality" },
+                                amoled = amoled, onAmoled = { amoled = it; prefs.edit().putBoolean("theme:amoled", it).apply() },
+                                fontScale = fontScale, onFontScale = { fontScale = it; activity.uiFontScale = it; prefs.edit().putFloat("font:scale", it).apply() },
+                                onBack = null)
                         }
-                        "Messages" -> MessagesTab(activity, messages, debouncedQuery)
-                        else -> SettingsScreen(activity, dark, { dark = it; prefs.edit().putBoolean("dark", it).apply() },
-                            onSip = { screen = "sip" }, onTheme = { screen = "theme" }, onProfile = { screen = "profile" },
-                            onBlocked = { screen = "blocked" }, onRoute = { showRouteDialog = true }, onDialer = { showDialerDialog = true },
-                            onPower = { activity.openPowerSettings() }, onSpeedDial = { screen = "speeddial" }, onRecordings = { screen = "recordings" }, onForwarding = { screen = "forwarding" }, onQuality = { screen = "quality" },
-                amoled = amoled, onAmoled = { amoled = it; prefs.edit().putBoolean("theme:amoled", it).apply() },
-                fontScale = fontScale, onFontScale = { fontScale = it; activity.uiFontScale = it; prefs.edit().putFloat("font:scale", it).apply() },
-                onBack = null)
                     }
                 }
             }
@@ -4071,14 +4119,17 @@ private fun HomeHeader(
     resultText: String,
     recentSearches: List<String>,
     onPickRecent: (String) -> Unit,
+    onClearRecent: () -> Unit = {},
+    onDialer: () -> Unit = {},
     onSip: () -> Unit
 ) {
     /* Three lines, Google-Dialer style:
          1. CallerX
          2. SIM 1 · SIM 2 · SIP
-         3. one full-width search bar (never taller than it needs to be)   */
+         3. one full-width pill search bar   */
     val subtitle = when (tab) {
         "Calls" -> "SIM 1 · SIM 2 · SIP"
+        "Favorites" -> "Pinned quick-dial contacts"
         "Contacts" -> "SIM 1 · SIM 2 · SIP · contacts"
         "Messages" -> "SIM 1 · SIM 2 · SMS inbox"
         else -> "SIM 1 · SIM 2 · SIP"
@@ -4088,7 +4139,7 @@ private fun HomeHeader(
     val headerText = MaterialTheme.colorScheme.onPrimary
     Column(
         Modifier.fillMaxWidth().background(headerColor).statusBarsPadding()
-            .padding(start = 18.dp, end = 14.dp, top = 10.dp, bottom = 10.dp)
+            .padding(start = 18.dp, end = 14.dp, top = 10.dp, bottom = 12.dp)
     ) {
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f)) {
@@ -4098,13 +4149,14 @@ private fun HomeHeader(
             }
             OnlinePill(online, accountLabel, onSip)
         }
-        Spacer(Modifier.height(9.dp))
-        SearchField(query, onQuery, focus, onSearchDone, headerColor)
+        Spacer(Modifier.height(10.dp))
+        SearchField(query, onQuery, focus, onSearchDone, headerColor, dark, onDialer)
         /* Last searches, one tap away (only while the field is empty). */
         if (query.isBlank() && recentSearches.isNotEmpty()) {
             Row(
                 Modifier.fillMaxWidth().padding(top = 8.dp).horizontalScroll(rememberScrollState()),
-                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically
             ) {
                 recentSearches.take(4).forEach { q ->
                     Surface(onClick = { onPickRecent(q) }, shape = RoundedCornerShape(50), color = Color.White.copy(alpha = 0.16f)) {
@@ -4116,29 +4168,51 @@ private fun HomeHeader(
                         }
                     }
                 }
+                Surface(onClick = onClearRecent, shape = RoundedCornerShape(50), color = Color.White.copy(alpha = 0.10f)) {
+                    Row(Modifier.padding(horizontal = 9.dp, vertical = 5.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Icon(Icons.Filled.Close, "Clear history", tint = headerText.copy(alpha = 0.80f), modifier = Modifier.size(12.dp))
+                    }
+                }
             }
         }
         if (resultText.isNotBlank()) {
-            Text(resultText, fontSize = 10.sp, color = headerText.copy(alpha = 0.85f),
-                modifier = Modifier.padding(start = 4.dp, top = 5.dp), maxLines = 1)
+            Text(resultText, fontSize = 10.5.sp, color = headerText.copy(alpha = 0.88f),
+                modifier = Modifier.padding(start = 6.dp, top = 6.dp), maxLines = 1)
         }
     }
 }
 
-/* Compact full-width search box that lives inside the coloured header:
-   exactly as wide as the header, no extra padding, one line high. */
+/* Compact full-width pill search box inside the coloured header:
+   adapts to light and dark mode cleanly, with quick keypad shortcut. */
 @Composable
-private fun SearchField(query: String, onQuery: (String) -> Unit, focus: FocusRequester, onDone: () -> Unit, accent: Color) {
-    Surface(shape = RoundedCornerShape(12.dp), color = Color.White, modifier = Modifier.fillMaxWidth().height(44.dp)) {
+private fun SearchField(
+    query: String,
+    onQuery: (String) -> Unit,
+    focus: FocusRequester,
+    onDone: () -> Unit,
+    accent: Color,
+    dark: Boolean = false,
+    onDialer: () -> Unit = {}
+) {
+    val fieldBg = if (dark) MaterialTheme.colorScheme.surface else Color.White
+    val fieldText = if (dark) MaterialTheme.colorScheme.onSurface else Color(0xFF141A21)
+    val hintColor = if (dark) MaterialTheme.colorScheme.onSurfaceVariant else Color(0xFF8B95A1)
+    val iconColor = if (dark) MaterialTheme.colorScheme.onSurfaceVariant else Color(0xFF6B7681)
+    Surface(
+        shape = RoundedCornerShape(50),
+        color = fieldBg,
+        shadowElevation = if (dark) 0.dp else 2.dp,
+        modifier = Modifier.fillMaxWidth().height(46.dp)
+    ) {
         Row(
-            Modifier.fillMaxSize().padding(horizontal = 12.dp),
+            Modifier.fillMaxSize().padding(start = 14.dp, end = 8.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Icon(Icons.Filled.Search, "Search", tint = Color(0xFF6B7681), modifier = Modifier.size(18.dp))
-            Spacer(Modifier.width(8.dp))
+            Icon(Icons.Filled.Search, "Search", tint = iconColor, modifier = Modifier.size(18.dp))
+            Spacer(Modifier.width(10.dp))
             Box(Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
                 if (query.isEmpty()) {
-                    Text("Search name, number or T9", fontSize = 13.5.sp, color = Color(0xFF8B95A1), maxLines = 1,
+                    Text("Search name, number or T9", fontSize = 13.5.sp, color = hintColor, maxLines = 1,
                         overflow = TextOverflow.Ellipsis)
                 }
                 /* Text keyboard on every tab: a numeric keyboard made name
@@ -4147,7 +4221,7 @@ private fun SearchField(query: String, onQuery: (String) -> Unit, focus: FocusRe
                     value = query,
                     onValueChange = onQuery,
                     singleLine = true,
-                    textStyle = TextStyle(fontSize = 15.sp, color = Color(0xFF141A21)),
+                    textStyle = TextStyle(fontSize = 15.sp, color = fieldText),
                     cursorBrush = SolidColor(accent),
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Text, imeAction = ImeAction.Search),
                     keyboardActions = KeyboardActions(onSearch = { onDone() }),
@@ -4155,9 +4229,15 @@ private fun SearchField(query: String, onQuery: (String) -> Unit, focus: FocusRe
                 )
             }
             if (query.isNotEmpty()) {
-                Surface(onClick = { onQuery("") }, shape = CircleShape, color = Color.Transparent, modifier = Modifier.size(24.dp)) {
+                Surface(onClick = { onQuery("") }, shape = CircleShape, color = Color.Transparent, modifier = Modifier.size(30.dp)) {
                     Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                        Icon(Icons.Filled.Close, "Clear search", tint = Color(0xFF6B7681), modifier = Modifier.size(15.dp))
+                        Icon(Icons.Filled.Close, "Clear search", tint = iconColor, modifier = Modifier.size(16.dp))
+                    }
+                }
+            } else {
+                Surface(onClick = onDialer, shape = CircleShape, color = Color.Transparent, modifier = Modifier.size(34.dp)) {
+                    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                        Icon(Icons.Filled.Dialpad, "Open keypad", tint = iconColor, modifier = Modifier.size(18.dp))
                     }
                 }
             }
@@ -4249,10 +4329,10 @@ private fun PersonAvatar(person: Person, photoUri: String, tint: Color, size: an
             } catch (_: Exception) { null }
         }
     }
-    Box(Modifier.size(size).clip(CircleShape).background(tint.copy(alpha = 0.13f)).clickable(onClick = onClick), contentAlignment = Alignment.Center) {
+    Box(Modifier.size(size).clip(CircleShape).background(tint.copy(alpha = 0.14f)).clickable(onClick = onClick), contentAlignment = Alignment.Center) {
         val bmp = bitmap
         if (bmp != null) Image(bmp, person.name, modifier = Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
-        else Text(person.initials.take(1).uppercase(), color = tint, fontWeight = FontWeight.Bold, fontSize = 17.sp)
+        else Text(person.initials.take(1).uppercase(), color = tint, fontWeight = FontWeight.Bold, fontSize = (size.value * 0.37f).coerceIn(13f, 36f).sp)
     }
 }
 
@@ -4281,14 +4361,34 @@ private fun OnlinePill(online: Boolean, accountLabel: String, onClick: () -> Uni
 }
 
 @Composable
-private fun CallsTab(recents: List<Person>, contacts: List<Person>, photos: Map<String, String>, filter: String, onFilter: (String) -> Unit, query: String, onAvatar: (Person) -> Unit, onCall: (Person) -> Unit, onMessage: (Person) -> Unit, onSpeedDial: (Person) -> Unit, onQuickReply: (Person) -> Unit, onShare: (Person) -> Unit, onDeleteRow: (Person) -> Unit, onClearHistory: () -> Unit, onKeypad: () -> Unit, onDeleteNumber: (Person) -> Unit = {}) {
+private fun CallsTab(
+    recents: List<Person>,
+    contacts: List<Person>,
+    photos: Map<String, String>,
+    filter: String,
+    onFilter: (String) -> Unit,
+    query: String,
+    onAvatar: (Person) -> Unit,
+    onCall: (Person) -> Unit,
+    onMessage: (Person) -> Unit,
+    onSpeedDial: (Person) -> Unit,
+    onQuickReply: (Person) -> Unit,
+    onShare: (Person) -> Unit,
+    onDeleteRow: (Person) -> Unit,
+    onClearHistory: () -> Unit,
+    onKeypad: () -> Unit,
+    onDeleteNumber: (Person) -> Unit = {},
+    onBlock: (Person) -> Unit = {},
+    isBlocked: (Person) -> Boolean = { false },
+    onAddContact: (Person) -> Unit = {}
+) {
     Box(Modifier.fillMaxSize()) {
         Column(Modifier.fillMaxSize()) {
             /* chips scroll sideways so the "Clear" button never wraps ("Cle ar") */
-            Row(Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f)).padding(start = 14.dp, end = 4.dp, top = 6.dp, bottom = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+            Row(Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f)).padding(start = 14.dp, end = 4.dp, top = 6.dp, bottom = 6.dp), verticalAlignment = Alignment.CenterVertically) {
                 Row(Modifier.weight(1f).horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
                     listOf("All", "Missed", "Received", "Outgoing", "SIP", "SIM 1", "SIM 2").forEach { label ->
-                        FilterChip(selected = filter == label, onClick = { onFilter(label) }, label = { Text(label, maxLines = 1, softWrap = false, fontSize = 12.sp) }, shape = RoundedCornerShape(18.dp))
+                        FilterChip(selected = filter == label, onClick = { onFilter(label) }, label = { Text(label, maxLines = 1, softWrap = false, fontSize = 12.sp) }, shape = RoundedCornerShape(50))
                     }
                 }
                 TextButton(onClick = onClearHistory, contentPadding = PaddingValues(horizontal = 10.dp)) {
@@ -4332,14 +4432,59 @@ private fun CallsTab(recents: List<Person>, contacts: List<Person>, photos: Map<
                     }.take(40)
                 }
             }
+            val savedDigits = remember(contacts) { contacts.map { canonicalDigits(it.number) }.toSet() }
             LazyColumn(Modifier.weight(1f), contentPadding = PaddingValues(bottom = 90.dp), flingBehavior = rememberSlowFling()) {
-                if (grouped.isEmpty() && contactHits.isEmpty()) item { Text(if (query.isBlank()) "No recent calls found on this device." else "No calls or contacts match “$query”.", Modifier.fillMaxWidth().padding(16.dp), color = MaterialTheme.colorScheme.onSurfaceVariant) }
-                itemsIndexed(grouped, key = { i, g -> "call-$i-${g.first.number}-${g.first.ts}" }) { _, g ->
+                if (grouped.isEmpty() && contactHits.isEmpty()) item {
+                    Column(Modifier.fillMaxWidth().padding(horizontal = 28.dp, vertical = 48.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                        Box(Modifier.size(64.dp).clip(CircleShape).background(MaterialTheme.colorScheme.primary.copy(alpha = 0.10f)), contentAlignment = Alignment.Center) {
+                            Icon(Icons.Filled.Call, null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(28.dp))
+                        }
+                        Text(
+                            if (query.isBlank()) "No recent calls yet" else "No matching calls",
+                            fontSize = 16.sp, fontWeight = FontWeight.SemiBold, color = MaterialTheme.colorScheme.onSurface,
+                            modifier = Modifier.padding(top = 14.dp)
+                        )
+                        Text(
+                            if (query.isBlank()) "Your SIP and SIM call history will appear here." else "No calls or contacts match “$query”.",
+                            fontSize = 12.5.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, textAlign = TextAlign.Center,
+                            modifier = Modifier.padding(top = 4.dp)
+                        )
+                        if (query.isBlank()) {
+                            Spacer(Modifier.height(14.dp))
+                            Button(onClick = onKeypad, shape = RoundedCornerShape(50)) {
+                                Icon(Icons.Filled.Dialpad, null, modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text("Open Keypad", fontSize = 13.sp)
+                            }
+                        }
+                    }
+                }
+                grouped.forEachIndexed { i, g ->
                     val p = g.first
-                    CallRow(p, photoUri = photos[canonicalDigits(p.number)] ?: "", count = g.second,
-                        onAvatar = { onAvatar(p) }, onCall = { onCall(p) }, onMessage = { onMessage(p) },
-                        onSpeedDial = { onSpeedDial(p) }, onQuickReply = { onQuickReply(p) },
-                        onShare = { onShare(p) }, onDelete = { onDeleteRow(p) }, onDeleteNumber = { onDeleteNumber(p) })
+                    val day = relDay(p.ts)
+                    val prevDay = if (i > 0) relDay(grouped[i - 1].first.ts) else ""
+                    if (day.isNotBlank() && day != prevDay) {
+                        item(key = "day-$i-$day") { SectionTitle(day.uppercase()) }
+                    }
+                    item(key = "call-$i-${g.first.number}-${g.first.ts}") {
+                        val isSaved = canonicalDigits(p.number) in savedDigits || (p.name.isNotBlank() && p.name != p.number)
+                        CallRow(
+                            person = p,
+                            photoUri = photos[canonicalDigits(p.number)] ?: "",
+                            count = g.second,
+                            blocked = isBlocked(p),
+                            onAvatar = { onAvatar(p) },
+                            onCall = { onCall(p) },
+                            onMessage = { onMessage(p) },
+                            onSpeedDial = { onSpeedDial(p) },
+                            onQuickReply = { onQuickReply(p) },
+                            onShare = { onShare(p) },
+                            onDelete = { onDeleteRow(p) },
+                            onDeleteNumber = { onDeleteNumber(p) },
+                            onBlock = { onBlock(p) },
+                            onAddContact = if (!isSaved) ({ onAddContact(p) }) else null
+                        )
+                    }
                 }
                 if (contactHits.isNotEmpty()) {
                     item(key = "contact-header") {
@@ -4354,7 +4499,7 @@ private fun CallsTab(recents: List<Person>, contacts: List<Person>, photos: Map<
                             Modifier.fillMaxWidth().clickable { onCall(c) }.padding(horizontal = 14.dp, vertical = 8.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            PersonAvatar(c, photos[canonicalDigits(c.number)] ?: c.photoUri, MaterialTheme.colorScheme.primary, 44.dp) { onAvatar(c) }
+                            PersonAvatar(c, photos[canonicalDigits(c.number)] ?: c.photoUri, avatarTint(c.name.ifBlank { c.number }, MaterialTheme.colorScheme.primary), 44.dp) { onAvatar(c) }
                             Column(Modifier.weight(1f).padding(start = 12.dp)) {
                                 Text(c.name.ifBlank { c.number }, fontSize = 15.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis, color = MaterialTheme.colorScheme.onSurface)
                                 Text(c.number, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -4370,19 +4515,58 @@ private fun CallsTab(recents: List<Person>, contacts: List<Person>, photos: Map<
 }
 
 @Composable
-private fun CallRow(person: Person, photoUri: String, count: Int = 1, onAvatar: () -> Unit, onCall: () -> Unit, onMessage: () -> Unit, onSpeedDial: () -> Unit, onQuickReply: () -> Unit, onShare: () -> Unit, onDelete: () -> Unit, onDeleteNumber: (() -> Unit)? = null) {
+private fun CallRow(
+    person: Person,
+    photoUri: String,
+    count: Int = 1,
+    blocked: Boolean = false,
+    onAvatar: () -> Unit,
+    onCall: () -> Unit,
+    onMessage: () -> Unit,
+    onSpeedDial: () -> Unit,
+    onQuickReply: () -> Unit,
+    onShare: () -> Unit,
+    onDelete: () -> Unit,
+    onDeleteNumber: (() -> Unit)? = null,
+    onBlock: (() -> Unit)? = null,
+    onAddContact: (() -> Unit)? = null
+) {
     val missed = person.callType == CallLog.Calls.MISSED_TYPE
     val outgoing = person.callType == CallLog.Calls.OUTGOING_TYPE
     val tint = if (missed) Color(0xFFD64545) else if (outgoing) MaterialTheme.colorScheme.primary else Color(0xFF22A06B)
+    val avatarColor = if (missed) Color(0xFFD64545) else avatarTint(person.name.ifBlank { person.number }, tint)
     val icon = if (missed) Icons.Filled.CallReceived else if (outgoing) Icons.Filled.CallMade else Icons.Filled.CallReceived
     var showMenu by remember { mutableStateOf(false) }
     val clipboard = LocalClipboardManager.current
     val context = LocalContext.current
-    /* Swipe right = call, swipe left = remove from history (like the system dialer). */
+    /* Swipe right = call (green reveal), swipe left = remove from history (red reveal). */
     var dragX by remember { mutableStateOf(0f) }
     Box(Modifier.fillMaxWidth()) {
+        if (dragX > 8f || dragX < -8f) {
+            val isCallSwipe = dragX > 0f
+            Row(
+                Modifier
+                    .matchParentSize()
+                    .background(if (isCallSwipe) Color(0xFF1EAA62) else Color(0xFFDC3F45))
+                    .padding(horizontal = 24.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = if (isCallSwipe) Arrangement.Start else Arrangement.End
+            ) {
+                if (isCallSwipe) {
+                    Icon(Icons.Filled.Call, null, tint = Color.White, modifier = Modifier.size(22.dp))
+                    Spacer(Modifier.width(8.dp))
+                    Text("Call", color = Color.White, fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
+                } else {
+                    Text("Delete", color = Color.White, fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
+                    Spacer(Modifier.width(8.dp))
+                    Icon(Icons.Filled.Delete, null, tint = Color.White, modifier = Modifier.size(22.dp))
+                }
+            }
+        }
         Row(
-            Modifier.fillMaxWidth().graphicsLayer { translationX = dragX }
+            Modifier.fillMaxWidth()
+                .graphicsLayer { translationX = dragX }
+                .background(MaterialTheme.colorScheme.background)
                 .pointerInput(person.number, person.ts) {
                     detectHorizontalDragGestures(
                         onHorizontalDrag = { _, amount -> dragX = (dragX + amount).coerceIn(-280f, 280f) },
@@ -4399,71 +4583,133 @@ private fun CallRow(person: Person, photoUri: String, count: Int = 1, onAvatar: 
                 .clickable(onClick = onCall).padding(horizontal = 16.dp, vertical = 10.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-        PersonAvatar(person, photoUri, tint, 46.dp, onAvatar)
-        Spacer(Modifier.width(12.dp))
-        Column(Modifier.weight(1f)) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(person.name, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis, color = MaterialTheme.colorScheme.onSurface, fontSize = 15.sp)
-                if (person.spam) { Spacer(Modifier.width(6.dp)); Text("Spam", color = Color(0xFFC64646), fontSize = 11.sp, fontWeight = FontWeight.Bold) }
+            PersonAvatar(person, photoUri, avatarColor, 46.dp, onAvatar)
+            Spacer(Modifier.width(12.dp))
+            Column(Modifier.weight(1f)) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text(person.name, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis, color = if (missed) Color(0xFFD64545) else MaterialTheme.colorScheme.onSurface, fontSize = 15.sp, modifier = Modifier.weight(1f, fill = false))
+                    if (person.spam) Surface(shape = RoundedCornerShape(6.dp), color = Color(0xFFC64646).copy(alpha = 0.14f)) {
+                        Text("Spam", color = Color(0xFFC64646), fontSize = 10.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp))
+                    }
+                    if (blocked) Surface(shape = RoundedCornerShape(6.dp), color = Color(0xFFD64545).copy(alpha = 0.14f)) {
+                        Text("Blocked", color = Color(0xFFD64545), fontSize = 10.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp))
+                    }
+                }
+                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(top = 2.dp)) {
+                    Icon(if (missed) Icons.Filled.CallMissed else icon, null, tint = tint, modifier = Modifier.size(13.dp))
+                    Spacer(Modifier.width(4.dp))
+                    Text(
+                        "${if (missed) "Missed" else if (outgoing) "Outgoing" else "Received"} · ${person.source}" + if (count > 1) " ($count)" else "",
+                        color = if (missed) Color(0xFFD64545) else MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis
+                    )
+                }
+                if (person.name != person.number) {
+                    Text(person.number, color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.85f), fontSize = 11.5.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
             }
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Icon(if (missed) Icons.Filled.CallMissed else icon, null, tint = tint, modifier = Modifier.size(13.dp))
-                Spacer(Modifier.width(4.dp))
-                Text(
-                    "${if (missed) "Missed" else if (outgoing) "Outgoing" else "Received"} · ${person.source}" + if (count > 1) " · $count calls" else "",
-                    color = if (missed) Color(0xFFD64545) else MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 12.sp, maxLines = 1
-                )
+            Column(horizontalAlignment = Alignment.End) {
+                Text(person.time, color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 11.sp)
+                if (person.dur > 0) Text(fmtDur(person.dur), color = MaterialTheme.colorScheme.onSurface, fontSize = 11.5.sp, fontWeight = FontWeight.Medium)
             }
-            Text(person.number, color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-        }
-        Column(horizontalAlignment = Alignment.End) {
-            Text(person.time, color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 11.sp)
-            if (person.dur > 0) Text(fmtDur(person.dur), color = MaterialTheme.colorScheme.onSurface, fontSize = 12.sp, fontWeight = FontWeight.Medium)
-        }
-        Spacer(Modifier.width(6.dp))
-        IconButton(onClick = onCall, modifier = Modifier.size(38.dp)) { Icon(Icons.Filled.Call, "Call", tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(19.dp)) }
-        Box {
-            IconButton(onClick = { showMenu = true }, modifier = Modifier.size(38.dp)) { Icon(Icons.Filled.MoreVert, "More options", tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(19.dp)) }
-            DropdownMenu(expanded = showMenu, onDismissRequest = { showMenu = false }) {
-                DropdownMenuItem(text = { Text("Call") }, onClick = { showMenu = false; onCall() })
-                DropdownMenuItem(text = { Text("Message") }, onClick = { showMenu = false; onMessage() })
-                if (missed) DropdownMenuItem(text = { Text("Call back") }, onClick = { showMenu = false; onCall() })
-                DropdownMenuItem(text = { Text("Quick reply") }, onClick = { showMenu = false; onQuickReply() })
-                DropdownMenuItem(text = { Text("Speed dial") }, onClick = { showMenu = false; onSpeedDial() })
-                DropdownMenuItem(text = { Text("Share contact") }, onClick = { showMenu = false; onShare() })
-                if (onDeleteNumber != null && count > 1) DropdownMenuItem(
-                    text = { Text("Delete all $count calls from this number") },
-                    onClick = { showMenu = false; onDeleteNumber() }
-                )
-                if (onDeleteNumber != null && count == 1) DropdownMenuItem(
-                    text = { Text("Delete all calls from this number") },
-                    onClick = { showMenu = false; onDeleteNumber() }
-                )
-                DropdownMenuItem(text = { Text("Copy number") }, onClick = {
-                    showMenu = false
-                    try { clipboard.setText(AnnotatedString(person.number)); Toast.makeText(context, "Copied ${person.number}", Toast.LENGTH_SHORT).show() } catch (_: Exception) { }
-                })
+            Spacer(Modifier.width(4.dp))
+            IconButton(onClick = onCall, modifier = Modifier.size(38.dp)) { Icon(Icons.Filled.Call, "Call", tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(19.dp)) }
+            Box {
+                IconButton(onClick = { showMenu = true }, modifier = Modifier.size(38.dp)) { Icon(Icons.Filled.MoreVert, "More options", tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(19.dp)) }
+                DropdownMenu(expanded = showMenu, onDismissRequest = { showMenu = false }) {
+                    DropdownMenuItem(text = { Text("Call") }, onClick = { showMenu = false; onCall() })
+                    DropdownMenuItem(text = { Text("Message") }, onClick = { showMenu = false; onMessage() })
+                    if (missed) DropdownMenuItem(text = { Text("Call back") }, onClick = { showMenu = false; onCall() })
+                    DropdownMenuItem(text = { Text("Quick reply") }, onClick = { showMenu = false; onQuickReply() })
+                    DropdownMenuItem(text = { Text("Speed dial") }, onClick = { showMenu = false; onSpeedDial() })
+                    if (onAddContact != null) DropdownMenuItem(text = { Text("Add to contacts") }, onClick = { showMenu = false; onAddContact() })
+                    DropdownMenuItem(text = { Text("Share contact") }, onClick = { showMenu = false; onShare() })
+                    if (onBlock != null) DropdownMenuItem(
+                        text = { Text(if (blocked) "Unblock number" else "Block number", color = if (blocked) MaterialTheme.colorScheme.onSurface else Color(0xFFD64545)) },
+                        onClick = { showMenu = false; onBlock() }
+                    )
+                    if (onDeleteNumber != null && count > 1) DropdownMenuItem(
+                        text = { Text("Delete all $count calls from this number") },
+                        onClick = { showMenu = false; onDeleteNumber() }
+                    )
+                    if (onDeleteNumber != null && count == 1) DropdownMenuItem(
+                        text = { Text("Delete all calls from this number") },
+                        onClick = { showMenu = false; onDeleteNumber() }
+                    )
+                    DropdownMenuItem(text = { Text("Copy number") }, onClick = {
+                        showMenu = false
+                        try { clipboard.setText(AnnotatedString(person.number)); Toast.makeText(context, "Copied ${person.number}", Toast.LENGTH_SHORT).show() } catch (_: Exception) { }
+                    })
+                }
             }
         }
     }
-    }
-    HorizontalDivider(Modifier.padding(start = 74.dp), color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
+    HorizontalDivider(Modifier.padding(start = 74.dp), color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f))
 }
 
 @Composable
-private fun ContactsTab(contacts: List<Person>, query: String, favorites: Set<String>, onOpen: (Person) -> Unit, onCall: (Person) -> Unit, onMessage: (Person) -> Unit, onSpeedDial: (Person) -> Unit) {
+private fun ContactsTab(
+    contacts: List<Person>,
+    query: String,
+    favorites: Set<String>,
+    onOpen: (Person) -> Unit,
+    onCall: (Person) -> Unit,
+    onMessage: (Person) -> Unit,
+    onSpeedDial: (Person) -> Unit,
+    onNewContact: () -> Unit = {}
+) {
     val visible = remember(contacts, query) { contacts.filter { matchesQuery(it.name, it.number, query) } }
     /* Real favorites (starred in contact details), not just the first five. */
     val favs = remember(visible, favorites) { visible.filter { it.number in favorites } }
-    LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 90.dp), flingBehavior = rememberSlowFling()) {
-        if (query.isBlank()) {
-            item { SectionTitle("FAVORITES") }
-            if (favs.isEmpty()) item { Text("No favorites yet. Star a contact in its details page.", Modifier.padding(horizontal = 16.dp, vertical = 6.dp), color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 13.sp) }
-            itemsIndexed(favs, key = { i, p -> "fav-$i-${p.number}" }) { _, p -> ContactRow(p, { onOpen(p) }, { onCall(p) }, { onMessage(p) }, { onSpeedDial(p) }) }
+    Box(Modifier.fillMaxSize()) {
+        LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 90.dp), flingBehavior = rememberSlowFling()) {
+            if (query.isBlank() && favs.isNotEmpty()) {
+                item(key = "fav-title") { SectionTitle("FAVORITES · ${favs.size}") }
+                itemsIndexed(favs, key = { i, p -> "fav-$i-${p.number}" }) { _, p -> ContactRow(p, { onOpen(p) }, { onCall(p) }, { onMessage(p) }, { onSpeedDial(p) }) }
+            }
+            item(key = "contacts-title") { SectionTitle(if (query.isBlank()) "ALL CONTACTS · ${contacts.size}" else "SEARCH RESULTS · ${visible.size}") }
+            if (visible.isEmpty()) item {
+                Column(Modifier.fillMaxWidth().padding(horizontal = 28.dp, vertical = 40.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                    Box(Modifier.size(60.dp).clip(CircleShape).background(MaterialTheme.colorScheme.primary.copy(alpha = 0.10f)), contentAlignment = Alignment.Center) {
+                        Icon(Icons.Filled.Contacts, null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(26.dp))
+                    }
+                    Text(if (query.isBlank()) "No contacts yet" else "No matching contacts", fontSize = 15.5.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(top = 12.dp))
+                    Text(
+                        if (query.isBlank()) "Grant Contacts permission or add a new contact." else "No contact matches “$query”.",
+                        fontSize = 12.5.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, textAlign = TextAlign.Center, modifier = Modifier.padding(top = 4.dp)
+                    )
+                    if (query.isBlank()) {
+                        Spacer(Modifier.height(12.dp))
+                        Button(onClick = onNewContact, shape = RoundedCornerShape(50)) {
+                            Icon(Icons.Filled.PersonAdd, null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text("New contact", fontSize = 13.sp)
+                        }
+                    }
+                }
+            }
+            visible.forEachIndexed { i, p ->
+                if (query.isBlank()) {
+                    val letter = p.name.firstOrNull()?.uppercaseChar()?.let { if (it.isLetter()) it.toString() else "#" } ?: "#"
+                    val prevLetter = if (i > 0) visible[i - 1].name.firstOrNull()?.uppercaseChar()?.let { if (it.isLetter()) it.toString() else "#" } ?: "#" else ""
+                    if (letter != prevLetter) {
+                        item(key = "alpha-$i-$letter") {
+                            Text(letter, fontSize = 11.5.sp, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.fillMaxWidth().padding(start = 18.dp, top = 12.dp, bottom = 2.dp))
+                        }
+                    }
+                }
+                item(key = "con-$i-${p.number}") { ContactRow(p, { onOpen(p) }, { onCall(p) }, { onMessage(p) }, { onSpeedDial(p) }) }
+            }
         }
-        item { SectionTitle(if (query.isBlank()) "ALL CONTACTS · ${contacts.size}" else "SEARCH RESULTS · ${visible.size}") }
-        if (visible.isEmpty()) item { Text(if (query.isBlank()) "No matching contacts. Grant Contacts permission or add contacts to your device." else "No contact matches “$query”.", Modifier.fillMaxWidth().padding(24.dp), color = MaterialTheme.colorScheme.onSurfaceVariant) }
-        itemsIndexed(visible, key = { i, p -> "con-$i-${p.number}" }) { _, p -> ContactRow(p, { onOpen(p) }, { onCall(p) }, { onMessage(p) }, { onSpeedDial(p) }) }
+        FloatingActionButton(
+            onClick = onNewContact,
+            modifier = Modifier.align(Alignment.BottomEnd).padding(end = 18.dp, bottom = 14.dp),
+            shape = RoundedCornerShape(16.dp),
+            containerColor = MaterialTheme.colorScheme.primary,
+            contentColor = Color.White
+        ) {
+            Icon(Icons.Filled.PersonAdd, "New contact", modifier = Modifier.size(22.dp))
+        }
     }
 }
 
@@ -4472,8 +4718,9 @@ private fun ContactRow(person: Person, onOpen: () -> Unit, onCall: () -> Unit, o
     var showMenu by remember { mutableStateOf(false) }
     val clipboard = LocalClipboardManager.current
     val context = LocalContext.current
+    val rowTint = avatarTint(person.name.ifBlank { person.number }, MaterialTheme.colorScheme.primary)
     Row(Modifier.fillMaxWidth().clickable(onClick = onOpen).padding(horizontal = 16.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
-        PersonAvatar(person, person.photoUri, MaterialTheme.colorScheme.primary, 46.dp, onOpen)
+        PersonAvatar(person, person.photoUri, rowTint, 46.dp, onOpen)
         Spacer(Modifier.width(12.dp))
         Column(Modifier.weight(1f)) {
             Text(person.name, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis, color = MaterialTheme.colorScheme.onSurface, fontSize = 15.sp)
@@ -4493,11 +4740,11 @@ private fun ContactRow(person: Person, onOpen: () -> Unit, onCall: () -> Unit, o
             }
         }
     }
-    HorizontalDivider(Modifier.padding(start = 74.dp), color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
+    HorizontalDivider(Modifier.padding(start = 74.dp), color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f))
 }
 
 @Composable
-private fun MessagesTab(activity: MainActivity, messages: List<Pair<String,String>>, query: String = "") {
+private fun MessagesTab(activity: MainActivity, messages: List<Pair<String,String>>, query: String = "", onCall: (String) -> Unit = {}) {
     val visible = remember(messages, query) {
         if (query.isBlank()) messages
         else messages.filter { matchesQuery(it.first, it.first, query) || it.second.contains(query.trim(), true) }
@@ -4510,22 +4757,36 @@ private fun MessagesTab(activity: MainActivity, messages: List<Pair<String,Strin
             }
         }
         if (messages.isEmpty()) item {
-            Column(Modifier.fillMaxWidth().padding(24.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-                Text("No SMS messages found in the device inbox.", color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Column(Modifier.fillMaxWidth().padding(horizontal = 28.dp, vertical = 40.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                Box(Modifier.size(60.dp).clip(CircleShape).background(MaterialTheme.colorScheme.primary.copy(alpha = 0.10f)), contentAlignment = Alignment.Center) {
+                    Icon(Icons.AutoMirrored.Filled.Message, null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(26.dp))
+                }
+                Text("No messages found", fontSize = 15.5.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(top = 12.dp))
+                Text("No SMS messages found in the device inbox.", fontSize = 12.5.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, textAlign = TextAlign.Center, modifier = Modifier.padding(top = 4.dp))
+                Spacer(Modifier.height(10.dp))
                 TextButton(onClick = { activity.requestSmsPermission() }) { Text("Grant SMS access") }
             }
         }
         if (messages.isNotEmpty() && visible.isEmpty()) item { Text("No message matches “$query”.", Modifier.fillMaxWidth().padding(16.dp), color = MaterialTheme.colorScheme.onSurfaceVariant) }
         itemsIndexed(visible, key = { i, row -> "sms-$i-${row.first}" }) { _, row ->
-            Row(Modifier.fillMaxWidth().clickable { }.padding(horizontal = 16.dp, vertical = 13.dp), verticalAlignment = Alignment.CenterVertically) {
-                Box(Modifier.size(46.dp).clip(CircleShape).background(MaterialTheme.colorScheme.secondary.copy(alpha = 0.12f)), contentAlignment = Alignment.Center) { Text(row.first.take(1).uppercase(), color = MaterialTheme.colorScheme.secondary, fontWeight = FontWeight.Bold) }
+            val msgTint = avatarTint(row.first, MaterialTheme.colorScheme.secondary)
+            Row(
+                Modifier.fillMaxWidth().clickable { activity.openSms(row.first) }.padding(horizontal = 16.dp, vertical = 12.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Box(Modifier.size(46.dp).clip(CircleShape).background(msgTint.copy(alpha = 0.14f)), contentAlignment = Alignment.Center) {
+                    Text(row.first.take(1).uppercase(), color = msgTint, fontWeight = FontWeight.Bold, fontSize = 17.sp)
+                }
                 Spacer(Modifier.width(12.dp))
                 Column(Modifier.weight(1f)) {
-                    Text(row.first, fontWeight = FontWeight.SemiBold, color = MaterialTheme.colorScheme.onSurface)
-                    Text(row.second, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis, fontSize = 13.sp)
+                    Text(row.first, fontWeight = FontWeight.SemiBold, color = MaterialTheme.colorScheme.onSurface, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text(row.second, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis, fontSize = 13.sp, modifier = Modifier.padding(top = 2.dp))
+                }
+                IconButton(onClick = { onCall(row.first) }, modifier = Modifier.size(38.dp)) {
+                    Icon(Icons.Filled.Call, "Call ${row.first}", tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(19.dp))
                 }
             }
-            HorizontalDivider(Modifier.padding(start = 74.dp), color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
+            HorizontalDivider(Modifier.padding(start = 74.dp), color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f))
         }
     }
 }
@@ -4657,7 +4918,14 @@ private fun NativeCallScreen(activity: MainActivity, dark: Boolean, onTheme: (Bo
     val qLabel = activity.qualityLabel(quality)
     val netLabel = activity.networkTypeLabel()
     val netTint = if (quality >= 3f || !source.startsWith("SIP")) Color(0xFF22A06B) else if (quality >= 2f) Color(0xFFD47622) else if (quality >= 0f) Color(0xFFD64545) else Color(0xFF5C6873)
-    Box(Modifier.fillMaxSize().background(background)) {
+    val bgBrush = Brush.verticalGradient(
+        colors = listOf(
+            sourceColor.copy(alpha = if (dark) 0.12f else 0.05f),
+            background,
+            background
+        )
+    )
+    Box(Modifier.fillMaxSize().background(background).background(bgBrush)) {
         Column(Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding().padding(horizontal = 24.dp, vertical = 14.dp), horizontalAlignment = Alignment.CenterHorizontally) {
             Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.TopCenter) {
                 Surface(shape = RoundedCornerShape(50), color = sourceColor.copy(alpha = if (dark) .22f else .09f), border = androidx.compose.foundation.BorderStroke(1.dp, sourceColor.copy(alpha = .25f))) {
@@ -4951,6 +5219,12 @@ private fun NativeCallScreen(activity: MainActivity, dark: Boolean, onTheme: (Bo
                                     )
                                 }
                             }
+                            val speakerIcon = when {
+                                activity.speaker -> Icons.Filled.VolumeUp
+                                !isCell && SipEngine.bluetoothConnected() -> Icons.Filled.BluetoothAudio
+                                !isCell && activity.headsetConnected() -> Icons.Filled.Headset
+                                else -> Icons.Filled.VolumeUp
+                            }
                             Box(
                                 modifier = Modifier
                                     .size(58.dp)
@@ -4963,7 +5237,7 @@ private fun NativeCallScreen(activity: MainActivity, dark: Boolean, onTheme: (Bo
                                 contentAlignment = Alignment.Center
                             ) {
                                 Icon(
-                                    Icons.Filled.VolumeUp,
+                                    speakerIcon,
                                     contentDescription = "Speaker",
                                     tint = if (activity.speaker) Color.White else iconTint,
                                     modifier = Modifier.size(24.dp)
@@ -5177,7 +5451,17 @@ private fun CallControl(
 
 /* ---------- Contact details ---------- */
 @Composable
-private fun ContactDetailScreen(activity: MainActivity, person: Person, recents: List<Person>, onBack: () -> Unit, onCall: () -> Unit, onMessage: () -> Unit, onEdit: () -> Unit) {
+private fun ContactDetailScreen(
+    activity: MainActivity,
+    person: Person,
+    recents: List<Person>,
+    onBack: () -> Unit,
+    onCall: () -> Unit,
+    onMessage: () -> Unit,
+    onEdit: () -> Unit,
+    onSpeedDial: () -> Unit = {},
+    onShare: () -> Unit = {}
+) {
     val context = LocalContext.current
     val prefs = remember { context.getSharedPreferences("callerx", Context.MODE_PRIVATE) }
     val norm = person.number.filter { it.isDigit() || it == '+' }
@@ -5188,12 +5472,14 @@ private fun ContactDetailScreen(activity: MainActivity, person: Person, recents:
     var newTag by remember { mutableStateOf("") }
     var showAllCalls by remember { mutableStateOf(false) }
     var contactEmail by remember { mutableStateOf("") }
+    val photoUri = remember(person.number, person.photoUri) { person.photoUri.ifBlank { activity.photoForNumber(person.number) } }
     val blocked = activity.isBlockedNumber(person.number)
     val history = remember(recents, norm) { recents.filter { digitsOnly(it.number) == digitsOnly(norm) } }
     val totalSec = remember(history) { history.sumOf { it.dur } }
     val primary = MaterialTheme.colorScheme.primary
     val secondaryText = MaterialTheme.colorScheme.onSurfaceVariant
     val divider = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)
+    val heroTint = avatarTint(person.name.ifBlank { person.number }, primary)
 
     LaunchedEffect(person.number) {
         contactEmail = withContext(Dispatchers.IO) {
@@ -5221,10 +5507,7 @@ private fun ContactDetailScreen(activity: MainActivity, person: Person, recents:
         }
     }
     fun addContact() {
-        val i = Intent(ContactsContract.Intents.Insert.ACTION)
-        i.type = ContactsContract.Contacts.CONTENT_TYPE
-        i.putExtra(ContactsContract.Intents.Insert.PHONE, norm)
-        try { context.startActivity(i) } catch (_: Exception) { activity.errorMessage = "No contacts app is available on this device." }
+        openAddContact(context, norm, person.name)
     }
     val digits = norm.filter { it.isDigit() }
 
@@ -5232,18 +5515,46 @@ private fun ContactDetailScreen(activity: MainActivity, person: Person, recents:
         Row(Modifier.fillMaxWidth().statusBarsPadding().padding(horizontal = 6.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
             IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back", tint = MaterialTheme.colorScheme.onSurface) }
             Spacer(Modifier.weight(1f))
-            IconButton(onClick = { addContact() }) { Icon(Icons.Filled.Add, "Add to contacts", tint = MaterialTheme.colorScheme.onSurface) }
+            IconButton(onClick = onShare) { Icon(Icons.Filled.Share, "Share contact", tint = MaterialTheme.colorScheme.onSurface) }
+            IconButton(onClick = { addContact() }) { Icon(Icons.Filled.PersonAdd, "Add to contacts", tint = MaterialTheme.colorScheme.onSurface) }
         }
         Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(bottom = 28.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-            Box(Modifier.size(96.dp).clip(CircleShape).background(primary), contentAlignment = Alignment.Center) {
-                Text(person.initials.take(1).uppercase(), color = Color.White, fontSize = 36.sp, fontWeight = FontWeight.Bold)
-            }
+            PersonAvatar(person, photoUri, heroTint, 96.dp) { }
             Spacer(Modifier.height(14.dp))
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text(person.name, fontSize = 20.sp, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.onSurface)
+                Text(person.name, fontSize = 22.sp, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.onSurface)
                 if (blocked) Surface(shape = RoundedCornerShape(50), color = Color(0xFFD64545).copy(alpha = 0.12f)) { Text("BLOCKED", fontSize = 10.sp, fontWeight = FontWeight.Bold, color = Color(0xFFB33A3A), modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)) }
             }
-            Spacer(Modifier.height(18.dp))
+            Text(person.number, fontSize = 13.5.sp, color = secondaryText, modifier = Modifier.padding(top = 3.dp))
+            Spacer(Modifier.height(16.dp))
+            /* 4-column quick action bar (Call, Message, Favorite, Share). */
+            Row(
+                Modifier.fillMaxWidth().padding(horizontal = 16.dp),
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                @Composable
+                fun quickAction(icon: ImageVector, label: String, tint: Color, active: Boolean = false, onClick: () -> Unit) {
+                    Surface(
+                        onClick = onClick,
+                        shape = RoundedCornerShape(18.dp),
+                        color = if (active) tint.copy(alpha = 0.16f) else MaterialTheme.colorScheme.surface,
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Column(Modifier.padding(vertical = 12.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                            Icon(icon, label, tint = tint, modifier = Modifier.size(21.dp))
+                            Spacer(Modifier.height(5.dp))
+                            Text(label, fontSize = 11.5.sp, fontWeight = FontWeight.Medium, color = MaterialTheme.colorScheme.onSurface, maxLines = 1)
+                        }
+                    }
+                }
+                quickAction(Icons.Filled.Call, "Call", Color(0xFF1EAA62), onClick = onCall)
+                quickAction(Icons.AutoMirrored.Filled.Message, "Message", primary, onClick = onMessage)
+                quickAction(Icons.Filled.Star, if (fav) "Starred" else "Favorite", if (fav) Color(0xFFE0A106) else secondaryText, active = fav) {
+                    fav = !fav; prefs.edit().putBoolean("fav:$norm", fav).apply(); activity.resumeTick++
+                }
+                quickAction(Icons.Filled.Share, "Share", primary, onClick = onShare)
+            }
+            Spacer(Modifier.height(16.dp))
             Card(shape = RoundedCornerShape(20.dp), colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface), modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp)) {
                 Column(Modifier.fillMaxWidth()) {
                     Row(Modifier.fillMaxWidth().padding(start = 16.dp, end = 12.dp, top = 10.dp, bottom = 10.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -5288,6 +5599,7 @@ private fun ContactDetailScreen(activity: MainActivity, person: Person, recents:
             Card(shape = RoundedCornerShape(20.dp), colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface), modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp)) {
                 Column(Modifier.fillMaxWidth().padding(vertical = 4.dp)) {
                     SettingRow(Icons.Filled.Star, primary, "Favorite", if (fav) "Saved in your favorites" else "Add this contact to favorites", toggle = true, checked = fav, onClick = { fav = !fav; prefs.edit().putBoolean("fav:$norm", fav).apply(); activity.resumeTick++ })
+                    SettingRow(Icons.Filled.Dialpad, primary, "Speed dial", "Assign to key 1-9 on the keypad", onClick = onSpeedDial)
                     SettingRow(Icons.Filled.Edit, primary, "Edit contact", "Open the device contact editor", onClick = onEdit)
                     SettingRow(if (blocked) Icons.Filled.Check else Icons.Filled.Block, Color(0xFFD64545), if (blocked) "Unblock number" else "Block number", if (blocked) "Calls from this number are rejected" else "Reject calls from this number", onClick = { activity.setBlocked(person.number, !blocked) })
                 }
@@ -5928,19 +6240,79 @@ private fun SettingsScreen(activity: MainActivity, dark: Boolean, onDark: (Boole
         }
         Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(bottom = 90.dp)) {
             if (openGroup == null) {
-                /* ---------- First page: only the groups, one tap opens the options ---------- */
-                Text(
-                    "Everything is sorted into groups. Tap a group to open its options.",
-                    fontSize = 11.5.sp, color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.padding(start = 20.dp, end = 20.dp, top = 12.dp, bottom = 2.dp)
-                )
-                groups.forEach { g ->
-                    NavigationRow(g.icon, g.title, groupSubtitle(g.id), onClick = { openGroupId = g.id })
+                /* ---------- First page: quick appearance card + categorized rounded cards ---------- */
+                Spacer(Modifier.height(12.dp))
+                Card(
+                    shape = RoundedCornerShape(20.dp),
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp)
+                ) {
+                    Row(
+                        Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Box(
+                            Modifier.size(40.dp).clip(CircleShape).background(MaterialTheme.colorScheme.primary.copy(alpha = 0.13f)),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(if (dark) Icons.Filled.DarkMode else Icons.Filled.LightMode, null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(20.dp))
+                        }
+                        Spacer(Modifier.width(12.dp))
+                        Column(Modifier.weight(1f)) {
+                            Text("Dark mode", fontSize = 15.sp, fontWeight = FontWeight.SemiBold, color = MaterialTheme.colorScheme.onSurface)
+                            Text(if (dark && amoled) "AMOLED black" else if (dark) "Dark theme on" else "Light theme on", fontSize = 11.5.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                        Surface(
+                            onClick = onTheme,
+                            shape = RoundedCornerShape(50),
+                            color = MaterialTheme.colorScheme.primary.copy(alpha = 0.12f),
+                            modifier = Modifier.padding(end = 8.dp)
+                        ) {
+                            Row(Modifier.padding(horizontal = 10.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                                Box(Modifier.size(10.dp).clip(CircleShape).background(MaterialTheme.colorScheme.primary))
+                                Text("Theme", fontSize = 11.sp, fontWeight = FontWeight.SemiBold, color = MaterialTheme.colorScheme.primary)
+                            }
+                        }
+                        Switch(checked = dark, onCheckedChange = { onDark(it) }, colors = SwitchDefaults.colors(checkedTrackColor = MaterialTheme.colorScheme.primary))
+                    }
                 }
-                Spacer(Modifier.height(10.dp))
+                val sections = listOf(
+                    "CALLING & SIP" to listOf("sip", "calls", "missed", "recordings"),
+                    "AUDIO & SECURITY" to listOf("audio", "security", "lock"),
+                    "PERSONALIZATION & BACKUP" to listOf("appearance", "backup"),
+                    "SYSTEM & UPDATES" to listOf("dialer", "updates")
+                )
+                val groupMap = groups.associateBy { it.id }
+                val groupTints = mapOf(
+                    "sip" to Palette[0], "calls" to Palette[1], "missed" to Palette[3], "recordings" to Palette[7],
+                    "audio" to Palette[6], "security" to Palette[2], "lock" to Palette[5],
+                    "appearance" to Palette[4], "backup" to Palette[0], "dialer" to Palette[1], "updates" to Palette[8]
+                )
+                sections.forEach { (secTitle, ids) ->
+                    SectionTitle(secTitle)
+                    Card(
+                        shape = RoundedCornerShape(20.dp),
+                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp)
+                    ) {
+                        Column(Modifier.fillMaxWidth()) {
+                            ids.mapNotNull { groupMap[it] }.forEachIndexed { idx, g ->
+                                NavigationRow(
+                                    icon = g.icon,
+                                    title = g.title,
+                                    subtitle = groupSubtitle(g.id),
+                                    tint = groupTints[g.id] ?: MaterialTheme.colorScheme.primary,
+                                    showDivider = idx != ids.lastIndex,
+                                    onClick = { openGroupId = g.id }
+                                )
+                            }
+                        }
+                    }
+                }
+                Spacer(Modifier.height(14.dp))
                 Text(
                     "v${activity.installedVersion()} · CallerX VoIP dialer",
-                    fontSize = 10.5.sp, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.fillMaxWidth().padding(vertical = 6.dp), textAlign = TextAlign.Center
                 )
             } else when (openGroup.id) {
@@ -6135,23 +6507,29 @@ private data class SettingsGroup(val id: String, val title: String, val subtitle
 
 /* A row on the first page: icon, title, what is inside, and a chevron. */
 @Composable
-private fun NavigationRow(icon: ImageVector, title: String, subtitle: String, onClick: () -> Unit) {
-    val tint = MaterialTheme.colorScheme.primary
+private fun NavigationRow(
+    icon: ImageVector,
+    title: String,
+    subtitle: String,
+    tint: Color = MaterialTheme.colorScheme.primary,
+    showDivider: Boolean = true,
+    onClick: () -> Unit
+) {
     Row(
-        Modifier.fillMaxWidth().clickable { onClick() }.padding(horizontal = 18.dp, vertical = 12.dp),
+        Modifier.fillMaxWidth().clickable { onClick() }.padding(horizontal = 16.dp, vertical = 12.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        Box(Modifier.size(44.dp).clip(CircleShape).background(tint.copy(alpha = 0.13f)), contentAlignment = Alignment.Center) {
-            Icon(icon, null, tint = tint, modifier = Modifier.size(21.dp))
+        Box(Modifier.size(42.dp).clip(CircleShape).background(tint.copy(alpha = 0.13f)), contentAlignment = Alignment.Center) {
+            Icon(icon, null, tint = tint, modifier = Modifier.size(20.dp))
         }
         Spacer(Modifier.width(13.dp))
         Column(Modifier.weight(1f)) {
-            Text(title, fontSize = 15.5.sp, fontWeight = FontWeight.SemiBold, color = MaterialTheme.colorScheme.onSurface)
+            Text(title, fontSize = 15.sp, fontWeight = FontWeight.SemiBold, color = MaterialTheme.colorScheme.onSurface)
             Text(subtitle, fontSize = 11.5.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 2, overflow = TextOverflow.Ellipsis)
         }
         Icon(Icons.Filled.ChevronRight, null, tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(18.dp))
     }
-    HorizontalDivider(Modifier.padding(start = 75.dp), color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f))
+    if (showDivider) HorizontalDivider(Modifier.padding(start = 71.dp, end = 16.dp), color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f))
 }
 
 @Composable
@@ -6195,12 +6573,23 @@ private fun BlockedScreen(activity: MainActivity, onBack: () -> Unit) {
 private fun TopBar(title: String, onBack: () -> Unit) { Row(Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.primary).statusBarsPadding().padding(top = 6.dp).padding(horizontal = 8.dp, vertical = 9.dp), verticalAlignment = Alignment.CenterVertically) { IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back", tint = MaterialTheme.colorScheme.onPrimary) }; Text(title, fontSize = 18.sp, fontWeight = FontWeight.SemiBold, color = MaterialTheme.colorScheme.onPrimary) } }
 
 @Composable
-private fun DialerScreen(number: String, onNumber: (String) -> Unit, contacts: List<Person>, onBack: () -> Unit, onCall: () -> Unit, onCallPerson: (Person) -> Unit, onVoicemail: () -> Unit = {}) {
+private fun DialerScreen(
+    number: String,
+    onNumber: (String) -> Unit,
+    contacts: List<Person>,
+    availableRoutes: List<String> = emptyList(),
+    onBack: () -> Unit,
+    onCall: () -> Unit,
+    onCallWithRoute: (String) -> Unit = { _ -> onCall() },
+    onCallPerson: (Person) -> Unit,
+    onVoicemail: () -> Unit = {}
+) {
     val context = LocalContext.current
     val clipboard = LocalClipboardManager.current
     val haptic = LocalHapticFeedback.current
     val secondaryText = MaterialTheme.colorScheme.onSurfaceVariant
     val accent = MaterialTheme.colorScheme.primary
+    var selectedRoute by remember { mutableStateOf("Auto") }
     // gestures must always read the newest number, so keep it in a stable ref
     val numberRef = remember { mutableStateOf(number) }
     numberRef.value = number
@@ -6230,7 +6619,7 @@ private fun DialerScreen(number: String, onNumber: (String) -> Unit, contacts: L
         } else {
             haptic.performHapticFeedback(HapticFeedbackType.LongPress)
             onNumber(num)
-            onCall()
+            if (selectedRoute != "Auto" && selectedRoute in availableRoutes) onCallWithRoute(selectedRoute) else onCall()
         }
     }
     fun insertPlus() {
@@ -6293,7 +6682,13 @@ private fun DialerScreen(number: String, onNumber: (String) -> Unit, contacts: L
                 fontSize = 14.sp, fontWeight = FontWeight.SemiBold, letterSpacing = 0.3.sp,
                 color = MaterialTheme.colorScheme.onPrimary.copy(alpha = 0.95f)
             )
-            Spacer(Modifier.size(48.dp))   // balances the back arrow, keeps "CallerX" centred
+            if (number.isNotBlank()) {
+                IconButton(onClick = { openAddContact(context, number) }) {
+                    Icon(Icons.Filled.PersonAdd, "Save contact", tint = MaterialTheme.colorScheme.onPrimary, modifier = Modifier.size(20.dp))
+                }
+            } else {
+                Spacer(Modifier.size(48.dp))   // balances the back arrow, keeps "CallerX" centred
+            }
         }
 
         /* ---- Middle area: contact suggestions, keypad is pinned to the bottom ---- */
@@ -6309,8 +6704,8 @@ private fun DialerScreen(number: String, onNumber: (String) -> Unit, contacts: L
                             .clickable { onNumber(person.number) }.padding(horizontal = 8.dp, vertical = 7.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Box(Modifier.size(38.dp).clip(CircleShape).background(accent.copy(alpha = 0.12f)), contentAlignment = Alignment.Center) {
-                            Text(person.initials.take(1).uppercase(), color = accent, fontWeight = FontWeight.Bold, fontSize = 15.sp)
+                        Box(Modifier.size(38.dp).clip(CircleShape).background(avatarTint(person.name, accent).copy(alpha = 0.14f)), contentAlignment = Alignment.Center) {
+                            Text(person.initials.take(1).uppercase(), color = avatarTint(person.name, accent), fontWeight = FontWeight.Bold, fontSize = 15.sp)
                         }
                         Spacer(Modifier.width(12.dp))
                         Column(Modifier.weight(1f)) {
@@ -6337,21 +6732,28 @@ private fun DialerScreen(number: String, onNumber: (String) -> Unit, contacts: L
             onClear = { clearAll() },
             onPaste = { pasteNumber() }
         )
-        Spacer(Modifier.height(6.dp))
+        Spacer(Modifier.height(8.dp))
 
-        /* ---- Keypad: flat Truecaller-style keys, 3 columns ---- */
+        /* ---- Keypad: tactile pill keys, 3 columns ---- */
         val keys = listOf(
             "1" to "", "2" to "ABC", "3" to "DEF",
             "4" to "GHI", "5" to "JKL", "6" to "MNO",
             "7" to "PQRS", "8" to "TUV", "9" to "WXYZ",
             "*" to "", "0" to "+", "#" to ""
         )
-        Column(Modifier.fillMaxWidth().padding(horizontal = 6.dp)) {
+        Column(
+            Modifier.fillMaxWidth().padding(horizontal = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
             keys.chunked(3).forEach { row ->
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly) {
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     row.forEach { (digit, letters) ->
                         DialKey(
-                            digit = digit, letters = letters, modifier = Modifier.weight(1f),
+                            digit = digit,
+                            letters = letters,
+                            modifier = Modifier.weight(1f),
+                            showVoicemailIcon = digit == "1",
+                            pillBackground = true,
                             onTap = {
                                 haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                 playTone(digit)
@@ -6369,12 +6771,40 @@ private fun DialerScreen(number: String, onNumber: (String) -> Unit, contacts: L
             }
         }
 
+        /* ---- Quick line selector (Auto / SIP / SIM 1 / SIM 2) ---- */
+        if (availableRoutes.size > 1) {
+            Row(
+                Modifier.padding(top = 10.dp),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                (listOf("Auto") + availableRoutes).forEach { routeOpt ->
+                    val chosen = selectedRoute == routeOpt
+                    Surface(
+                        onClick = { selectedRoute = routeOpt },
+                        shape = RoundedCornerShape(50),
+                        color = if (chosen) accent.copy(alpha = 0.16f) else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f)
+                    ) {
+                        Text(
+                            routeOpt,
+                            fontSize = 11.5.sp,
+                            fontWeight = if (chosen) FontWeight.SemiBold else FontWeight.Normal,
+                            color = if (chosen) accent else secondaryText,
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp)
+                        )
+                    }
+                }
+            }
+        }
+
         /* ---- Green call button, centred like Truecaller ---- */
-        Box(Modifier.fillMaxWidth().padding(top = 8.dp, bottom = 14.dp), contentAlignment = Alignment.Center) {
+        Box(Modifier.fillMaxWidth().padding(top = 10.dp, bottom = 14.dp), contentAlignment = Alignment.Center) {
             Surface(
                 onClick = {
                     haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                    if (number.isBlank()) Toast.makeText(context, "Enter a number first", Toast.LENGTH_SHORT).show() else onCall()
+                    if (number.isBlank()) Toast.makeText(context, "Enter a number first", Toast.LENGTH_SHORT).show()
+                    else if (selectedRoute != "Auto" && selectedRoute in availableRoutes) onCallWithRoute(selectedRoute)
+                    else onCall()
                 },
                 shape = CircleShape,
                 color = if (number.isBlank()) Color(0xFF9CC7AE) else Color(0xFF2E9C67),
@@ -6390,7 +6820,7 @@ private fun DialerScreen(number: String, onNumber: (String) -> Unit, contacts: L
 }
 
 /* Number display placed just above the keypad (Truecaller style):
-   copy on the left, big number in the middle, backspace on the right.
+   paste/copy on the left, big number in the middle, backspace on the right.
    A long-press anywhere on the box pastes a copied number. */
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
@@ -6406,8 +6836,8 @@ private fun NumberBar(
 ) {
     val interaction = remember { MutableInteractionSource() }
     Surface(
-        shape = RoundedCornerShape(20.dp),
-        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = if (number.isEmpty()) 0.30f else 0.5f),
+        shape = RoundedCornerShape(22.dp),
+        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = if (number.isEmpty()) 0.35f else 0.55f),
         modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp).height(72.dp)
     ) {
         Row(
@@ -6421,7 +6851,9 @@ private fun NumberBar(
                 .padding(horizontal = 8.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            if (number.isEmpty()) Box(Modifier.size(44.dp)) else IconAction(
+            if (number.isEmpty()) IconAction(
+                Icons.Filled.ContentPaste, "Paste number", secondaryText, onTap = onPaste
+            ) else IconAction(
                 Icons.Filled.ContentCopy, "Copy number", secondaryText, onTap = onCopy
             )
             Column(Modifier.weight(1f), horizontalAlignment = Alignment.CenterHorizontally) {
@@ -6444,7 +6876,7 @@ private fun NumberBar(
                     modifier = Modifier.fillMaxWidth()
                 )
                 if (number.isEmpty()) {
-                    Text("press and hold to paste a copied number", fontSize = 9.5.sp,
+                    Text("tap paste or hold to paste a number", fontSize = 9.5.sp,
                         color = secondaryText.copy(alpha = 0.55f), maxLines = 1)
                 }
             }
@@ -6491,14 +6923,17 @@ private fun DialKey(
     digit: String,
     letters: String,
     modifier: Modifier = Modifier,
+    showVoicemailIcon: Boolean = false,
+    pillBackground: Boolean = false,
     onTap: () -> Unit,
     onLongPress: (() -> Unit)? = null
 ) {
-    /* Flat keys like Truecaller: big digit, small letter row, ripple on press.
-       combinedClickable also gives TalkBack semantics and long-press support. */
+    /* Tactile keypad buttons: soft pill surface, big digit, small letter row or voicemail indicator. */
     val interaction = remember { MutableInteractionSource() }
+    val keyBg = if (pillBackground) MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.36f) else Color.Transparent
     Box(
-        modifier.height(60.dp).clip(RoundedCornerShape(18.dp))
+        modifier.height(58.dp).clip(RoundedCornerShape(20.dp))
+            .background(keyBg)
             .combinedClickable(
                 interactionSource = interaction,
                 indication = LocalIndication.current,
@@ -6508,8 +6943,10 @@ private fun DialKey(
         contentAlignment = Alignment.Center
     ) {
         Column(horizontalAlignment = Alignment.CenterHorizontally) {
-            Text(digit, fontSize = 27.sp, fontWeight = FontWeight.Normal, color = MaterialTheme.colorScheme.onSurface)
-            if (letters.isNotBlank()) {
+            Text(digit, fontSize = 26.sp, fontWeight = FontWeight.Medium, color = MaterialTheme.colorScheme.onSurface)
+            if (showVoicemailIcon) {
+                Icon(Icons.Filled.Voicemail, null, tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(12.dp))
+            } else if (letters.isNotBlank()) {
                 Text(letters, fontSize = 9.5.sp, letterSpacing = 1.4.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
         }
@@ -6625,33 +7062,87 @@ private fun ProfileScreen(activity: MainActivity, onBack: () -> Unit, onTheme: (
 /* ---------- Favorites tab: starred contacts in one place ---------- */
 @Composable
 private fun FavoritesTab(
-    favorites: List<Person>, favoriteNumbers: Set<String>, photos: Map<String, String>,
-    onOpen: (Person) -> Unit, onCall: (Person) -> Unit, onMessage: (Person) -> Unit, onUnstar: (Person) -> Unit
+    favorites: List<Person>,
+    favoriteNumbers: Set<String>,
+    photos: Map<String, String>,
+    onOpen: (Person) -> Unit,
+    onCall: (Person) -> Unit,
+    onMessage: (Person) -> Unit,
+    onUnstar: (Person) -> Unit,
+    onBrowseContacts: () -> Unit = {}
 ) {
+    val rows = remember(favorites) { favorites.chunked(2) }
     LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 90.dp), flingBehavior = rememberSlowFling()) {
         item { SectionTitle("FAVORITES · ${favorites.size}") }
         if (favorites.isEmpty()) {
             item {
-                Column(Modifier.fillMaxWidth().padding(24.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-                    Icon(Icons.Filled.Star, null, tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(40.dp))
-                    Text("No favorites yet", fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(top = 10.dp))
-                    Text("Open a contact and switch on “Favorite” to pin it here.", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, textAlign = TextAlign.Center, modifier = Modifier.padding(top = 4.dp))
+                Column(Modifier.fillMaxWidth().padding(horizontal = 28.dp, vertical = 48.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                    Box(Modifier.size(64.dp).clip(CircleShape).background(Color(0xFFE0A106).copy(alpha = 0.14f)), contentAlignment = Alignment.Center) {
+                        Icon(Icons.Filled.Star, null, tint = Color(0xFFE0A106), modifier = Modifier.size(30.dp))
+                    }
+                    Text("No favorites yet", fontSize = 16.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(top = 14.dp))
+                    Text("Open any contact and tap Favorite to pin them here for 1-tap calling.", fontSize = 12.5.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, textAlign = TextAlign.Center, modifier = Modifier.padding(top = 4.dp))
+                    Spacer(Modifier.height(14.dp))
+                    Button(onClick = onBrowseContacts, shape = RoundedCornerShape(50)) {
+                        Icon(Icons.Filled.Contacts, null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("Browse Contacts", fontSize = 13.sp)
+                    }
                 }
             }
         }
-        itemsIndexed(favorites, key = { i, p -> "favtab-$i-${p.number}" }) { _, p ->
-            Row(Modifier.fillMaxWidth().clickable { onOpen(p) }.padding(horizontal = 16.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
-                PersonAvatar(p, photos[canonicalDigits(p.number)] ?: p.photoUri, MaterialTheme.colorScheme.primary, 46.dp) { onOpen(p) }
-                Spacer(Modifier.width(12.dp))
-                Column(Modifier.weight(1f)) {
-                    Text(p.name, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis, fontSize = 15.sp)
-                    Text(p.number, color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 12.sp, maxLines = 1)
+        itemsIndexed(rows, key = { i, pair -> "favrow-$i-${pair.first().number}" }) { _, pair ->
+            Row(
+                Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 6.dp),
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                pair.forEach { p ->
+                    val cardTint = avatarTint(p.name.ifBlank { p.number }, MaterialTheme.colorScheme.primary)
+                    Card(
+                        onClick = { onCall(p) },
+                        shape = RoundedCornerShape(22.dp),
+                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Column(Modifier.fillMaxWidth().padding(12.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.Top) {
+                                Spacer(Modifier.size(26.dp))
+                                PersonAvatar(p, photos[canonicalDigits(p.number)] ?: p.photoUri, cardTint, 56.dp) { onOpen(p) }
+                                IconButton(onClick = { onUnstar(p) }, modifier = Modifier.size(26.dp)) {
+                                    Icon(Icons.Filled.Star, "Remove favorite", tint = Color(0xFFE0A106), modifier = Modifier.size(17.dp))
+                                }
+                            }
+                            Spacer(Modifier.height(8.dp))
+                            Text(p.name, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis, fontSize = 14.sp, color = MaterialTheme.colorScheme.onSurface)
+                            Text(p.number, color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Spacer(Modifier.height(10.dp))
+                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                Surface(
+                                    onClick = { onCall(p) },
+                                    shape = RoundedCornerShape(50),
+                                    color = Color(0xFF1EAA62).copy(alpha = 0.14f),
+                                    modifier = Modifier.weight(1f).height(34.dp)
+                                ) {
+                                    Box(contentAlignment = Alignment.Center) {
+                                        Icon(Icons.Filled.Call, "Call ${p.name}", tint = Color(0xFF1EAA62), modifier = Modifier.size(16.dp))
+                                    }
+                                }
+                                Surface(
+                                    onClick = { onMessage(p) },
+                                    shape = RoundedCornerShape(50),
+                                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f),
+                                    modifier = Modifier.weight(1f).height(34.dp)
+                                ) {
+                                    Box(contentAlignment = Alignment.Center) {
+                                        Icon(Icons.AutoMirrored.Filled.Message, "Message ${p.name}", tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(15.dp))
+                                    }
+                                }
+                            }
+                        }
+                    }
                 }
-                IconButton(onClick = { onMessage(p) }, modifier = Modifier.size(38.dp)) { Icon(Icons.AutoMirrored.Filled.Message, "Message ${p.name}", tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(18.dp)) }
-                IconButton(onClick = { onCall(p) }, modifier = Modifier.size(38.dp)) { Icon(Icons.Filled.Call, "Call ${p.name}", tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(19.dp)) }
-                IconButton(onClick = { onUnstar(p) }, modifier = Modifier.size(38.dp)) { Icon(Icons.Filled.Star, "Remove favorite", tint = Color(0xFFE0A106), modifier = Modifier.size(19.dp)) }
+                if (pair.size == 1) Spacer(Modifier.weight(1f))
             }
-            HorizontalDivider(Modifier.padding(start = 74.dp), color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
         }
     }
 }
