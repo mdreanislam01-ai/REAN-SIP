@@ -2926,6 +2926,8 @@ class MainActivity : FragmentActivity() {
     private var pendingSipName = ""
     private var pendingSipAccountIndex = -1
     private var pendingSipVideo = false
+    private var pendingDeleteEntry: Pair<String, Long>? = null
+    private var pendingDeleteNumber: String? = null
     private val micPermission = registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
         if (granted) {
             startKeepAliveService()
@@ -2954,6 +2956,19 @@ class MainActivity : FragmentActivity() {
         }
         if (results[Manifest.permission.RECORD_AUDIO] == true) {
             startKeepAliveService()
+        }
+        if (results[Manifest.permission.WRITE_CALL_LOG] == true) {
+            pendingDeleteEntry?.let { (n, t) ->
+                pendingDeleteEntry = null
+                deleteCallLogEntry(n, t)
+            }
+            pendingDeleteNumber?.let { n ->
+                pendingDeleteNumber = null
+                deleteCallLogNumber(n)
+            }
+        } else if (results.containsKey(Manifest.permission.WRITE_CALL_LOG)) {
+            pendingDeleteEntry = null
+            pendingDeleteNumber = null
         }
         resumeTick++
         refreshData()
@@ -3443,25 +3458,64 @@ class MainActivity : FragmentActivity() {
 
     /** Deletes every call-log row of one number (grouped rows in the Calls tab). */
     fun deleteCallLogNumber(number: String) {
-        if (ContextCompat.checkSelfPermission(this, Manifest.permission.WRITE_CALL_LOG) != PackageManager.PERMISSION_GRANTED) {
-            runtimePermissionLauncher.launch(arrayOf(Manifest.permission.WRITE_CALL_LOG))
-            return
-        }
-        var removed = 0
-        try {
-            removed += contentResolver.delete(CallLog.Calls.CONTENT_URI, "${CallLog.Calls.NUMBER}=?", arrayOf(number))
-            /* also drop our own SIP history rows for the same number */
-            val arr = JSONArray(prefs().getString("sip_log", "[]") ?: "[]")
-            val kept = JSONArray()
-            for (i in 0 until arr.length()) {
-                val o = arr.optJSONObject(i) ?: continue
-                val sameNumber = canonicalDigits(o.optString("number")) == canonicalDigits(number)
-                if (sameNumber) removed++ else kept.put(o)
+        val targetCanon = canonicalDigits(number)
+        lifecycleScope.launch {
+            val sipRemoved = withContext(Dispatchers.IO) {
+                var count = 0
+                try {
+                    val arr = JSONArray(prefs().getString("sip_log", "[]") ?: "[]")
+                    val kept = JSONArray()
+                    for (i in 0 until arr.length()) {
+                        val o = arr.optJSONObject(i) ?: continue
+                        val rowNum = o.optString("number")
+                        val sameNumber = if (targetCanon.isNotBlank()) canonicalDigits(rowNum) == targetCanon else rowNum == number
+                        if (sameNumber) count++ else kept.put(o)
+                    }
+                    if (count > 0) prefs().edit().putString("sip_log", kept.toString()).apply()
+                } catch (_: Throwable) { }
+                count
             }
-            prefs().edit().putString("sip_log", kept.toString()).apply()
-            Toast.makeText(this, if (removed > 0) "Deleted $removed calls with this number" else "Nothing to delete", Toast.LENGTH_SHORT).show()
-        } catch (e: Exception) { errorMessage = "Could not delete the calls: ${e.message}" }
-        scheduleDataRefresh(120)
+            val hasPerm = ContextCompat.checkSelfPermission(this@MainActivity, Manifest.permission.WRITE_CALL_LOG) == PackageManager.PERMISSION_GRANTED
+            if (!hasPerm) {
+                if (sipRemoved > 0) {
+                    callsCache = callsCache.filterNot {
+                        if (targetCanon.isNotBlank()) canonicalDigits(it.number) == targetCanon else it.number == number
+                    }
+                    Toast.makeText(this@MainActivity, "Deleted $sipRemoved SIP calls", Toast.LENGTH_SHORT).show()
+                    scheduleDataRefresh(120)
+                } else {
+                    pendingDeleteNumber = number
+                    try { runtimePermissionLauncher.launch(arrayOf(Manifest.permission.WRITE_CALL_LOG)) }
+                    catch (_: Throwable) { openAppPermissionSettings() }
+                }
+                return@launch
+            }
+            val sysResult = withContext(Dispatchers.IO) {
+                try {
+                    if (number.isBlank()) {
+                        contentResolver.delete(CallLog.Calls.CONTENT_URI, "${CallLog.Calls.NUMBER} IS NULL OR ${CallLog.Calls.NUMBER}=?", arrayOf("")) to null
+                    } else {
+                        contentResolver.delete(CallLog.Calls.CONTENT_URI, "${CallLog.Calls.NUMBER}=?", arrayOf(number)) to null
+                    }
+                } catch (t: Throwable) {
+                    0 to (t.message ?: "permission or system restriction")
+                }
+            }
+            val totalRemoved = sipRemoved + sysResult.first
+            if (sysResult.second != null && totalRemoved == 0) {
+                errorMessage = "Could not delete the calls: ${sysResult.second}"
+            } else {
+                callsCache = callsCache.filterNot {
+                    if (targetCanon.isNotBlank()) canonicalDigits(it.number) == targetCanon else it.number == number
+                }
+                Toast.makeText(
+                    this@MainActivity,
+                    if (totalRemoved > 0) "Deleted $totalRemoved calls with this number" else "Nothing to delete",
+                    Toast.LENGTH_SHORT
+                ).show()
+            }
+            scheduleDataRefresh(150)
+        }
     }
 
     fun requestSmsPermission() {
@@ -3526,15 +3580,28 @@ class MainActivity : FragmentActivity() {
 
     /* Clear the system call history (Google-Dialer style "Clear history"). */
     fun clearCallHistory() {
-        if (ContextCompat.checkSelfPermission(this, Manifest.permission.WRITE_CALL_LOG) != PackageManager.PERMISSION_GRANTED) {
-            runtimePermissionLauncher.launch(arrayOf(Manifest.permission.WRITE_CALL_LOG))
-            return
+        lifecycleScope.launch {
+            withContext(Dispatchers.IO) {
+                try { prefs().edit().putString("sip_log", "[]").apply() } catch (_: Throwable) { }
+            }
+            if (ContextCompat.checkSelfPermission(this@MainActivity, Manifest.permission.WRITE_CALL_LOG) != PackageManager.PERMISSION_GRANTED) {
+                try { runtimePermissionLauncher.launch(arrayOf(Manifest.permission.WRITE_CALL_LOG)) }
+                catch (_: Throwable) { openAppPermissionSettings() }
+                scheduleDataRefresh(120)
+                return@launch
+            }
+            val err = withContext(Dispatchers.IO) {
+                try { contentResolver.delete(CallLog.Calls.CONTENT_URI, null, null); null }
+                catch (t: Throwable) { t.message ?: "permission or system restriction" }
+            }
+            if (err != null) {
+                errorMessage = "Could not clear call history: $err"
+            } else {
+                callsCache = emptyList()
+                errorMessage = "Call history cleared."
+            }
+            scheduleDataRefresh(120)
         }
-        try {
-            contentResolver.delete(CallLog.Calls.CONTENT_URI, null, null)
-            errorMessage = "Call history cleared."
-        } catch (e: Exception) { errorMessage = "Could not clear call history: ${e.message}" }
-        scheduleDataRefresh(80)
     }
 
     fun isDefaultDialer(): Boolean {
@@ -3665,17 +3732,59 @@ class MainActivity : FragmentActivity() {
     }
 
     fun deleteCallLogEntry(number: String, ts: Long) {
-        if (ContextCompat.checkSelfPermission(this, Manifest.permission.WRITE_CALL_LOG) != PackageManager.PERMISSION_GRANTED) {
-            runtimePermissionLauncher.launch(arrayOf(Manifest.permission.WRITE_CALL_LOG))
-            return
+        val targetCanon = canonicalDigits(number)
+        lifecycleScope.launch {
+            val sipRemoved = withContext(Dispatchers.IO) {
+                var count = 0
+                try {
+                    val arr = JSONArray(prefs().getString("sip_log", "[]") ?: "[]")
+                    val kept = JSONArray()
+                    for (i in 0 until arr.length()) {
+                        val o = arr.optJSONObject(i) ?: continue
+                        val rowTs = o.optLong("ts", 0L)
+                        val rowNum = o.optString("number")
+                        val sameNum = if (targetCanon.isNotBlank()) canonicalDigits(rowNum) == targetCanon else rowNum == number
+                        if (sameNum && rowTs == ts) count++ else kept.put(o)
+                    }
+                    if (count > 0) prefs().edit().putString("sip_log", kept.toString()).apply()
+                } catch (_: Throwable) { }
+                count
+            }
+            if (sipRemoved > 0) {
+                callsCache = callsCache.filterNot { it.ts == ts && (if (targetCanon.isNotBlank()) canonicalDigits(it.number) == targetCanon else it.number == number) }
+                Toast.makeText(this@MainActivity, lx("Call removed from history", "কল ইতিহাস থেকে মুছে ফেলা হয়েছে"), Toast.LENGTH_SHORT).show()
+                scheduleDataRefresh(150)
+                return@launch
+            }
+            if (ContextCompat.checkSelfPermission(this@MainActivity, Manifest.permission.WRITE_CALL_LOG) != PackageManager.PERMISSION_GRANTED) {
+                pendingDeleteEntry = number to ts
+                try { runtimePermissionLauncher.launch(arrayOf(Manifest.permission.WRITE_CALL_LOG)) }
+                catch (_: Throwable) { openAppPermissionSettings() }
+                return@launch
+            }
+            val sysResult = withContext(Dispatchers.IO) {
+                try {
+                    var removed = if (number.isNotBlank()) {
+                        contentResolver.delete(CallLog.Calls.CONTENT_URI, "${CallLog.Calls.NUMBER}=? AND ${CallLog.Calls.DATE}=?", arrayOf(number, ts.toString()))
+                    } else 0
+                    if (removed == 0 && ts > 0L) {
+                        removed = contentResolver.delete(CallLog.Calls.CONTENT_URI, "${CallLog.Calls.DATE}=?", arrayOf(ts.toString()))
+                    }
+                    removed to null
+                } catch (t: Throwable) {
+                    0 to (t.message ?: "permission or system restriction")
+                }
+            }
+            if (sysResult.second != null && sysResult.first == 0) {
+                errorMessage = "Could not delete the call: ${sysResult.second}"
+            } else if (sysResult.first > 0) {
+                callsCache = callsCache.filterNot { it.ts == ts && (if (targetCanon.isNotBlank()) canonicalDigits(it.number) == targetCanon else it.number == number) }
+                Toast.makeText(this@MainActivity, lx("Call removed from history", "কল ইতিহাস থেকে মুছে ফেলা হয়েছে"), Toast.LENGTH_SHORT).show()
+            } else {
+                Toast.makeText(this@MainActivity, lx("Could not find that call entry", "কল এন্ট্রিটি পাওয়া যায়নি"), Toast.LENGTH_SHORT).show()
+            }
+            scheduleDataRefresh(150)
         }
-        try {
-            val where = "${CallLog.Calls.NUMBER}=? AND ${CallLog.Calls.DATE}=?"
-            val removed = contentResolver.delete(CallLog.Calls.CONTENT_URI, where, arrayOf(number, ts.toString()))
-            if (removed > 0) Toast.makeText(this, "Call removed from history", Toast.LENGTH_SHORT).show()
-            else Toast.makeText(this, "Could not find that call entry", Toast.LENGTH_SHORT).show()
-        } catch (e: Exception) { errorMessage = "Could not delete the call: ${e.message}" }
-        scheduleDataRefresh(120)
     }
 
     fun openSms(number: String) {
@@ -4136,7 +4245,7 @@ class MainActivity : FragmentActivity() {
                     errorMessage = "Could not open the installer: ${e.message}"
                 }
             } else {
-                errorMessage = result
+                errorMessage = result.removePrefix("KEY_MIGRATION:")
             }
         }
     }
@@ -5852,27 +5961,32 @@ private fun CallRow(
     var showMenu by remember { mutableStateOf(false) }
     val clipboard = LocalClipboardManager.current
     val context = LocalContext.current
+    val latestOnCall by rememberUpdatedState(onCall)
+    val latestOnDelete by rememberUpdatedState(onDelete)
     /* Swipe right = call (green reveal), swipe left = remove from history (red reveal). */
     var dragX by remember { mutableStateOf(0f) }
     Box(Modifier.fillMaxWidth()) {
-        if (dragX > 8f || dragX < -8f) {
-            val isCallSwipe = dragX > 0f
-            Row(
-                Modifier
-                    .matchParentSize()
-                    .background(if (isCallSwipe) Color(0xFF1EAA62) else Color(0xFFDC3F45))
-                    .padding(horizontal = 24.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = if (isCallSwipe) Arrangement.Start else Arrangement.End
-            ) {
-                if (isCallSwipe) {
-                    Icon(Icons.Filled.Call, null, tint = Color.White, modifier = Modifier.size(22.dp))
-                    Spacer(Modifier.width(8.dp))
-                    Text("Call", color = Color.White, fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
-                } else {
-                    Text("Delete", color = Color.White, fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
-                    Spacer(Modifier.width(8.dp))
-                    Icon(Icons.Filled.Delete, null, tint = Color.White, modifier = Modifier.size(22.dp))
+        /* Keep slot 0 permanently occupied so ForegroundRow never shifts slots during drag. */
+        Box(Modifier.matchParentSize()) {
+            if (dragX > 8f || dragX < -8f) {
+                val isCallSwipe = dragX > 0f
+                Row(
+                    Modifier
+                        .fillMaxSize()
+                        .background(if (isCallSwipe) Color(0xFF1EAA62) else Color(0xFFDC3F45))
+                        .padding(horizontal = 24.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = if (isCallSwipe) Arrangement.Start else Arrangement.End
+                ) {
+                    if (isCallSwipe) {
+                        Icon(Icons.Filled.Call, null, tint = Color.White, modifier = Modifier.size(22.dp))
+                        Spacer(Modifier.width(8.dp))
+                        Text("Call", color = Color.White, fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
+                    } else {
+                        Text("Delete", color = Color.White, fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
+                        Spacer(Modifier.width(8.dp))
+                        Icon(Icons.Filled.Delete, null, tint = Color.White, modifier = Modifier.size(22.dp))
+                    }
                 }
             }
         }
@@ -5884,11 +5998,12 @@ private fun CallRow(
                     detectHorizontalDragGestures(
                         onHorizontalDrag = { _, amount -> dragX = (dragX + amount).coerceIn(-280f, 280f) },
                         onDragEnd = {
-                            when {
-                                dragX > 130f -> onCall()
-                                dragX < -130f -> onDelete()
-                            }
+                            val finalDrag = dragX
                             dragX = 0f
+                            when {
+                                finalDrag > 130f -> latestOnCall()
+                                finalDrag < -130f -> latestOnDelete()
+                            }
                         },
                         onDragCancel = { dragX = 0f }
                     )

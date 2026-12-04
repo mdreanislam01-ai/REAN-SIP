@@ -59,6 +59,9 @@ jobs:
           if [ -f app-universal-debug.apk ]; then cp app-universal-debug.apk "CallerX-v${VER}.apk"; fi
           if [ -f app-arm64-v8a-debug.apk ]; then cp app-arm64-v8a-debug.apk "CallerX-v${VER}-arm64-v8a.apk"; fi
           ls -l
+          if [ -f "CallerX-v${VER}.apk" ]; then
+            "${ANDROID_HOME:-/usr/local/lib/android/sdk}/build-tools/35.0.0/apksigner" verify --print-certs "CallerX-v${VER}.apk" | head -n 12
+          fi
       - uses: actions/upload-artifact@v4
         with:
           name: CallerX-debug-apk
@@ -99,11 +102,22 @@ jobs:
       - name: Publish installable APK download
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: callerx-v1.5.40
-          name: CallerX Android APK v1.5.40
+          tag_name: callerx-v1.5.41
+          name: CallerX Android APK v1.5.41
           target_commitish: ${{ github.sha }}
           body: |
-            Installable CallerX Android debug APK.
+            Installable CallerX Android APK.
+
+            v1.5.41 — Persistent In-App Update Signing Key & Call Log Swipe-Delete Crash Fix:
+            - Fixed in-app update "Signature mismatch" by signing all CI builds with a permanent
+              shared keystore (`android/app/debug.keystore`) so v1.5.41 and every future release
+              update directly inside CallerX.
+              (Note: builds v1.5.40 and earlier used one-time CI keys; install v1.5.41 once to
+              switch to the permanent update key.)
+            - Fixed app crash when swiping left on a call log row to delete:
+              stabilized CallRow swipe box slots & gesture callbacks, moved CallLog deletion off
+              the UI thread, added SIP log deletion on single-entry swipe, and safely handled
+              WRITE_CALL_LOG permission & OEM CallLog provider quirks.
 
             v1.5.40 — Tactile Dialpad UI:
             - Redesigned Dialpad UI matching CallerX Dialpad spec while keeping the existing

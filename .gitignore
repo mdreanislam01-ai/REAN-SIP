@@ -1,5 +1,6 @@
 
-# release signing (never commit the keystore or its passwords)
+# release signing (never commit the release keystore or its passwords)
 keystore.properties
 *.jks
 *.keystore
+!android/app/debug.keystore
