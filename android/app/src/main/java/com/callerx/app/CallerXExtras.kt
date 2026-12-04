@@ -987,7 +987,7 @@ object CloudSyncHelper {
         if (notesOk || syncedCount > 0) {
             context.getSharedPreferences("callerx", Context.MODE_PRIVATE).edit()
                 .putLong("sync:lastMs", System.currentTimeMillis()).apply()
-            return lx("Synced notes and $syncedCount recordings to backup folder.", "নোট ও $syncedCountটি রেকর্ডিং ব্যাকআপ ফোল্ডারে সিঙ্ক হয়েছে।") to true
+            return lx("Synced notes and $syncedCount recordings to backup folder.", "নোট ও ${syncedCount}টি রেকর্ডিং ব্যাকআপ ফোল্ডারে সিঙ্ক হয়েছে।") to true
         }
         return lx("Backup folder sync failed or folder is unreachable.", "ব্যাকআপ ফোল্ডারে সিঙ্ক ব্যর্থ হয়েছে।") to false
     }
