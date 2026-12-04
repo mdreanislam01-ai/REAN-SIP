@@ -538,6 +538,35 @@ object SipEngine {
     /* Mirrors of the Activity UI state, so a recreated Activity (e.g. after the
        system killed it while locked) immediately shows the right call screen. */
     var isRegistered by mutableStateOf(false)
+    val accountRegStates = mutableStateMapOf<String, String>()
+    fun accountStatus(user: String, domain: String): String =
+        accountRegStates["${user.trim()}@${domain.trim().lowercase(java.util.Locale.US)}"] ?: "offline"
+    fun hasAnySipCall(): Boolean = try {
+        val c = core
+        c != null && c.calls.any {
+            it.state != Call.State.End && it.state != Call.State.Error && it.state != Call.State.Released
+        }
+    } catch (_: Exception) { false }
+    fun keepAliveTick() {
+        if (callActive) return
+        val ctx = appContext ?: return
+        val c = core ?: return
+        val hasEnabled = loadSipAccounts(ctx).any { it.enabled }
+        if (!hasEnabled) return
+        var tickWl: PowerManager.WakeLock? = null
+        try {
+            val pm = ctx.getSystemService(PowerManager::class.java)
+            tickWl = pm?.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "callerx:keepalive")
+            tickWl?.setReferenceCounted(false)
+            tickWl?.acquire(2000L)
+        } catch (_: Exception) { }
+        try {
+            c.refreshRegisters()
+        } catch (_: Exception) {
+        } finally {
+            mainHandler.postDelayed({ try { tickWl?.takeIf { it.isHeld }?.release() } catch (_: Exception) { } }, 1500L)
+        }
+    }
     /* true while a headset (wired or Bluetooth) is the active route */
     var headsetActive by mutableStateOf(false)
     private var speakerPreferred = false
@@ -633,13 +662,25 @@ object SipEngine {
                 override fun onAccountRegistrationStateChanged(core: Core, account: Account, state: RegistrationState, message: String) {
                     mainHandler.post {
                         val a = CallBridge.activity
+                        val idAddr = account.params.identityAddress
+                        val accKey = if (idAddr != null && !idAddr.username.isNullOrBlank() && !idAddr.domain.isNullOrBlank()) {
+                            "${idAddr.username!!.trim()}@${idAddr.domain!!.trim().lowercase(java.util.Locale.US)}"
+                        } else ""
+                        val stCode = when (state) {
+                            RegistrationState.Ok -> "ok"
+                            RegistrationState.Progress -> "progress"
+                            RegistrationState.Failed -> "failed"
+                            else -> "offline"
+                        }
+                        if (accKey.isNotBlank()) accountRegStates[accKey] = stCode
                         val isDefault = core.defaultAccount == account
-                        if (isDefault || !isRegistered) isRegistered = state == RegistrationState.Ok
-                        if (isDefault || state == RegistrationState.Ok) {
-                            lastRegistrationMessage = when (state) {
-                                RegistrationState.Ok -> "SIP Online"
-                                RegistrationState.Progress -> "Registering…"
-                                RegistrationState.Failed -> "SIP Registration Failed"
+                        isRegistered = accountRegStates.values.any { it == "ok" }
+                        if (isDefault || !isRegistered || state == RegistrationState.Ok) {
+                            lastRegistrationMessage = when {
+                                state == RegistrationState.Ok -> "SIP Online"
+                                isRegistered -> "SIP Online"
+                                state == RegistrationState.Progress -> "Registering…"
+                                state == RegistrationState.Failed -> "SIP Registration Failed"
                                 else -> "SIP Offline"
                             }
                         }
@@ -658,11 +699,12 @@ object SipEngine {
                                 CallerXWidgetProvider.refresh(ctx)
                             }
                         } catch (_: Exception) { }
-                        if (state == RegistrationState.Ok) regFailCount = 0
-                        if (state == RegistrationState.Failed && isDefault) {
-                            regFailCount++
+                        if (state == RegistrationState.Ok) {
+                            if (accountRegStates.values.none { it == "failed" }) regFailCount = 0
+                        } else if (state == RegistrationState.Failed || (state == RegistrationState.Cleared && account.params.isRegisterEnabled)) {
+                            if (isDefault) regFailCount++
                             scheduleRegRetry()
-                            if (regFailCount >= 3 && a != null) {
+                            if (isDefault && regFailCount >= 3 && a != null) {
                                 a.errorMessage = "SIP registration failed: $message — CallerX keeps retrying automatically. If it stays offline, check username, password, server domain, port and transport (UDP/TCP/TLS) with your SIP provider."
                             }
                         }
@@ -684,6 +726,10 @@ object SipEngine {
                                    overwrite the details of the call already on the screen. */
                                 val others = try { core.calls.count { it != call && it.state != Call.State.End && it.state != Call.State.Released } } catch (_: Exception) { 0 }
                                 val waiting = others > 0
+                                if (!waiting) {
+                                    lastCallState = "Incoming SIP call"
+                                    a?.callState = lastCallState
+                                }
                                 if (a != null && !waiting) {
                                     speakerPreferred = false
                                     speakerChosenByUser = false
@@ -752,6 +798,14 @@ object SipEngine {
                                             startIncomingVibration()
                                             startIncomingRingtone()
                                             if (ctx != null) FlipToSilenceDetector.start(ctx) { stopIncomingVibration() }
+                                        }
+                                        if (ctx != null && !waiting && (a == null || !a.hasWindowFocus())) {
+                                            try {
+                                                val openIntent = Intent(ctx, MainActivity::class.java)
+                                                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_REORDER_TO_FRONT)
+                                                    .putExtra("callerx_open_call", true)
+                                                ctx.startActivity(openIntent)
+                                            } catch (_: Throwable) { }
                                         }
                                     }
                                 }
@@ -836,7 +890,7 @@ object SipEngine {
                                 if (a != null) { a.callStartedAt = 0L; a.recording = false; a.callConnected = false; a.videoActive = false }
                                 FlipToSilenceDetector.stop()
                                 stopCodecWatch()
-                                releaseCallLocks()
+                                scheduleReleaseCallLocks()
                                 releaseAudioFocus()
                             }
                             else -> { }
@@ -972,7 +1026,17 @@ object SipEngine {
         }, regRetryDelay)
     }
 
+    private val releaseLocksRunnable = Runnable { releaseCallLocks() }
+
+    private fun scheduleReleaseCallLocks() {
+        mainHandler.removeCallbacks(releaseLocksRunnable)
+        /* Keep Wi-Fi/CPU awake for 2 s after teardown so final SIP BYE/CANCEL
+           and 200 OK retransmissions complete reliably on mobile 4G+/CGNAT. */
+        mainHandler.postDelayed(releaseLocksRunnable, 2000L)
+    }
+
     private fun acquireCallLocks() {
+        mainHandler.removeCallbacks(releaseLocksRunnable)
         val ctx = appContext ?: return
         try {
             if (callWakeLock == null) {
@@ -1479,8 +1543,16 @@ object SipEngine {
         try {
             c.clearAccounts()
             c.clearAllAuthInfo()
+            accountRegStates.clear()
             val list = loadSipAccounts(context).filter { it.enabled }
             var default: Account? = null
+            val nat = try {
+                (c.natPolicy ?: c.createNatPolicy())?.apply {
+                    isStunEnabled = true
+                    isIceEnabled = true
+                    stunServer = "stun.l.google.com:19302"
+                }
+            } catch (_: Exception) { null }
             for (a in list) {
                 if (a.user.isBlank() || a.domain.isBlank()) continue
                 val auth = Factory.instance().createAuthInfo(a.user, null, a.pass, null, null, a.domain)
@@ -1488,7 +1560,6 @@ object SipEngine {
                 val identity = Factory.instance().createAddress("sip:${a.user}@${a.domain}") ?: continue
                 val secPrefs = context.getSharedPreferences("callerx", Context.MODE_PRIVATE)
                 val forceTls = secPrefs.getBoolean("setting:tls", false)
-                val encryptMedia = secPrefs.getBoolean("setting:srtp", false)
                 val transport = if (forceTls) "tls" else a.transport.lowercase().ifBlank { "udp" }
                 val port = a.port.trim().ifBlank { if (transport == "tls") "5061" else "5060" }
                 val serverStr = when {
@@ -1502,9 +1573,13 @@ object SipEngine {
                 params.setIdentityAddress(identity)
                 params.setServerAddress(server)
                 params.setRegisterEnabled(a.autoBoot)
-                try { params.setExpires(300) } catch (_: Exception) { }
+                /* 120 s keeps mobile 4G+ CGNAT bindings warm so incoming INVITEs reach the phone. */
+                try { params.setExpires(120) } catch (_: Exception) { }
+                if (nat != null) try { params.natPolicy = nat } catch (_: Exception) { }
                 /* Media encryption is negotiated per call (see startSipCall / answerCall). */
                 val account = c.createAccount(params) ?: continue
+                accountRegStates["${a.user.trim()}@${a.domain.trim().lowercase(java.util.Locale.US)}"] =
+                    if (a.autoBoot) "progress" else "offline"
                 account.addListener(object : AccountListenerStub() {
                     override fun onMessageWaitingIndicationChanged(account: Account, mwi: MessageWaitingIndication) {
                         try {
@@ -1601,7 +1676,8 @@ object SipEngine {
                 "[sip]",
                 "guess_hostname=0",
                 "use_ipv6=0",
-                "inc_timeout=60",
+                "use_rport=1",
+                "inc_timeout=90",
                 "register_only_when_network_is_up=1",
                 "ping_with_options=1",
                 "keepalive_period=15000"
@@ -1840,7 +1916,9 @@ object SipEngine {
         }
         val c = core ?: run { a?.errorMessage = "VoIP engine is not ready yet. Restart CallerX and try again."; return false }
         return try {
-            val domain = c.defaultAccount?.params?.identityAddress?.domain.orEmpty()
+            /* Optional: force a specific SIP account when several are registered. */
+            val chosen = if (accountIndex >= 0) try { c.accountList.getOrNull(accountIndex) } catch (_: Exception) { null } else null
+            val domain = (chosen ?: c.defaultAccount)?.params?.identityAddress?.domain.orEmpty()
             val target = if (clean.startsWith("sip:") || clean.contains("@")) clean else "sip:$clean@$domain"
             val address = c.interpretUrl(target)
             if (address == null) { a?.errorMessage = "“$number” is not a valid SIP address. Dial the number your SIP provider expects (with or without +/00 prefix)."; return false }
@@ -1861,8 +1939,6 @@ object SipEngine {
                 a.recording = false
                 a.videoActive = video
             }
-            /* Optional: force a specific SIP account when several are registered. */
-            val chosen = if (accountIndex >= 0) try { c.accountList.getOrNull(accountIndex) } catch (_: Exception) { null } else null
             val encryptMedia = appContext?.getSharedPreferences("callerx", Context.MODE_PRIVATE)?.getBoolean("setting:srtp", false) ?: false
             val lowBw = appContext?.let { SipCodecConfig.isLowBandwidth(it) } ?: false
             val params = try { c.createCallParams(null) } catch (_: Throwable) { null }
@@ -1996,14 +2072,43 @@ object SipEngine {
             if (!answered) call.accept()
         } catch (e: Exception) { CallBridge.activity?.errorMessage = "Could not answer call: ${e.message}" }
     }
+    private fun terminateLiveCallsPass() {
+        val c = core ?: return
+        try {
+            val calls = c.calls.toList()
+            for (call in calls) {
+                try {
+                    val st = call.state
+                    if (st == Call.State.IncomingReceived) {
+                        call.decline(Reason.Declined)
+                    } else if (st != Call.State.End && st != Call.State.Error && st != Call.State.Released) {
+                        call.terminate()
+                    }
+                } catch (_: Exception) { }
+            }
+            activeCall?.let { act ->
+                try {
+                    val st = act.state
+                    if (st == Call.State.IncomingReceived) act.decline(Reason.Declined)
+                    else if (st != Call.State.End && st != Call.State.Error && st != Call.State.Released) act.terminate()
+                } catch (_: Exception) { }
+            }
+            try { c.terminateAllCalls() } catch (_: Exception) { }
+        } catch (_: Exception) {
+            try { c.terminateAllCalls() } catch (_: Exception) { }
+        }
+    }
+
     fun endCall() {
         stopIncomingVibration()
-        try {
-            val c = core
-            val count = try { c?.calls?.size ?: 0 } catch (_: Exception) { 0 }
-            /* With two calls or a merged conference, End must hang up everything. */
-            if (count > 1) c?.terminateAllCalls() else (c?.currentCall?.terminate() ?: c?.terminateAllCalls())
-        } catch (_: Exception) { core?.terminateAllCalls() }
+        acquireCallLocks()
+        terminateLiveCallsPass()
+        /* Re-sweep briefly in case an OutgoingInit/OutgoingProgress transaction receives
+           100 Trying / 180 Ringing / 200 OK right after End was pressed, so CANCEL/BYE
+           always reaches the remote peer. */
+        mainHandler.postDelayed({ if (hasAnySipCall()) terminateLiveCallsPass() }, 350L)
+        mainHandler.postDelayed({ if (hasAnySipCall()) terminateLiveCallsPass() }, 950L)
+        scheduleReleaseCallLocks()
     }
     fun toggleMute(muted: Boolean) {
         CallBridge.activity?.muted = muted
@@ -2651,6 +2756,14 @@ object SipEngine {
 }
 
 class SipKeepAliveService : android.app.Service() {
+    private val keepAliveHandler = Handler(Looper.getMainLooper())
+    private val keepAliveRunnable = object : Runnable {
+        override fun run() {
+            try { SipEngine.keepAliveTick() } catch (_: Exception) { }
+            keepAliveHandler.postDelayed(this, 60_000L)
+        }
+    }
+
     override fun onBind(intent: Intent?) = null
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         try {
@@ -2687,9 +2800,12 @@ class SipKeepAliveService : android.app.Service() {
             }
         } catch (_: Exception) { }
         try { SipEngine.ensureStarted(this) } catch (_: Exception) { }
+        keepAliveHandler.removeCallbacks(keepAliveRunnable)
+        keepAliveHandler.postDelayed(keepAliveRunnable, 60_000L)
         return START_STICKY
     }
     override fun onDestroy() {
+        keepAliveHandler.removeCallbacks(keepAliveRunnable)
         try { SipEngine.shutdown() } catch (_: Exception) { }
         super.onDestroy()
     }
@@ -2773,6 +2889,10 @@ class MainActivity : FragmentActivity() {
         }
     }
     var balanceFetchRequest by mutableStateOf<BalanceFetchRequest?>(null)
+    private val pendingBalanceQueue = ArrayDeque<BalanceFetchRequest>()
+    fun finishBalanceFetch() {
+        balanceFetchRequest = if (pendingBalanceQueue.isNotEmpty()) pendingBalanceQueue.removeFirst() else null
+    }
     fun activeSipAccount(): SipAccount? {
         val list = accountsList()
         return list.firstOrNull { it.isDefault && it.enabled }
@@ -2793,13 +2913,22 @@ class MainActivity : FragmentActivity() {
         if (!force && existing.updatedAt > 0L && (System.currentTimeMillis() - existing.updatedAt) < 5 * 60_000L) {
             return
         }
-        balanceFetchRequest = BalanceFetchRequest(
+        val req = BalanceFetchRequest(
             accountKey = key,
             config = cfg,
             sipUser = target.user,
             sipPass = target.pass,
-            requestId = System.currentTimeMillis()
+            requestId = System.currentTimeMillis() + pendingBalanceQueue.size + 1L
         )
+        val cur = balanceFetchRequest
+        if (cur == null) {
+            balanceFetchRequest = req
+        } else if (cur.accountKey != key) {
+            pendingBalanceQueue.removeAll { it.accountKey == key }
+            if (force) pendingBalanceQueue.addFirst(req) else pendingBalanceQueue.addLast(req)
+        } else if (force) {
+            balanceFetchRequest = req
+        }
     }
     var activeCallName by mutableStateOf("")
     var activeCallSource by mutableStateOf("SIP VOIP · HD AUDIO")
@@ -3907,7 +4036,8 @@ class MainActivity : FragmentActivity() {
     fun removeAccount(index: Int) {
         val list = accountsList().toMutableList()
         if (index !in list.indices) return
-        list.removeAt(index)
+        val removed = list.removeAt(index)
+        SipPortalStore.clear(this, SipPortalStore.accountKey(removed.user, removed.domain))
         if (list.isNotEmpty() && list.none { it.isDefault }) list[0] = list[0].copy(isDefault = true)
         saveAccounts(list)
         applyAccounts()
@@ -3922,9 +4052,15 @@ class MainActivity : FragmentActivity() {
     fun setDefaultAccount(index: Int) {
         val list = accountsList().toMutableList()
         if (index !in list.indices) return
-        for (i in list.indices) list[i] = list[i].copy(isDefault = i == index)
+        for (i in list.indices) {
+            list[i] = list[i].copy(
+                isDefault = i == index,
+                enabled = if (i == index) true else list[i].enabled
+            )
+        }
         saveAccounts(list)
         applyAccounts()
+        refreshSipBalance(list[index], force = false)
     }
     fun applyAccounts() {
         SipEngine.applyAccounts(this)
@@ -4651,7 +4787,9 @@ private fun CallerXApp(activity: MainActivity) {
             SipPortalStore.version++
         }
         delay(1200)
-        activity.refreshSipBalance(force = false)
+        if (activity.balanceFetchRequest == null) {
+            activity.refreshSipBalance(force = false)
+        }
     }
     /* "I have seen them": half a second on the Calls tab (or the Missed filter) is enough. */
     LaunchedEffect(tab, filter, screen, activity.resumeTick, recentCalls.size) {
@@ -4765,8 +4903,16 @@ private fun CallerXApp(activity: MainActivity) {
                 onTheme = { dark = it; prefs.edit().putBoolean("dark", it).apply() },
                 onMinimize = { goHome("Calls") },
                 onAnswer = { if (TelecomCallBridge.currentCall != null) activity.answerCellCall() else activity.answerCall() },
-                onDecline = { if (TelecomCallBridge.currentCall != null) activity.endCellCall() else activity.endCall(); screen = "home"; tab = "Calls" },
-                onEnd = { if (TelecomCallBridge.currentCall != null) activity.endCellCall() else activity.endCall(); screen = "home"; tab = "Calls" })
+                onDecline = {
+                    if (TelecomCallBridge.currentCall != null) activity.endCellCall()
+                    if (SipEngine.callActive || SipEngine.hasAnySipCall()) activity.endCall()
+                    screen = "home"; tab = "Calls"
+                },
+                onEnd = {
+                    if (TelecomCallBridge.currentCall != null) activity.endCellCall()
+                    if (SipEngine.callActive || SipEngine.hasAnySipCall()) activity.endCall()
+                    screen = "home"; tab = "Calls"
+                })
         } else if (screen == "sip") {
             SipAccountsScreen(activity, onBack = { screen = "settings" }, onAdd = { sipFormIndex = -1; screen = "sipform" },
                 onEdit = { i -> sipFormIndex = i; screen = "sipform" },
@@ -5413,7 +5559,7 @@ private fun CallerXApp(activity: MainActivity) {
         }
         SipBalanceBackgroundWorker(
             request = activity.balanceFetchRequest,
-            onFinished = { activity.balanceFetchRequest = null }
+            onFinished = { activity.finishBalanceFetch() }
         )
         /* PIN / Biometric lock sits on top of everything except a live call: an incoming or ongoing call
            must never be hidden behind the app-lock keypad. */
@@ -8212,30 +8358,91 @@ private fun SipAccountsScreen(
                     Spacer(Modifier.height(6.dp))
                     if (accounts.isEmpty()) Text(lx("No SIP account yet. Tap + Add to connect your VoIP provider.", "এখনো কোনো SIP অ্যাকাউন্ট নেই। যোগ করতে + চাপুন।"), fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(vertical = 10.dp))
                     accounts.forEachIndexed { i, a ->
-                        val online = activity.registered && a.isDefault
                         val accKey = "${a.user}@${a.domain}"
+                        val st = if (!a.enabled) "disabled" else SipEngine.accountStatus(a.user, a.domain)
+                        val online = st == "ok"
                         val balKey = SipPortalStore.accountKey(a.user, a.domain)
                         val portalCfg = remember(balKey, balVer) { SipPortalStore.getConfig(ctx, balKey) }
                         val balInfo = remember(balKey, balVer) { SipPortalStore.getBalance(ctx, balKey) }
                         val balLoading = activity.balanceFetchRequest?.accountKey == balKey
                         val hasPortal = portalCfg.portalUrl.isNotBlank() || portalCfg.balanceApiUrl.isNotBlank()
                         val accRing = remember(accKey, activity.resumeTick) { ContactStyleStore.accountRingtoneLabel(ctx, accKey) }
-                        Surface(Modifier.fillMaxWidth().padding(vertical = 5.dp), shape = RoundedCornerShape(18.dp), color = MaterialTheme.colorScheme.primary.copy(alpha = if (a.isDefault) 0.08f else 0.04f)) {
-                            Column(Modifier.padding(13.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                                Row(verticalAlignment = Alignment.CenterVertically) {
-                                    Icon(if (online) Icons.Filled.CheckCircle else Icons.Filled.CloudOff, null, tint = if (online) Color(0xFF22A06B) else MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(20.dp))
+                        val statusColor = when (st) {
+                            "ok" -> Color(0xFF1E7E52)
+                            "progress" -> Color(0xFFD97706)
+                            "failed" -> Color(0xFFD64545)
+                            else -> MaterialTheme.colorScheme.onSurfaceVariant
+                        }
+                        val statusIcon = when (st) {
+                            "ok" -> Icons.Filled.CheckCircle
+                            "progress" -> Icons.Filled.Sync
+                            "failed" -> Icons.Filled.ErrorOutline
+                            else -> Icons.Filled.CloudOff
+                        }
+                        val statusLabel = when (st) {
+                            "ok" -> lx("SIP Online", "SIP অনলাইন")
+                            "progress" -> lx("Registering…", "রেজিস্টার হচ্ছে…")
+                            "failed" -> lx("Registration failed", "রেজিস্ট্রেশন ব্যর্থ")
+                            "disabled" -> lx("Disabled", "নিষ্ক্রিয়")
+                            else -> lx("SIP Offline", "SIP অফলাইন")
+                        }
+                        Surface(
+                            Modifier.fillMaxWidth().padding(vertical = 6.dp),
+                            shape = RoundedCornerShape(18.dp),
+                            color = MaterialTheme.colorScheme.primary.copy(alpha = if (a.isDefault) 0.10f else 0.04f),
+                            border = if (a.isDefault) BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.28f)) else null
+                        ) {
+                            Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                                    Icon(statusIcon, null, tint = statusColor, modifier = Modifier.size(22.dp))
                                     Spacer(Modifier.width(10.dp))
                                     Column(Modifier.weight(1f)) {
-                                        Text(a.name.ifBlank { a.user }, fontSize = 15.sp, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.onSurface)
+                                        Text(a.name.ifBlank { a.user }, fontSize = 15.5.sp, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.onSurface, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                         Text(accKey, fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                        Text(if (!a.enabled) lx("Disabled", "নিষ্ক্রিয়") else if (online) lx("Connected · used for outgoing calls", "সংযুক্ত · আউটগোয়িং কলে ব্যবহৃত") else activity.registrationMessage, fontSize = 11.sp, fontWeight = FontWeight.Medium, color = if (online) Color(0xFF1E7E52) else MaterialTheme.colorScheme.onSurfaceVariant)
+                                    }
+                                    Spacer(Modifier.width(8.dp))
+                                    Switch(checked = a.enabled, onCheckedChange = { en -> onToggle(i, en) }, colors = SwitchDefaults.colors(checkedTrackColor = MaterialTheme.colorScheme.primary), modifier = Modifier.height(28.dp))
+                                }
+                                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                                    Column(Modifier.weight(1f)) {
+                                        Text(statusLabel, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = statusColor)
                                         if (accRing.isNotBlank()) Text("♪ $accRing", fontSize = 10.5.sp, color = MaterialTheme.colorScheme.primary, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                     }
-                                    Switch(checked = a.enabled, onCheckedChange = { en -> onToggle(i, en) }, colors = SwitchDefaults.colors(checkedTrackColor = MaterialTheme.colorScheme.primary), modifier = Modifier.height(26.dp))
-                                    IconButton(onClick = { activity.pickRingtoneForAccount(accKey) }, modifier = Modifier.size(30.dp)) { Icon(Icons.Filled.MusicNote, lx("Account ringtone", "অ্যাকাউন্ট রিংটোন"), tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(16.dp)) }
-                                    IconButton(onClick = { onShowQr(a) }, modifier = Modifier.size(30.dp)) { Icon(Icons.Filled.QrCode2, lx("Show QR", "QR দেখান"), tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(16.dp)) }
-                                    IconButton(onClick = { onEdit(i) }, modifier = Modifier.size(30.dp)) { Icon(Icons.Filled.Edit, lx("Edit", "এডিট"), tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(16.dp)) }
-                                    IconButton(onClick = { onDelete(i) }, modifier = Modifier.size(30.dp)) { Icon(Icons.Filled.Delete, lx("Delete", "মুছুন"), tint = Color(0xFFD64545), modifier = Modifier.size(16.dp)) }
+                                    Row(horizontalArrangement = Arrangement.spacedBy(2.dp), verticalAlignment = Alignment.CenterVertically) {
+                                        IconButton(onClick = { activity.pickRingtoneForAccount(accKey) }, modifier = Modifier.size(32.dp)) { Icon(Icons.Filled.MusicNote, lx("Account ringtone", "অ্যাকাউন্ট রিংটোন"), tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(17.dp)) }
+                                        IconButton(onClick = { onShowQr(a) }, modifier = Modifier.size(32.dp)) { Icon(Icons.Filled.QrCode2, lx("Show QR", "QR দেখান"), tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(17.dp)) }
+                                        IconButton(onClick = { onEdit(i) }, modifier = Modifier.size(32.dp)) { Icon(Icons.Filled.Edit, lx("Edit", "এডিট"), tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(17.dp)) }
+                                        IconButton(onClick = { onDelete(i) }, modifier = Modifier.size(32.dp)) { Icon(Icons.Filled.Delete, lx("Delete", "মুছুন"), tint = Color(0xFFD64545), modifier = Modifier.size(17.dp)) }
+                                    }
+                                }
+                                if (a.isDefault) {
+                                    Surface(
+                                        shape = RoundedCornerShape(50),
+                                        color = Color(0xFF1E7E52).copy(alpha = 0.14f),
+                                        modifier = Modifier.fillMaxWidth()
+                                    ) {
+                                        Row(
+                                            Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.Center
+                                        ) {
+                                            Icon(Icons.Filled.CallMade, null, tint = Color(0xFF1E7E52), modifier = Modifier.size(15.dp))
+                                            Spacer(Modifier.width(6.dp))
+                                            Text(lx("Default for outgoing calls", "আউটগোয়িং কলের জন্য ডিফল্ট"), fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = Color(0xFF1E7E52))
+                                        }
+                                    }
+                                } else {
+                                    OutlinedButton(
+                                        onClick = { onMakeDefault(i) },
+                                        shape = RoundedCornerShape(50),
+                                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.45f)),
+                                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                                        modifier = Modifier.fillMaxWidth().height(34.dp)
+                                    ) {
+                                        Icon(Icons.Filled.CallMade, null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(15.dp))
+                                        Spacer(Modifier.width(6.dp))
+                                        Text(lx("Use for outgoing calls", "আউটগোয়িং কলের জন্য ব্যবহার করুন"), fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = MaterialTheme.colorScheme.primary)
+                                    }
                                 }
                                 if (hasPortal || balInfo.balanceText.isNotBlank()) {
                                     Surface(
@@ -8279,7 +8486,6 @@ private fun SipAccountsScreen(
                                 }
                             }
                         }
-                        if (!a.isDefault) TextButton(onClick = { onMakeDefault(i) }, modifier = Modifier.padding(start = 8.dp)) { Text(lx("Use for outgoing calls", "ডিফল্ট অ্যাকাউন্ট হিসেবে সেট করুন"), fontSize = 11.sp) }
                     }
                 }
             }
@@ -9542,7 +9748,8 @@ private fun DialerScreen(
     }
     fun pasteNumber() {
         val raw = try { clipboard.getText()?.text.orEmpty() } catch (_: Exception) { "" }
-        val clean = raw.filter { it.isDigit() || it == '+' || it == '*' || it == '#' }.take(22)
+        val token = Regex("""\+?[0-9*#][0-9*#\s\-().]{2,26}""").find(raw)?.value ?: raw
+        val clean = token.filter { it.isDigit() || it == '+' || it == '*' || it == '#' }.take(22)
         if (clean.isBlank()) Toast.makeText(context, lx("No phone number in the clipboard", "ক্লিপবোর্ডে কোনো নম্বর নেই"), Toast.LENGTH_SHORT).show()
         else {
             haptic.performHapticFeedback(HapticFeedbackType.LongPress)

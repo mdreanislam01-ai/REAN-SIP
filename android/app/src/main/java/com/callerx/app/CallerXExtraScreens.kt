@@ -13,6 +13,7 @@ import android.webkit.CookieManager
 import android.webkit.JavascriptInterface
 import android.webkit.WebResourceRequest
 import android.webkit.WebSettings
+import android.webkit.WebStorage
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import android.widget.Toast
@@ -1795,8 +1796,29 @@ fun SipBalanceBackgroundWorker(
                                     }
                                 }
                             }
-                            scheduleProbe(900L)
-                            loadUrl(portalUrl)
+                            val startFetch = {
+                                if (!finished) {
+                                    scheduleProbe(900L)
+                                    try { loadUrl(portalUrl) } catch (_: Throwable) { }
+                                }
+                            }
+                            val needSessionReset = SipPortalStore.activeWebAccountKey != request.accountKey
+                            SipPortalStore.activeWebAccountKey = request.accountKey
+                            if (needSessionReset) {
+                                try { clearCache(true); clearFormData(); clearHistory() } catch (_: Throwable) { }
+                                try { WebStorage.getInstance().deleteAllData() } catch (_: Throwable) { }
+                                try {
+                                    val cm = CookieManager.getInstance()
+                                    cm.removeAllCookies {
+                                        try { cm.flush() } catch (_: Throwable) { }
+                                        mainHandler.post { startFetch() }
+                                    }
+                                } catch (_: Throwable) {
+                                    startFetch()
+                                }
+                            } else {
+                                startFetch()
+                            }
                         }
                     } catch (t: Throwable) {
                         mainHandler.post {
@@ -1940,7 +1962,26 @@ fun SipPortalWebDialog(
                                         }, 2200L)
                                     }
                                 }
-                                loadUrl(portalUrl)
+                                val startLoad = {
+                                    try { loadUrl(portalUrl) } catch (_: Throwable) { }
+                                }
+                                val needSessionReset = SipPortalStore.activeWebAccountKey != accountKey
+                                SipPortalStore.activeWebAccountKey = accountKey
+                                if (needSessionReset) {
+                                    try { clearCache(true); clearFormData(); clearHistory() } catch (_: Throwable) { }
+                                    try { WebStorage.getInstance().deleteAllData() } catch (_: Throwable) { }
+                                    try {
+                                        val cm = CookieManager.getInstance()
+                                        cm.removeAllCookies {
+                                            try { cm.flush() } catch (_: Throwable) { }
+                                            mainHandler.post { startLoad() }
+                                        }
+                                    } catch (_: Throwable) {
+                                        startLoad()
+                                    }
+                                } else {
+                                    startLoad()
+                                }
                             }
                         } catch (t: Throwable) {
                             loading = false
