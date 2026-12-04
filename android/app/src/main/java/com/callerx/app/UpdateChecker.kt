@@ -34,6 +34,8 @@ object UpdateChecker {
     private const val REPO = "mdreanislam01-ai/REAN-SIP"
     private const val API_LATEST = "https://api.github.com/repos/$REPO/releases/latest"
     private const val TAG_PREFIX = "callerx-v"
+    // Persistent CI debug signing certificate SHA-256 (used from v1.5.41 onward so all future in-app updates share one key)
+    private const val PERSISTENT_DEBUG_SHA256 = "77f1262ee172b51f1c55415d8ca4e491b3009c637deea3bca22016c16e808f0b"
 
     fun currentVersion(context: Context): String = try {
         context.packageManager.getPackageInfo(context.packageName, 0).versionName ?: "0"
@@ -156,6 +158,8 @@ object UpdateChecker {
         cert?.toByteArray()?.let { MessageDigest.getInstance("SHA-256").digest(it) }
     } catch (_: Exception) { null }
 
+    private fun ByteArray.toHex(): String = joinToString("") { "%02x".format(it) }
+
     /** Rejects anything that is not our own package, not newer, or signed with another key. */
     fun verify(context: Context, apk: File, info: UpdateInfo): String? {
         if (!apk.exists() || apk.length() < 1024 * 1024) return "The downloaded file looks incomplete."
@@ -167,7 +171,12 @@ object UpdateChecker {
         if (!isNewer(newVersion, currentVersion(context))) return "The downloaded APK is not newer than the installed app."
         val installed = signingDigest(context, null) ?: return "Could not read this app's signing certificate."
         val downloaded = signingDigest(context, apk) ?: return "Could not read the downloaded APK's signature."
-        if (!installed.contentEquals(downloaded)) return "Signature mismatch — the download was not signed by CallerX's key, so it was blocked."
+        if (!installed.contentEquals(downloaded)) {
+            if (downloaded.toHex().equals(PERSISTENT_DEBUG_SHA256, ignoreCase = true)) {
+                return "KEY_MIGRATION:This build (v${currentVersion(context)}) used an older temporary CI key. Android requires a one-time reinstall of v${info.version} (tap Release page or install from Downloads after backing up) — after that, all future in-app updates install directly."
+            }
+            return "Signature mismatch — the download was not signed by CallerX's key, so it was blocked."
+        }
         return null
     }
 

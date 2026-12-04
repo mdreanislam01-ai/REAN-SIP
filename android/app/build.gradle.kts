@@ -20,8 +20,8 @@ android {
         applicationId = "com.callerx.app"
         minSdk = 23
         targetSdk = 35
-        versionCode = 59
-        versionName = "1.5.40"
+        versionCode = 60
+        versionName = "1.5.41"
         /* Keep the universal APK to two ABIs: without this the universal build packs all
            four liblinphone ABIs and grows to ~170 MB. */
         ndk { abiFilters += listOf("arm64-v8a", "armeabi-v7a") }
@@ -39,6 +39,15 @@ android {
     }
 
     signingConfigs {
+        getByName("debug") {
+            val dbg = file("debug.keystore")
+            if (dbg.exists()) {
+                storeFile = dbg
+                storePassword = "android"
+                keyAlias = "androiddebugkey"
+                keyPassword = "android"
+            }
+        }
         if (hasKeystore) {
             create("release") {
                 storeFile = rootProject.file(keystoreProps.getProperty("storeFile"))
