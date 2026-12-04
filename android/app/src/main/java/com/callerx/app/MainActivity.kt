@@ -758,7 +758,10 @@ object SipEngine {
                                 cancelForwardTimer()
                                 if (!sipCallLogged && a != null) {
                                     val dur = if (a.callStartedAt > 0L) ((System.currentTimeMillis() - a.callStartedAt) / 1000L).coerceAtLeast(0L) else 0L
-                                    if (a.callConnected) captureCallQuality(call, a.activeNumber, a.activeCallName)
+                                    if (a.callConnected) {
+                                        captureCallQuality(call, a.activeNumber, a.activeCallName)
+                                        mainHandler.postDelayed({ a.refreshSipBalance(force = true) }, 1500L)
+                                    }
                                     a.logSipCall(a.activeNumber, a.activeCallName, sipCallIncoming, a.callConnected, dur)
                                     sipCallLogged = true
                                 }
@@ -2366,6 +2369,35 @@ class MainActivity : FragmentActivity() {
             }
         }
     }
+    var balanceFetchRequest by mutableStateOf<BalanceFetchRequest?>(null)
+    fun activeSipAccount(): SipAccount? {
+        val list = accountsList()
+        return list.firstOrNull { it.isDefault && it.enabled }
+            ?: list.firstOrNull { it.enabled }
+            ?: list.firstOrNull()
+    }
+    fun refreshSipBalance(account: SipAccount? = null, force: Boolean = true) {
+        val target = account ?: activeSipAccount() ?: return
+        val key = SipPortalStore.accountKey(target.user, target.domain)
+        val cfg = SipPortalStore.getConfig(this, key)
+        if (cfg.portalUrl.isBlank() && cfg.balanceApiUrl.isBlank()) {
+            if (force && account != null) {
+                errorMessage = lx("Add a balance portal website in this SIP account's settings first.", "প্রথমে এই SIP অ্যাকাউন্টে ব্যালেন্স পোর্টাল ওয়েবসাইট যোগ করুন।")
+            }
+            return
+        }
+        val existing = SipPortalStore.getBalance(this, key)
+        if (!force && existing.updatedAt > 0L && (System.currentTimeMillis() - existing.updatedAt) < 5 * 60_000L) {
+            return
+        }
+        balanceFetchRequest = BalanceFetchRequest(
+            accountKey = key,
+            config = cfg,
+            sipUser = target.user,
+            sipPass = target.pass,
+            requestId = System.currentTimeMillis()
+        )
+    }
     var activeCallName by mutableStateOf("")
     var activeCallSource by mutableStateOf("SIP VOIP · HD AUDIO")
     var errorMessage by mutableStateOf("")
@@ -3874,6 +3906,7 @@ private fun CallerXApp(activity: MainActivity) {
     var stylePerson by remember { mutableStateOf<Person?>(null) }
     var qrShowInfo by remember { mutableStateOf<Triple<String, String, String>?>(null) }
     var showQrScanner by remember { mutableStateOf(false) }
+    var portalWebAccount by remember { mutableStateOf<SipAccount?>(null) }
     var analyticsReturnTo by remember { mutableStateOf("home") }
     var searchTick by remember { mutableIntStateOf(0) }
     var sheetNumber by remember { mutableStateOf("") }
@@ -3898,6 +3931,7 @@ private fun CallerXApp(activity: MainActivity) {
     BackHandler(enabled = true) {
         when {
             // close any open sheet first
+            portalWebAccount != null -> portalWebAccount = null
             showQrScanner -> showQrScanner = false
             qrShowInfo != null -> qrShowInfo = null
             sipChatTarget != null -> sipChatTarget = null
@@ -3981,6 +4015,11 @@ private fun CallerXApp(activity: MainActivity) {
             request == "favorites" -> { tab = "Favorites"; screen = "home" }
             request == "missed" -> { tab = "Calls"; filter = "Missed"; screen = "home" }
         }
+    }
+    /* Auto-refresh active SIP account's portal balance silently on launch/account change if stale (>5 min). */
+    LaunchedEffect(activity.accountsTick) {
+        delay(1200)
+        activity.refreshSipBalance(force = false)
     }
     /* "I have seen them": half a second on the Calls tab (or the Missed filter) is enough. */
     LaunchedEffect(tab, filter, screen, activity.resumeTick, recentCalls.size) {
@@ -4103,10 +4142,20 @@ private fun CallerXApp(activity: MainActivity) {
                         "${acc.user}@${acc.domain}",
                         QrTools.sipProvisionJson(acc)
                     )
-                })
+                },
+                onRefreshBalance = { acc -> activity.refreshSipBalance(acc, force = true) },
+                onOpenPortal = { acc -> portalWebAccount = acc })
         } else if (screen == "sipform") {
             SipFormScreen(activity, sipFormIndex, onBack = { screen = "sip" },
-                onSave = { entry, idx -> activity.upsertAccount(entry, idx); screen = "sip" })
+                onSave = { entry, idx, portalCfg ->
+                    activity.upsertAccount(entry, idx)
+                    val k = SipPortalStore.accountKey(entry.user, entry.domain)
+                    SipPortalStore.saveConfig(context, k, portalCfg)
+                    if (portalCfg.portalUrl.isNotBlank() || portalCfg.balanceApiUrl.isNotBlank()) {
+                        activity.refreshSipBalance(entry, force = true)
+                    }
+                    screen = "sip"
+                })
         } else if (screen == "analytics") {
             CallAnalyticsScreen(recentCalls, onBack = { screen = analyticsReturnTo })
         } else if (screen == "routing") {
@@ -4131,6 +4180,18 @@ private fun CallerXApp(activity: MainActivity) {
             val availRoutes = remember(activity.accountsTick, activity.resumeTick) {
                 listOf("SIP", "SIM 1", "SIM 2").filter { activity.routeAvailable(it) }
             }
+            val balVer = SipPortalStore.version
+            val activeAcc = remember(activity.accountsTick, activity.resumeTick) { activity.activeSipAccount() }
+            val dialBalKey = activeAcc?.let { SipPortalStore.accountKey(it.user, it.domain) }.orEmpty()
+            val dialBalCfg = remember(dialBalKey, balVer) { SipPortalStore.getConfig(context, dialBalKey) }
+            val dialBalInfo = remember(dialBalKey, balVer) { SipPortalStore.getBalance(context, dialBalKey) }
+            val dialBalLoading = activity.balanceFetchRequest?.accountKey == dialBalKey && dialBalKey.isNotBlank()
+            val dialBalLabel = when {
+                dialBalKey.isBlank() || (dialBalCfg.portalUrl.isBlank() && dialBalCfg.balanceApiUrl.isBlank() && dialBalInfo.balanceText.isBlank()) -> ""
+                dialBalLoading -> lx("Checking…", "দেখছে…")
+                dialBalInfo.balanceText.isNotBlank() -> dialBalInfo.balanceText
+                else -> lx("Balance", "ব্যালেন্স")
+            }
             DialerScreen(
                 number = number,
                 onNumber = { number = it },
@@ -4146,7 +4207,9 @@ private fun CallerXApp(activity: MainActivity) {
                 onCallPerson = { p -> requestCall(p.number, p.name) },
                 onVoicemail = { activity.dialVoicemail() },
                 voicemailCount = activity.sipVoicemailCount,
-                onScanQr = { showQrScanner = true }
+                onScanQr = { showQrScanner = true },
+                balanceLabel = dialBalLabel,
+                onRefreshBalance = { activity.refreshSipBalance(activeAcc, force = true) }
             )
         } else if (screen == "contact" && selected != null) {
             ContactDetailScreen(activity, selected!!, recentCalls,
@@ -4243,10 +4306,20 @@ private fun CallerXApp(activity: MainActivity) {
                            with only "Online" on the right (see HomeHeader). */
                         /* Label under the accent header: the SIP account's own name,
                            "Offline" when no account has been added. */
-                        val sipAccountLabel = remember(activity.accountsTick, activity.resumeTick) {
-                            val list = activity.accountsList()
-                            val acc = list.firstOrNull { it.isDefault } ?: list.firstOrNull { it.enabled } ?: list.firstOrNull()
-                            acc?.let { a -> listOf(a.displayName, a.name, a.user).firstOrNull { it.isNotBlank() } } ?: ""
+                        val balVer = SipPortalStore.version
+                        val activeAcc = remember(activity.accountsTick, activity.resumeTick) { activity.activeSipAccount() }
+                        val sipAccountLabel = remember(activeAcc) {
+                            activeAcc?.let { a -> listOf(a.displayName, a.name, a.user).firstOrNull { it.isNotBlank() } } ?: ""
+                        }
+                        val balKey = activeAcc?.let { SipPortalStore.accountKey(it.user, it.domain) }.orEmpty()
+                        val balCfg = remember(balKey, balVer) { SipPortalStore.getConfig(context, balKey) }
+                        val balInfo = remember(balKey, balVer) { SipPortalStore.getBalance(context, balKey) }
+                        val balLoading = activity.balanceFetchRequest?.accountKey == balKey && balKey.isNotBlank()
+                        val headerBalanceLabel = when {
+                            balKey.isBlank() || (balCfg.portalUrl.isBlank() && balCfg.balanceApiUrl.isBlank() && balInfo.balanceText.isBlank()) -> ""
+                            balLoading -> lx("Checking…", "দেখছে…")
+                            balInfo.balanceText.isNotBlank() -> balInfo.balanceText
+                            else -> lx("Check balance", "ব্যালেন্স দেখুন")
                         }
                         val hits = when (tab) {
                             "Contacts" -> contacts.count { matchesQuery(it.name, it.number, debouncedQuery) }
@@ -4258,6 +4331,9 @@ private fun CallerXApp(activity: MainActivity) {
                             tab = tab,
                             online = activity.registered,
                             accountLabel = sipAccountLabel,
+                            balanceLabel = headerBalanceLabel,
+                            balanceLoading = balLoading,
+                            onRefreshBalance = { activity.refreshSipBalance(activeAcc, force = true) },
                             dark = dark,
                             query = query,
                             onQuery = { query = it },
@@ -4401,30 +4477,77 @@ private fun CallerXApp(activity: MainActivity) {
         if (showSipInfo) {
             val accounts = remember(activity.accountsTick, activity.resumeTick) { activity.accountsList() }
             val acc = accounts.firstOrNull { it.isDefault } ?: accounts.firstOrNull { it.enabled } ?: accounts.firstOrNull()
+            val balVer = SipPortalStore.version
+            val accKey = acc?.let { SipPortalStore.accountKey(it.user, it.domain) }.orEmpty()
+            val portalCfg = remember(accKey, balVer) { SipPortalStore.getConfig(context, accKey) }
+            val balInfo = remember(accKey, balVer) { SipPortalStore.getBalance(context, accKey) }
+            val balLoading = activity.balanceFetchRequest?.accountKey == accKey && accKey.isNotBlank()
             AlertDialog(
                 onDismissRequest = { showSipInfo = false },
-                title = { Text(if (acc == null) "SIP status" else (acc.displayName.ifBlank { acc.name }).ifBlank { acc.user }) },
+                title = { Text(if (acc == null) lx("SIP status", "SIP অবস্থা") else (acc.displayName.ifBlank { acc.name }).ifBlank { acc.user }) },
                 text = {
                     Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
                         Text(
-                            if (acc == null) "No SIP account added" else if (activity.registered) "Online · registered" else "Offline · connecting",
+                            if (acc == null) lx("No SIP account added", "কোনো SIP অ্যাকাউন্ট যোগ করা নেই")
+                            else if (activity.registered) lx("Online · registered", "অনলাইন · রেজিস্টার্ড")
+                            else lx("Offline · connecting", "অফলাইন · সংযোগ হচ্ছে"),
                             fontWeight = FontWeight.SemiBold, fontSize = 13.sp,
                             color = if (acc == null) Color(0xFFD64545) else if (activity.registered) Color(0xFF1E7E52) else Color(0xFFD47622)
                         )
                         if (acc != null) {
                             Text("${acc.user}@${acc.domain}:${acc.port} · ${acc.transport.uppercase()}", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                             Text("Registration refresh 300 s · keepalive 15 s · Opus 16 kHz mono", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            if (portalCfg.portalUrl.isNotBlank() || portalCfg.balanceApiUrl.isNotBlank() || balInfo.balanceText.isNotBlank()) {
+                                Surface(
+                                    shape = RoundedCornerShape(12.dp),
+                                    color = MaterialTheme.colorScheme.primary.copy(alpha = 0.08f),
+                                    modifier = Modifier.fillMaxWidth().padding(top = 4.dp)
+                                ) {
+                                    Column(Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                        Row(verticalAlignment = Alignment.CenterVertically) {
+                                            Icon(Icons.Filled.AccountBalanceWallet, null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(16.dp))
+                                            Spacer(Modifier.width(6.dp))
+                                            Text(
+                                                when {
+                                                    balLoading -> lx("Checking balance…", "ব্যালেন্স দেখা হচ্ছে…")
+                                                    balInfo.balanceText.isNotBlank() -> "${lx("Balance", "ব্যালেন্স")}: ${balInfo.balanceText}"
+                                                    else -> lx("Portal connected", "পোর্টাল সংযুক্ত")
+                                                },
+                                                fontWeight = FontWeight.Bold, fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurface, modifier = Modifier.weight(1f)
+                                            )
+                                            TextButton(onClick = { activity.refreshSipBalance(acc, force = true) }, contentPadding = PaddingValues(horizontal = 6.dp)) {
+                                                Text(lx("Refresh", "রিফ্রেশ"), fontSize = 11.5.sp)
+                                            }
+                                        }
+                                        if (balInfo.updatedAt > 0L) {
+                                            Text("${lx("Updated", "আপডেট")}: ${formatBalanceAge(balInfo.updatedAt)}", fontSize = 10.5.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                        } else if (balInfo.status == "error" && balInfo.errorNote.isNotBlank()) {
+                                            Text(balInfo.errorNote, fontSize = 10.5.sp, color = Color(0xFFD64545))
+                                        }
+                                        if (portalCfg.portalUrl.isNotBlank()) {
+                                            TextButton(
+                                                onClick = { showSipInfo = false; portalWebAccount = acc },
+                                                contentPadding = PaddingValues(0.dp)
+                                            ) {
+                                                Icon(Icons.Filled.Language, null, modifier = Modifier.size(14.dp))
+                                                Spacer(Modifier.width(4.dp))
+                                                Text(lx("Open full portal (CDR / history)", "সম্পূর্ণ পোর্টাল খুলুন (কল হিস্টরি)"), fontSize = 11.5.sp)
+                                            }
+                                        }
+                                    }
+                                }
+                            }
                         }
                         Text(activity.registrationMessage, fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurface)
                         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                             Text(
-                                latencyText.ifBlank { "Server latency: not measured" },
+                                latencyText.ifBlank { lx("Server latency: not measured", "সার্ভার ল্যাটেন্সি: মাপা হয়নি") },
                                 fontSize = 11.5.sp, color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 modifier = Modifier.weight(1f)
                             )
                             TextButton(onClick = {
                                 if (acc == null) return@TextButton
-                                latencyText = "Measuring…"
+                                latencyText = lx("Measuring…", "মাপা হচ্ছে…")
                                 val host = acc.domain
                                 val port = acc.port.toIntOrNull() ?: if (acc.transport.equals("tls", true)) 5061 else 5060
                                 netScope.launch {
@@ -4439,12 +4562,12 @@ private fun CallerXApp(activity: MainActivity) {
                                     }
                                     latencyText = if (ms >= 0) "Server latency: $ms ms · $host:$port" else "Server unreachable ($host:$port)"
                                 }
-                            }) { Text("Measure", fontSize = 11.5.sp, maxLines = 1, softWrap = false) }
+                            }) { Text(lx("Measure", "মাপুন"), fontSize = 11.5.sp, maxLines = 1, softWrap = false) }
                         }
                     }
                 },
-                confirmButton = { TextButton(onClick = { showSipInfo = false; screen = "sip" }) { Text("Manage accounts") } },
-                dismissButton = { TextButton(onClick = { showSipInfo = false }) { Text("Close") } }
+                confirmButton = { TextButton(onClick = { showSipInfo = false; screen = "sip" }) { Text(lx("Manage accounts", "অ্যাকাউন্ট পরিচালনা")) } },
+                dismissButton = { TextButton(onClick = { showSipInfo = false }) { Text(lx("Close", "বন্ধ")) } }
             )
         }
         if (showRouteDialog) {
@@ -4611,6 +4734,22 @@ private fun CallerXApp(activity: MainActivity) {
                 onDismiss = { showQrScanner = false }
             )
         }
+        val pAcc = portalWebAccount
+        if (pAcc != null) {
+            val pKey = SipPortalStore.accountKey(pAcc.user, pAcc.domain)
+            val pCfg = remember(pKey, SipPortalStore.version) { SipPortalStore.getConfig(context, pKey) }
+            SipPortalWebDialog(
+                accountKey = pKey,
+                config = pCfg,
+                sipUser = pAcc.user,
+                sipPass = pAcc.pass,
+                onDismiss = { portalWebAccount = null }
+            )
+        }
+        SipBalanceBackgroundWorker(
+            request = activity.balanceFetchRequest,
+            onFinished = { activity.balanceFetchRequest = null }
+        )
         /* PIN / Biometric lock sits on top of everything except a live call: an incoming or ongoing call
            must never be hidden behind the app-lock keypad. */
         val bioEnabled = remember(activity.resumeTick) { prefs.getBoolean("setting:biometricLock", false) && activity.canUseBiometric() }
@@ -4647,6 +4786,9 @@ private fun HomeHeader(
     tab: String,
     online: Boolean,
     accountLabel: String,
+    balanceLabel: String = "",
+    balanceLoading: Boolean = false,
+    onRefreshBalance: () -> Unit = {},
     dark: Boolean,
     query: String,
     onQuery: (String) -> Unit,
@@ -4683,7 +4825,25 @@ private fun HomeHeader(
                 Text(subtitle, fontSize = 11.sp, color = headerText.copy(alpha = 0.85f), maxLines = 1,
                     overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 1.dp))
             }
-            OnlinePill(online, accountLabel, onSip)
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                if (balanceLabel.isNotBlank()) {
+                    Surface(onClick = onRefreshBalance, shape = RoundedCornerShape(50), color = Color.White.copy(alpha = 0.22f)) {
+                        Row(
+                            Modifier.padding(horizontal = 9.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            if (balanceLoading) {
+                                CircularProgressIndicator(color = Color.White, strokeWidth = 1.8.dp, modifier = Modifier.size(11.dp))
+                            } else {
+                                Icon(Icons.Filled.AccountBalanceWallet, lx("SIP Balance", "SIP ব্যালেন্স"), tint = Color(0xFF9DF7C4), modifier = Modifier.size(13.dp))
+                            }
+                            Text(balanceLabel, fontSize = 11.sp, fontWeight = FontWeight.Bold, color = Color.White, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.widthIn(max = 92.dp))
+                        }
+                    }
+                }
+                OnlinePill(online, accountLabel, onSip)
+            }
         }
         Spacer(Modifier.height(10.dp))
         SearchField(query, onQuery, focus, onSearchDone, headerColor, dark, onDialer)
@@ -6520,10 +6680,13 @@ private fun SipAccountsScreen(
     onToggle: (Int, Boolean) -> Unit,
     onMakeDefault: (Int) -> Unit,
     onScanQr: () -> Unit = {},
-    onShowQr: (SipAccount) -> Unit = {}
+    onShowQr: (SipAccount) -> Unit = {},
+    onRefreshBalance: (SipAccount) -> Unit = {},
+    onOpenPortal: (SipAccount) -> Unit = {}
 ) {
     val accounts = activity.accountsList()
     val ctx = LocalContext.current
+    val balVer = SipPortalStore.version
     Column(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
         TopBar(lx("SIP Account", "SIP অ্যাকাউন্ট"), onBack)
         Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp)) {
@@ -6539,22 +6702,69 @@ private fun SipAccountsScreen(
                     accounts.forEachIndexed { i, a ->
                         val online = activity.registered && a.isDefault
                         val accKey = "${a.user}@${a.domain}"
+                        val balKey = SipPortalStore.accountKey(a.user, a.domain)
+                        val portalCfg = remember(balKey, balVer) { SipPortalStore.getConfig(ctx, balKey) }
+                        val balInfo = remember(balKey, balVer) { SipPortalStore.getBalance(ctx, balKey) }
+                        val balLoading = activity.balanceFetchRequest?.accountKey == balKey
+                        val hasPortal = portalCfg.portalUrl.isNotBlank() || portalCfg.balanceApiUrl.isNotBlank()
                         val accRing = remember(accKey, activity.resumeTick) { ContactStyleStore.accountRingtoneLabel(ctx, accKey) }
                         Surface(Modifier.fillMaxWidth().padding(vertical = 5.dp), shape = RoundedCornerShape(18.dp), color = MaterialTheme.colorScheme.primary.copy(alpha = if (a.isDefault) 0.08f else 0.04f)) {
-                            Row(Modifier.padding(13.dp), verticalAlignment = Alignment.CenterVertically) {
-                                Icon(if (online) Icons.Filled.CheckCircle else Icons.Filled.CloudOff, null, tint = if (online) Color(0xFF22A06B) else MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(20.dp))
-                                Spacer(Modifier.width(10.dp))
-                                Column(Modifier.weight(1f)) {
-                                    Text(a.name.ifBlank { a.user }, fontSize = 15.sp, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.onSurface)
-                                    Text(accKey, fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                    Text(if (!a.enabled) lx("Disabled", "নিষ্ক্রিয়") else if (online) lx("Connected · used for outgoing calls", "সংযুক্ত · আউটগোয়িং কলে ব্যবহৃত") else activity.registrationMessage, fontSize = 11.sp, fontWeight = FontWeight.Medium, color = if (online) Color(0xFF1E7E52) else MaterialTheme.colorScheme.onSurfaceVariant)
-                                    if (accRing.isNotBlank()) Text("♪ $accRing", fontSize = 10.5.sp, color = MaterialTheme.colorScheme.primary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Column(Modifier.padding(13.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Icon(if (online) Icons.Filled.CheckCircle else Icons.Filled.CloudOff, null, tint = if (online) Color(0xFF22A06B) else MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(20.dp))
+                                    Spacer(Modifier.width(10.dp))
+                                    Column(Modifier.weight(1f)) {
+                                        Text(a.name.ifBlank { a.user }, fontSize = 15.sp, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.onSurface)
+                                        Text(accKey, fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                        Text(if (!a.enabled) lx("Disabled", "নিষ্ক্রিয়") else if (online) lx("Connected · used for outgoing calls", "সংযুক্ত · আউটগোয়িং কলে ব্যবহৃত") else activity.registrationMessage, fontSize = 11.sp, fontWeight = FontWeight.Medium, color = if (online) Color(0xFF1E7E52) else MaterialTheme.colorScheme.onSurfaceVariant)
+                                        if (accRing.isNotBlank()) Text("♪ $accRing", fontSize = 10.5.sp, color = MaterialTheme.colorScheme.primary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    }
+                                    Switch(checked = a.enabled, onCheckedChange = { en -> onToggle(i, en) }, colors = SwitchDefaults.colors(checkedTrackColor = MaterialTheme.colorScheme.primary), modifier = Modifier.height(26.dp))
+                                    IconButton(onClick = { activity.pickRingtoneForAccount(accKey) }, modifier = Modifier.size(30.dp)) { Icon(Icons.Filled.MusicNote, lx("Account ringtone", "অ্যাকাউন্ট রিংটোন"), tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(16.dp)) }
+                                    IconButton(onClick = { onShowQr(a) }, modifier = Modifier.size(30.dp)) { Icon(Icons.Filled.QrCode2, lx("Show QR", "QR দেখান"), tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(16.dp)) }
+                                    IconButton(onClick = { onEdit(i) }, modifier = Modifier.size(30.dp)) { Icon(Icons.Filled.Edit, lx("Edit", "এডিট"), tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(16.dp)) }
+                                    IconButton(onClick = { onDelete(i) }, modifier = Modifier.size(30.dp)) { Icon(Icons.Filled.Delete, lx("Delete", "মুছুন"), tint = Color(0xFFD64545), modifier = Modifier.size(16.dp)) }
                                 }
-                                Switch(checked = a.enabled, onCheckedChange = { en -> onToggle(i, en) }, colors = SwitchDefaults.colors(checkedTrackColor = MaterialTheme.colorScheme.primary), modifier = Modifier.height(26.dp))
-                                IconButton(onClick = { activity.pickRingtoneForAccount(accKey) }, modifier = Modifier.size(32.dp)) { Icon(Icons.Filled.MusicNote, lx("Account ringtone", "অ্যাকাউন্ট রিংটোন"), tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(16.dp)) }
-                                IconButton(onClick = { onShowQr(a) }, modifier = Modifier.size(32.dp)) { Icon(Icons.Filled.QrCode2, lx("Show QR", "QR দেখান"), tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(16.dp)) }
-                                IconButton(onClick = { onEdit(i) }, modifier = Modifier.size(32.dp)) { Icon(Icons.Filled.Edit, lx("Edit", "এডিট"), tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(16.dp)) }
-                                IconButton(onClick = { onDelete(i) }, modifier = Modifier.size(32.dp)) { Icon(Icons.Filled.Delete, lx("Delete", "মুছুন"), tint = Color(0xFFD64545), modifier = Modifier.size(16.dp)) }
+                                if (hasPortal || balInfo.balanceText.isNotBlank()) {
+                                    Surface(
+                                        shape = RoundedCornerShape(12.dp),
+                                        color = MaterialTheme.colorScheme.surface.copy(alpha = 0.85f),
+                                        modifier = Modifier.fillMaxWidth()
+                                    ) {
+                                        Row(Modifier.padding(horizontal = 10.dp, vertical = 7.dp), verticalAlignment = Alignment.CenterVertically) {
+                                            if (balLoading) {
+                                                CircularProgressIndicator(strokeWidth = 2.dp, modifier = Modifier.size(15.dp))
+                                            } else {
+                                                Icon(Icons.Filled.AccountBalanceWallet, null, tint = Color(0xFF1EAA62), modifier = Modifier.size(16.dp))
+                                            }
+                                            Spacer(Modifier.width(8.dp))
+                                            Column(Modifier.weight(1f)) {
+                                                Text(
+                                                    when {
+                                                        balLoading -> lx("Checking portal balance…", "পোর্টাল থেকে ব্যালেন্স দেখা হচ্ছে…")
+                                                        balInfo.balanceText.isNotBlank() -> "${lx("Balance", "ব্যালেন্স")}: ${balInfo.balanceText}"
+                                                        else -> lx("Portal connected · tap refresh", "পোর্টাল সংযুক্ত · রিফ্রেশ চাপুন")
+                                                    },
+                                                    fontSize = 12.5.sp, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.onSurface
+                                                )
+                                                val meta = when {
+                                                    balInfo.status == "error" && balInfo.errorNote.isNotBlank() -> balInfo.errorNote
+                                                    balInfo.updatedAt > 0L -> "${lx("Updated", "আপডেট")}: ${formatBalanceAge(balInfo.updatedAt)} · ${portalCfg.portalUrl.removePrefix("https://").removePrefix("http://").trimEnd('/')}"
+                                                    else -> portalCfg.portalUrl.ifBlank { portalCfg.balanceApiUrl }
+                                                }
+                                                Text(meta, fontSize = 10.5.sp, color = if (balInfo.status == "error") Color(0xFFD64545) else MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                            }
+                                            IconButton(onClick = { onRefreshBalance(a) }, modifier = Modifier.size(30.dp)) {
+                                                Icon(Icons.Filled.Refresh, lx("Refresh balance", "ব্যালেন্স রিফ্রেশ"), tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(16.dp))
+                                            }
+                                            if (portalCfg.portalUrl.isNotBlank()) {
+                                                IconButton(onClick = { onOpenPortal(a) }, modifier = Modifier.size(30.dp)) {
+                                                    Icon(Icons.Filled.Language, lx("Open portal", "পোর্টাল খুলুন"), tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(16.dp))
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
                             }
                         }
                         if (!a.isDefault) TextButton(onClick = { onMakeDefault(i) }, modifier = Modifier.padding(start = 8.dp)) { Text(lx("Use for outgoing calls", "ডিফল্ট অ্যাকাউন্ট হিসেবে সেট করুন"), fontSize = 11.sp) }
@@ -6568,8 +6778,13 @@ private fun SipAccountsScreen(
 }
 
 @Composable
-private fun SipFormScreen(activity: MainActivity, editIndex: Int, onBack: () -> Unit, onSave: (SipAccount, Int) -> Unit) {
+private fun SipFormScreen(activity: MainActivity, editIndex: Int, onBack: () -> Unit, onSave: (SipAccount, Int, SipPortalConfig) -> Unit) {
+    val context = LocalContext.current
     val existing = if (editIndex >= 0) activity.accountsList().getOrNull(editIndex) else null
+    val existingPortal = remember(existing) {
+        if (existing != null) SipPortalStore.getConfig(context, SipPortalStore.accountKey(existing.user, existing.domain))
+        else SipPortalConfig()
+    }
     var name by remember { mutableStateOf(existing?.name ?: "") }
     var user by remember { mutableStateOf(existing?.user ?: "") }
     var pass by remember { mutableStateOf(existing?.pass ?: "") }
@@ -6582,10 +6797,19 @@ private fun SipFormScreen(activity: MainActivity, editIndex: Int, onBack: () -> 
     var isDefault by remember { mutableStateOf(existing?.isDefault ?: activity.accountsList().isEmpty()) }
     var showPass by remember { mutableStateOf(false) }
     var showProxy by remember { mutableStateOf(false) }
+
+    var portalUrl by remember { mutableStateOf(existingPortal.portalUrl) }
+    var portalUser by remember { mutableStateOf(existingPortal.portalUser) }
+    var portalPass by remember { mutableStateOf(existingPortal.portalPass) }
+    var balanceApiUrl by remember { mutableStateOf(existingPortal.balanceApiUrl) }
+    var currencyHint by remember { mutableStateOf(existingPortal.currencyHint) }
+    var showPortalAdvanced by remember { mutableStateOf(existingPortal.portalUser.isNotBlank() || existingPortal.balanceApiUrl.isNotBlank()) }
+    var showPortalPass by remember { mutableStateOf(false) }
+
     val ready = user.isNotBlank() && pass.isNotBlank() && domain.isNotBlank()
 
     Column(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
-        TopBar(if (editIndex >= 0) "Edit SIP Account" else "Add SIP Account", onBack)
+        TopBar(if (editIndex >= 0) lx("Edit SIP Account", "SIP অ্যাকাউন্ট এডিট") else lx("Add SIP Account", "SIP অ্যাকাউন্ট যোগ করুন"), onBack)
         Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp)) {
             Card(shape = RoundedCornerShape(22.dp), colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
                 Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -6593,23 +6817,29 @@ private fun SipFormScreen(activity: MainActivity, editIndex: Int, onBack: () -> 
                         Box(Modifier.size(40.dp).clip(RoundedCornerShape(12.dp)).background(MaterialTheme.colorScheme.primary), contentAlignment = Alignment.Center) { Icon(Icons.Filled.Cloud, null, tint = Color.White, modifier = Modifier.size(19.dp)) }
                         Spacer(Modifier.width(10.dp))
                         Column(Modifier.weight(1f)) {
-                            Text(if (editIndex >= 0) "Edit SIP Account" else "New SIP Account", fontSize = 15.sp, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.onSurface)
-                            Text("Extension, Domain & Protocol", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            Text(if (editIndex >= 0) lx("Edit SIP Account", "SIP অ্যাকাউন্ট এডিট") else lx("New SIP Account", "নতুন SIP অ্যাকাউন্ট"), fontSize = 15.sp, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.onSurface)
+                            Text(lx("Extension, Domain & Protocol", "ইউজার, ডোমেইন ও প্রোটোকল"), fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         }
                         Column(horizontalAlignment = Alignment.End) {
                             Text("Auto-Boot", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                             Switch(checked = autoBoot, onCheckedChange = { autoBoot = it }, colors = SwitchDefaults.colors(checkedTrackColor = MaterialTheme.colorScheme.primary), modifier = Modifier.height(24.dp))
                         }
                     }
-                    OutlinedTextField(name, { name = it }, Modifier.fillMaxWidth(), label = { Text("Account Name *", fontSize = 12.sp) }, placeholder = { Text("e.g. Office, Home", fontSize = 13.sp) }, singleLine = true, shape = RoundedCornerShape(14.dp))
+                    OutlinedTextField(name, { name = it }, Modifier.fillMaxWidth(), label = { Text(lx("Account Name *", "অ্যাকাউন্টের নাম *"), fontSize = 12.sp) }, placeholder = { Text("e.g. AmarIP, Office", fontSize = 13.sp) }, singleLine = true, shape = RoundedCornerShape(14.dp))
                     Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                        OutlinedTextField(user, { user = it }, Modifier.weight(1f), label = { Text("Username *", fontSize = 12.sp) }, placeholder = { Text("1001", fontSize = 13.sp) }, singleLine = true, shape = RoundedCornerShape(14.dp))
-                        OutlinedTextField(pass, { pass = it }, Modifier.weight(1f), label = { Text("Password *", fontSize = 12.sp) }, singleLine = true, shape = RoundedCornerShape(14.dp),
+                        OutlinedTextField(user, { user = it }, Modifier.weight(1f), label = { Text(lx("Username *", "ইউজারনেম *"), fontSize = 12.sp) }, placeholder = { Text("1001", fontSize = 13.sp) }, singleLine = true, shape = RoundedCornerShape(14.dp))
+                        OutlinedTextField(pass, { pass = it }, Modifier.weight(1f), label = { Text(lx("Password *", "পাসওয়ার্ড *"), fontSize = 12.sp) }, singleLine = true, shape = RoundedCornerShape(14.dp),
                             visualTransformation = if (showPass) androidx.compose.ui.text.input.VisualTransformation.None else androidx.compose.ui.text.input.PasswordVisualTransformation(),
                             trailingIcon = { IconButton(onClick = { showPass = !showPass }) { Icon(if (showPass) Icons.Filled.VisibilityOff else Icons.Filled.Visibility, "Show password", modifier = Modifier.size(18.dp)) } })
                     }
                     Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                        OutlinedTextField(domain, { domain = it }, Modifier.weight(1.6f), label = { Text("SIP Domain / IP *", fontSize = 12.sp) }, placeholder = { Text("sip.server.com", fontSize = 13.sp) }, singleLine = true, shape = RoundedCornerShape(14.dp))
+                        OutlinedTextField(domain, {
+                            domain = it
+                            if (portalUrl.isBlank() && it.contains("amarip", ignoreCase = true)) {
+                                portalUrl = SipPortalStore.AMARIP_URL
+                                if (currencyHint.isBlank()) currencyHint = "৳"
+                            }
+                        }, Modifier.weight(1.6f), label = { Text(lx("SIP Domain / IP *", "SIP ডোমেইন / IP *"), fontSize = 12.sp) }, placeholder = { Text("sip.server.com", fontSize = 13.sp) }, singleLine = true, shape = RoundedCornerShape(14.dp))
                         OutlinedTextField(port, { port = it }, Modifier.weight(0.8f), label = { Text("Port", fontSize = 12.sp) }, singleLine = true, shape = RoundedCornerShape(14.dp))
                     }
                     Row(verticalAlignment = Alignment.CenterVertically) {
@@ -6624,15 +6854,77 @@ private fun SipFormScreen(activity: MainActivity, editIndex: Int, onBack: () -> 
                         OutlinedTextField(proxy, { proxy = it }, Modifier.fillMaxWidth(), label = { Text("Proxy / Outbound (optional)", fontSize = 12.sp) }, placeholder = { Text("sip.proxy.com:5060;transport=udp", fontSize = 12.sp) }, singleLine = true, shape = RoundedCornerShape(14.dp))
                         OutlinedTextField(displayName, { displayName = it }, Modifier.fillMaxWidth(), label = { Text("Display name (optional)", fontSize = 12.sp) }, singleLine = true, shape = RoundedCornerShape(14.dp))
                     }
+
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Icon(Icons.Filled.AccountBalanceWallet, null, tint = Color(0xFF1EAA62), modifier = Modifier.size(18.dp))
+                        Column(Modifier.weight(1f)) {
+                            Text(lx("Live Balance Website (AmarIP or Any Company)", "লাইভ ব্যালেন্স ওয়েবসাইট (AmarIP বা যেকোনো কোম্পানি)"), fontSize = 13.5.sp, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.onSurface)
+                            Text(lx("Shows your balance directly in CallerX without opening a browser", "ওয়েবসাইটে না ঢুকেই অ্যাপের ভেতরে সরাসরি ব্যালেন্স দেখাবে"), fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        FilterChip(
+                            selected = portalUrl.contains("amarip.net", ignoreCase = true),
+                            onClick = {
+                                portalUrl = SipPortalStore.AMARIP_URL
+                                if (currencyHint.isBlank()) currencyHint = "৳"
+                            },
+                            leadingIcon = { Icon(Icons.Filled.Language, null, modifier = Modifier.size(14.dp)) },
+                            label = { Text("AmarIP (amarip.net)", fontSize = 11.5.sp) }
+                        )
+                        if (portalUrl.isNotBlank()) {
+                            AssistChip(
+                                onClick = { portalUrl = ""; balanceApiUrl = "" },
+                                label = { Text(lx("Clear", "মুছুন"), fontSize = 11.5.sp) }
+                            )
+                        }
+                    }
+                    OutlinedTextField(
+                        value = portalUrl,
+                        onValueChange = { portalUrl = it },
+                        modifier = Modifier.fillMaxWidth(),
+                        label = { Text(lx("Balance Portal Website URL (optional)", "ব্যালেন্স পোর্টাল ওয়েবসাইট URL (ঐচ্ছিক)"), fontSize = 12.sp) },
+                        placeholder = { Text("https://amarip.net/ or https://panel.provider.com", fontSize = 12.sp) },
+                        singleLine = true,
+                        shape = RoundedCornerShape(14.dp)
+                    )
+                    TextButton(onClick = { showPortalAdvanced = !showPortalAdvanced }, contentPadding = PaddingValues(0.dp)) {
+                        Text(lx("Different portal login / Direct API URL (optional)", "ভিন্ন পোর্টাল লগইন / ডিরেক্ট API (ঐচ্ছিক)"), fontSize = 12.sp)
+                        Icon(if (showPortalAdvanced) Icons.Filled.ExpandLess else Icons.Filled.ExpandMore, null, modifier = Modifier.size(15.dp))
+                    }
+                    if (showPortalAdvanced) {
+                        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                            OutlinedTextField(portalUser, { portalUser = it }, Modifier.weight(1f), label = { Text(lx("Portal Username", "পোর্টাল ইউজার"), fontSize = 11.5.sp) }, placeholder = { Text(lx("Same as SIP", "SIP ইউজারই চলবে"), fontSize = 11.5.sp) }, singleLine = true, shape = RoundedCornerShape(14.dp))
+                            OutlinedTextField(portalPass, { portalPass = it }, Modifier.weight(1f), label = { Text(lx("Portal Password", "পোর্টাল পাসওয়ার্ড"), fontSize = 11.5.sp) }, placeholder = { Text(lx("Same as SIP", "SIP পাসই চলবে"), fontSize = 11.5.sp) }, singleLine = true, shape = RoundedCornerShape(14.dp),
+                                visualTransformation = if (showPortalPass) androidx.compose.ui.text.input.VisualTransformation.None else androidx.compose.ui.text.input.PasswordVisualTransformation(),
+                                trailingIcon = { IconButton(onClick = { showPortalPass = !showPortalPass }) { Icon(if (showPortalPass) Icons.Filled.VisibilityOff else Icons.Filled.Visibility, null, modifier = Modifier.size(17.dp)) } })
+                        }
+                        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                            OutlinedTextField(balanceApiUrl, { balanceApiUrl = it }, Modifier.weight(1.7f), label = { Text(lx("Direct Balance API URL (optional)", "ডিরেক্ট ব্যালেন্স API URL"), fontSize = 11.5.sp) }, placeholder = { Text("https://.../balance?user={user}", fontSize = 11.5.sp) }, singleLine = true, shape = RoundedCornerShape(14.dp))
+                            OutlinedTextField(currencyHint, { currencyHint = it.take(6) }, Modifier.weight(0.7f), label = { Text(lx("Currency", "মুদ্রা"), fontSize = 11.5.sp) }, placeholder = { Text("৳ / $", fontSize = 11.5.sp) }, singleLine = true, shape = RoundedCornerShape(14.dp))
+                        }
+                    }
+
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Checkbox(checked = isDefault, onCheckedChange = { isDefault = it }, colors = CheckboxDefaults.colors(checkedColor = MaterialTheme.colorScheme.primary))
-                        Text("Use for outgoing calls (default)", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Text(lx("Use for outgoing calls (default)", "আউটগোয়িং কলের ডিফল্ট অ্যাকাউন্ট"), fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
-                    Button(onClick = { onSave(SipAccount(name.trim(), user.trim(), pass, domain.trim().removePrefix("sip:").substringBefore(';'), port.trim().ifBlank { "5060" }, transport, proxy.trim(), displayName.trim(), autoBoot, true, isDefault), editIndex) },
-                        enabled = ready, modifier = Modifier.fillMaxWidth().height(50.dp), shape = RoundedCornerShape(16.dp)) {
-                        Icon(Icons.Filled.CheckCircle, null, modifier = Modifier.size(17.dp)); Spacer(Modifier.width(8.dp)); Text("Save & Connect SIP", fontWeight = FontWeight.SemiBold)
+                    Button(onClick = {
+                        val cleanDom = domain.trim().removePrefix("sip:").substringBefore(';')
+                        val acc = SipAccount(name.trim(), user.trim(), pass, cleanDom, port.trim().ifBlank { "5060" }, transport, proxy.trim(), displayName.trim(), autoBoot, true, isDefault)
+                        val pCfg = SipPortalConfig(
+                            portalUrl = normalizePortalUrl(portalUrl),
+                            portalUser = portalUser.trim(),
+                            portalPass = portalPass,
+                            balanceApiUrl = balanceApiUrl.trim(),
+                            currencyHint = currencyHint.trim()
+                        )
+                        onSave(acc, editIndex, pCfg)
+                    }, enabled = ready, modifier = Modifier.fillMaxWidth().height(50.dp), shape = RoundedCornerShape(16.dp)) {
+                        Icon(Icons.Filled.CheckCircle, null, modifier = Modifier.size(17.dp)); Spacer(Modifier.width(8.dp)); Text(lx("Save & Connect SIP", "সেভ ও কানেক্ট করুন"), fontWeight = FontWeight.SemiBold)
                     }
-                    if (!ready) Text("Fill username, password and SIP domain to enable saving.", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    if (!ready) Text(lx("Fill username, password and SIP domain to enable saving.", "সেভ করতে ইউজারনেম, পাসওয়ার্ড ও SIP ডোমেইন দিন।"), fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
             }
         }
@@ -7668,7 +7960,9 @@ private fun DialerScreen(
     onCallPerson: (Person) -> Unit,
     onVoicemail: () -> Unit = {},
     voicemailCount: Int = 0,
-    onScanQr: () -> Unit = {}
+    onScanQr: () -> Unit = {},
+    balanceLabel: String = "",
+    onRefreshBalance: () -> Unit = {}
 ) {
     val context = LocalContext.current
     val clipboard = LocalClipboardManager.current
@@ -7768,6 +8062,19 @@ private fun DialerScreen(
                 fontSize = 14.sp, fontWeight = FontWeight.SemiBold, letterSpacing = 0.3.sp,
                 color = MaterialTheme.colorScheme.onPrimary.copy(alpha = 0.95f)
             )
+            if (balanceLabel.isNotBlank()) {
+                Surface(
+                    onClick = onRefreshBalance,
+                    shape = RoundedCornerShape(50),
+                    color = Color.White.copy(alpha = 0.20f),
+                    modifier = Modifier.padding(end = 4.dp)
+                ) {
+                    Row(Modifier.padding(horizontal = 8.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Icon(Icons.Filled.AccountBalanceWallet, null, tint = Color(0xFF9DF7C4), modifier = Modifier.size(13.dp))
+                        Text(balanceLabel, fontSize = 11.sp, fontWeight = FontWeight.Bold, color = Color.White, maxLines = 1)
+                    }
+                }
+            }
             if (voicemailCount > 0) {
                 Surface(
                     onClick = onVoicemail,

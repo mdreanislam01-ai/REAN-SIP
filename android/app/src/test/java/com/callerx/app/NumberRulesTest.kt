@@ -109,4 +109,19 @@ class NumberRulesTest {
         assertEquals("1001", SipMessageStore.normalizePeer("sip:1001@pbx.local;transport=tls"))
         assertEquals("1002", SipMessageStore.normalizePeer("  sips:1002  "))
     }
+
+    @Test
+    fun portalBalanceParsers_extractJsonAndDashboardText() {
+        assertEquals("https://amarip.net/", normalizePortalUrl("amarip.net/"))
+        assertEquals("https://panel.voip.com", normalizePortalUrl("https://panel.voip.com"))
+        assertEquals("", normalizePortalUrl("   "))
+
+        assertEquals("142.50 BDT", extractBalanceFromJson("""{"status":"ok","data":{"balance":142.5,"currency":"BDT"}}"""))
+        assertEquals("$18.25", extractBalanceFromJson("""{"credit":"18.25"}""", "$"))
+        assertEquals("৳500.00", extractBalanceFromJson("""{"wallet":500,"currency":"৳"}"""))
+
+        assertEquals("৳142.50", extractBalanceFromText("Dashboard\nAvailable Balance\n৳ 142.50\nLast Call 2026-12-02"))
+        assertEquals("$12.40", extractBalanceFromText("Account Balance: $12.40"))
+        assertEquals("250 TK", extractBalanceFromText("Credit: 250 TK"))
+    }
 }

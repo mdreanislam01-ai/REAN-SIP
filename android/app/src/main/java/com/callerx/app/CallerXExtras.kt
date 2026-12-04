@@ -32,6 +32,9 @@ import com.google.zxing.qrcode.QRCodeWriter
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
+import java.net.HttpURLConnection
+import java.net.URL
+import java.net.URLEncoder
 import java.text.SimpleDateFormat
 import java.util.Calendar
 import java.util.Date
@@ -992,4 +995,235 @@ object CloudSyncHelper {
         return lx("Backup folder sync failed or folder is unreachable.", "ব্যাকআপ ফোল্ডারে সিঙ্ক ব্যর্থ হয়েছে।") to false
     }
 }
+
+/* ---------- 16. Per-Account SIP Balance & Web Portal Integration (AmarIP & Any Provider) ---------- */
+data class SipPortalConfig(
+    val portalUrl: String = "",
+    val portalUser: String = "",
+    val portalPass: String = "",
+    val balanceApiUrl: String = "",
+    val currencyHint: String = ""
+)
+
+data class SipBalanceInfo(
+    val balanceText: String = "",
+    val updatedAt: Long = 0L,
+    val status: String = "idle", // "idle", "loading", "ok", "error"
+    val errorNote: String = ""
+)
+
+data class BalanceFetchRequest(
+    val accountKey: String,
+    val config: SipPortalConfig,
+    val sipUser: String,
+    val sipPass: String,
+    val requestId: Long = System.currentTimeMillis()
+)
+
+fun normalizePortalUrl(raw: String): String {
+    val t = raw.trim()
+    if (t.isBlank()) return ""
+    return if (t.startsWith("http://", true) || t.startsWith("https://", true)) t else "https://$t"
+}
+
+fun formatBalanceWithCurrency(rawValue: String, currency: String = ""): String {
+    val clean = rawValue.trim().replace(Regex("([৳$€£₹])\\s+"), "$1")
+    if (clean.isBlank()) return ""
+    val hasSymbolOrCode = Regex("[৳$€£₹]|\\b(BDT|USD|EUR|GBP|TK|INR)\\b", RegexOption.IGNORE_CASE).containsMatchIn(clean)
+    val formattedNum = clean.toDoubleOrNull()?.let { d ->
+        String.format(Locale.US, "%.2f", d)
+    } ?: clean
+    if (hasSymbolOrCode || currency.isBlank()) return formattedNum
+    return when (val cur = currency.trim()) {
+        "৳", "$", "€", "£", "₹" -> "$cur$formattedNum"
+        else -> "$formattedNum $cur"
+    }
+}
+
+fun extractBalanceFromJson(rawJson: String, currencyHint: String = ""): String? {
+    val s = rawJson.trim()
+    if (s.isBlank() || (!s.startsWith("{") && !s.startsWith("["))) return null
+    val currencyMatch = Regex("\"(?:currency|currency_symbol|currency_code|unit)\"\\s*:\\s*\"([^\"]{1,8})\"", RegexOption.IGNORE_CASE)
+        .find(s)?.groupValues?.getOrNull(1)?.trim().orEmpty().ifBlank { currencyHint }
+
+    val keyRegex = Regex(
+        "\"(?:available_balance|current_balance|account_balance|remaining_balance|user_balance|wallet_balance|balance|credit|wallet|funds|money|amount)\"\\s*:\\s*(?:\"([^\"]{1,32})\"|(-?\\d+(?:\\.\\d+)?))",
+        RegexOption.IGNORE_CASE
+    )
+    val m = keyRegex.find(s) ?: return null
+    val value = m.groupValues[1].ifBlank { m.groupValues[2] }.trim()
+    if (value.isBlank()) return null
+    if (!Regex("-?\\d").containsMatchIn(value)) return null
+    return formatBalanceWithCurrency(value, currencyMatch)
+}
+
+fun extractBalanceFromText(text: String, currencyHint: String = ""): String? {
+    if (text.isBlank()) return null
+    val normalized = text.replace('\u00A0', ' ').replace(Regex("[ \\t]+"), " ")
+
+    // Pattern 1: Label followed closely (same line or next line) by currency + number or number + currency
+    val p1 = Regex(
+        "(?:available\\s+balance|current\\s+balance|account\\s+balance|remaining\\s+balance|wallet\\s+balance|total\\s+balance|balance|credit|wallet|ব্যালেন্স)\\s*[:\\-–]?\\s*(?:\\n\\s*)?([৳$€£₹]?\\s*-?\\d[\\d,]*(?:\\.\\d{1,4})?(?:\\s*(?:BDT|USD|EUR|GBP|TK|INR|৳|\\$))?)",
+        RegexOption.IGNORE_CASE
+    )
+    p1.findAll(normalized).forEach { match ->
+        val candidate = match.groupValues[1].trim()
+        val digitsOnly = candidate.filter { it.isDigit() }
+        // Skip empty, dates like 2026, or huge IDs (> 9 digits)
+        if (digitsOnly.isNotEmpty() && digitsOnly.length <= 9 && !candidate.startsWith("202") && !Regex("^\\d{4}-\\d{2}").containsMatchIn(candidate)) {
+            return formatBalanceWithCurrency(candidate.replace(",", ""), currencyHint)
+        }
+    }
+
+    // Pattern 2: Currency symbol followed by number right before "balance" / "credit"
+    val p2 = Regex(
+        "([৳$€£₹]\\s*-?\\d[\\d,]*(?:\\.\\d{1,4})?)\\s*(?:balance|credit|available)",
+        RegexOption.IGNORE_CASE
+    )
+    p2.find(normalized)?.let { m ->
+        return formatBalanceWithCurrency(m.groupValues[1].trim().replace(",", ""), currencyHint)
+    }
+    return null
+}
+
+fun formatBalanceAge(updatedAt: Long): String {
+    if (updatedAt <= 0L) return ""
+    val diffSec = ((System.currentTimeMillis() - updatedAt) / 1000L).coerceAtLeast(0L)
+    return when {
+        diffSec < 60L -> lx("just now", "এইমাত্র")
+        diffSec < 3600L -> "${diffSec / 60L}${lx("m ago", " মি. আগে")}"
+        diffSec < 86400L -> "${diffSec / 3600L}${lx("h ago", " ঘণ্টা আগে")}"
+        else -> SimpleDateFormat("dd MMM", Locale.getDefault()).format(Date(updatedAt))
+    }
+}
+
+object SipPortalStore {
+    const val AMARIP_URL = "https://amarip.net/"
+    var version by mutableStateOf(0)
+    val liveStatus = mutableStateMapOf<String, String>()
+
+    fun accountKey(user: String, domain: String): String =
+        "${user.trim()}@${domain.trim().lowercase(Locale.US)}"
+
+    fun defaultPortalSuggestion(domain: String): String =
+        if (domain.contains("amarip", ignoreCase = true)) AMARIP_URL else ""
+
+    fun getConfig(context: Context, accountKey: String): SipPortalConfig {
+        if (accountKey.isBlank()) return SipPortalConfig()
+        val raw = context.getSharedPreferences("callerx", Context.MODE_PRIVATE)
+            .getString("portal:cfg:$accountKey", "") ?: ""
+        if (raw.isBlank()) {
+            val dom = accountKey.substringAfter("@", "")
+            val suggested = defaultPortalSuggestion(dom)
+            return if (suggested.isNotBlank()) SipPortalConfig(portalUrl = suggested) else SipPortalConfig()
+        }
+        return try {
+            val o = JSONObject(raw)
+            SipPortalConfig(
+                portalUrl = o.optString("portalUrl"),
+                portalUser = o.optString("portalUser"),
+                portalPass = o.optString("portalPass"),
+                balanceApiUrl = o.optString("balanceApiUrl"),
+                currencyHint = o.optString("currencyHint")
+            )
+        } catch (_: Exception) { SipPortalConfig() }
+    }
+
+    fun saveConfig(context: Context, accountKey: String, cfg: SipPortalConfig) {
+        if (accountKey.isBlank()) return
+        val o = JSONObject().apply {
+            put("portalUrl", normalizePortalUrl(cfg.portalUrl))
+            put("portalUser", cfg.portalUser.trim())
+            put("portalPass", cfg.portalPass)
+            put("balanceApiUrl", cfg.balanceApiUrl.trim())
+            put("currencyHint", cfg.currencyHint.trim())
+        }
+        context.getSharedPreferences("callerx", Context.MODE_PRIVATE).edit()
+            .putString("portal:cfg:$accountKey", o.toString())
+            .apply()
+        version++
+    }
+
+    fun getBalance(context: Context, accountKey: String): SipBalanceInfo {
+        if (accountKey.isBlank()) return SipBalanceInfo()
+        val raw = context.getSharedPreferences("callerx", Context.MODE_PRIVATE)
+            .getString("portal:bal:$accountKey", "") ?: ""
+        val live = liveStatus[accountKey]
+        if (raw.isBlank()) return SipBalanceInfo(status = live ?: "idle")
+        return try {
+            val o = JSONObject(raw)
+            SipBalanceInfo(
+                balanceText = o.optString("balanceText"),
+                updatedAt = o.optLong("updatedAt"),
+                status = live ?: o.optString("status", "idle"),
+                errorNote = o.optString("errorNote")
+            )
+        } catch (_: Exception) { SipBalanceInfo(status = live ?: "idle") }
+    }
+
+    fun saveBalance(context: Context, accountKey: String, info: SipBalanceInfo) {
+        if (accountKey.isBlank()) return
+        val o = JSONObject().apply {
+            put("balanceText", info.balanceText)
+            put("updatedAt", info.updatedAt)
+            put("status", info.status)
+            put("errorNote", info.errorNote)
+        }
+        context.getSharedPreferences("callerx", Context.MODE_PRIVATE).edit()
+            .putString("portal:bal:$accountKey", o.toString())
+            .apply()
+        liveStatus[accountKey] = info.status
+        version++
+    }
+
+    fun setLoading(accountKey: String, loading: Boolean) {
+        if (accountKey.isBlank()) return
+        liveStatus[accountKey] = if (loading) "loading" else (liveStatus[accountKey] ?: "idle")
+        version++
+    }
+
+    fun clear(context: Context, accountKey: String) {
+        if (accountKey.isBlank()) return
+        context.getSharedPreferences("callerx", Context.MODE_PRIVATE).edit()
+            .remove("portal:cfg:$accountKey")
+            .remove("portal:bal:$accountKey")
+            .apply()
+        liveStatus.remove(accountKey)
+        version++
+    }
+
+    fun fetchDirectApi(apiUrl: String, user: String, pass: String, currencyHint: String = ""): Pair<String?, String> {
+        val clean = normalizePortalUrl(apiUrl)
+        if (clean.isBlank()) return null to ""
+        return try {
+            val uEnc = URLEncoder.encode(user, "UTF-8")
+            val pEnc = URLEncoder.encode(pass, "UTF-8")
+            val finalUrl = clean.replace("{user}", uEnc).replace("{pass}", pEnc)
+            val conn = (URL(finalUrl).openConnection() as HttpURLConnection).apply {
+                connectTimeout = 10_000
+                readTimeout = 10_000
+                requestMethod = "GET"
+                setRequestProperty("Accept", "application/json, text/plain, */*")
+                if (!clean.contains("{user}") && user.isNotBlank()) {
+                    val token = android.util.Base64.encodeToString("$user:$pass".toByteArray(Charsets.UTF_8), android.util.Base64.NO_WRAP)
+                    setRequestProperty("Authorization", "Basic $token")
+                }
+            }
+            val code = conn.responseCode
+            val body = (if (code in 200..299) conn.inputStream else conn.errorStream)
+                ?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }.orEmpty()
+            if (code !in 200..299) {
+                return null to "HTTP $code"
+            }
+            val parsed = extractBalanceFromJson(body, currencyHint)
+                ?: extractBalanceFromText(body, currencyHint)
+                ?: body.trim().take(24).takeIf { Regex("^-?\\d[\\d.,]*$").matches(it) }
+                    ?.let { formatBalanceWithCurrency(it, currencyHint) }
+            if (parsed != null) parsed to "" else null to lx("Balance field not found in API response", "API রেসপন্সে ব্যালেন্স পাওয়া যায়নি")
+        } catch (e: Exception) {
+            null to (e.message ?: "Network error")
+        }
+    }
+}
+
 

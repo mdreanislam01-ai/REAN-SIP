@@ -1,11 +1,20 @@
 package com.callerx.app
 
 import android.Manifest
+import android.annotation.SuppressLint
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.net.Uri
+import android.os.Handler
+import android.os.Looper
+import android.webkit.CookieManager
+import android.webkit.JavascriptInterface
+import android.webkit.WebResourceRequest
+import android.webkit.WebSettings
+import android.webkit.WebView
+import android.webkit.WebViewClient
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -29,6 +38,7 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
@@ -40,8 +50,14 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.viewinterop.AndroidView
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import org.json.JSONObject
 import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Calendar
@@ -1497,4 +1513,364 @@ fun VoiceProfileDialog(onApply: () -> Unit, onDismiss: () -> Unit) {
         dismissButton = { TextButton(onClick = onDismiss) { Text(lx("Cancel", "বাতিল")) } }
     )
 }
+
+/* ---------- 15. Headless SIP Balance Fetcher & In-App Web Portal ---------- */
+private fun buildPortalProbeScript(user: String, pass: String, autoLogin: Boolean): String {
+    val uQ = JSONObject.quote(user)
+    val pQ = JSONObject.quote(pass)
+    return """
+        (function() {
+            try {
+                if (!window.__cxHooked) {
+                    window.__cxHooked = true;
+                    var origFetch = window.fetch;
+                    if (origFetch) {
+                        window.fetch = function() {
+                            return origFetch.apply(this, arguments).then(function(resp) {
+                                try {
+                                    resp.clone().text().then(function(txt) {
+                                        if (txt && txt.length < 32768 && (txt.trim()[0] === '{' || txt.trim()[0] === '[')) {
+                                            if (window.CallerXBridge) window.CallerXBridge.onJsonPayload(txt);
+                                        }
+                                    }).catch(function(){});
+                                } catch(e){}
+                                return resp;
+                            });
+                        };
+                    }
+                    var origSend = XMLHttpRequest.prototype.send;
+                    XMLHttpRequest.prototype.send = function() {
+                        this.addEventListener('load', function() {
+                            try {
+                                var txt = this.responseText;
+                                if (txt && txt.length < 32768 && (txt.trim()[0] === '{' || txt.trim()[0] === '[')) {
+                                    if (window.CallerXBridge) window.CallerXBridge.onJsonPayload(txt);
+                                }
+                            } catch(e){}
+                        });
+                        return origSend.apply(this, arguments);
+                    };
+                }
+                var uVal = $uQ;
+                var pVal = $pQ;
+                var pwdEl = document.querySelector('input[type="password"]');
+                var isVisible = function(el) {
+                    if (!el) return false;
+                    var r = el.getBoundingClientRect();
+                    return r.width > 0 && r.height > 0;
+                };
+                var hasPwd = isVisible(pwdEl);
+                if ($autoLogin && hasPwd && !window.__cxLoginTried && uVal && pVal) {
+                    var usrEl = document.querySelector('input[autocomplete="username"], input[name*="user" i], input[id*="user" i], input[placeholder*="user" i], input[type="email"], input[type="text"]');
+                    if (usrEl && isVisible(usrEl)) {
+                        window.__cxLoginTried = true;
+                        var setVal = function(el, val) {
+                            var proto = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value');
+                            if (proto && proto.set) proto.set.call(el, val); else el.value = val;
+                            el.dispatchEvent(new Event('input', { bubbles: true }));
+                            el.dispatchEvent(new Event('change', { bubbles: true }));
+                        };
+                        setVal(usrEl, uVal);
+                        setVal(pwdEl, pVal);
+                        setTimeout(function() {
+                            var btn = document.querySelector('button[type="submit"], input[type="submit"]');
+                            if (!btn) {
+                                var btns = Array.prototype.slice.call(document.querySelectorAll('button, a[role="button"]'));
+                                btn = btns.find(function(b) { return /sign\s*in|log\s*in|submit|login/i.test(b.innerText || b.textContent || ''); });
+                            }
+                            if (btn) btn.click();
+                            else if (pwdEl.form) pwdEl.form.submit();
+                        }, 250);
+                    }
+                }
+                var txt = (document.body && document.body.innerText) ? document.body.innerText : '';
+                if (window.CallerXBridge) {
+                    window.CallerXBridge.onTextSnapshot(txt.slice(0, 12000), hasPwd);
+                }
+            } catch(e) {}
+        })();
+    """.trimIndent()
+}
+
+@SuppressLint("SetJavaScriptEnabled")
+@Composable
+fun SipBalanceBackgroundWorker(
+    request: BalanceFetchRequest?,
+    onFinished: () -> Unit
+) {
+    val context = LocalContext.current
+    if (request == null) return
+
+    var useWebView by remember(request.requestId) { mutableStateOf(false) }
+
+    LaunchedEffect(request.requestId) {
+        SipPortalStore.setLoading(request.accountKey, true)
+        val effectiveUser = request.config.portalUser.ifBlank { request.sipUser }
+        val effectivePass = request.config.portalPass.ifBlank { request.sipPass }
+        if (request.config.balanceApiUrl.isNotBlank()) {
+            val (bal, err) = withContext(Dispatchers.IO) {
+                SipPortalStore.fetchDirectApi(request.config.balanceApiUrl, effectiveUser, effectivePass, request.config.currencyHint)
+            }
+            if (!bal.isNullOrBlank()) {
+                SipPortalStore.saveBalance(
+                    context,
+                    request.accountKey,
+                    SipBalanceInfo(balanceText = bal, updatedAt = System.currentTimeMillis(), status = "ok")
+                )
+                onFinished()
+                return@LaunchedEffect
+            } else if (request.config.portalUrl.isBlank()) {
+                val prev = SipPortalStore.getBalance(context, request.accountKey)
+                SipPortalStore.saveBalance(
+                    context,
+                    request.accountKey,
+                    prev.copy(status = "error", errorNote = err)
+                )
+                onFinished()
+                return@LaunchedEffect
+            }
+        }
+        if (request.config.portalUrl.isNotBlank()) {
+            useWebView = true
+        } else {
+            onFinished()
+        }
+    }
+
+    if (useWebView) {
+        val mainHandler = remember { Handler(Looper.getMainLooper()) }
+        var webViewRef by remember(request.requestId) { mutableStateOf<WebView?>(null) }
+        var finished by remember(request.requestId) { mutableStateOf(false) }
+        val effectiveUser = remember(request.requestId) { request.config.portalUser.ifBlank { request.sipUser } }
+        val effectivePass = remember(request.requestId) { request.config.portalPass.ifBlank { request.sipPass } }
+        val portalUrl = remember(request.requestId) { normalizePortalUrl(request.config.portalUrl) }
+
+        fun completeWith(bal: String?, err: String = "") {
+            if (finished) return
+            finished = true
+            mainHandler.removeCallbacksAndMessages(null)
+            if (!bal.isNullOrBlank()) {
+                SipPortalStore.saveBalance(
+                    context,
+                    request.accountKey,
+                    SipBalanceInfo(balanceText = bal, updatedAt = System.currentTimeMillis(), status = "ok")
+                )
+            } else {
+                val prev = SipPortalStore.getBalance(context, request.accountKey)
+                SipPortalStore.saveBalance(
+                    context,
+                    request.accountKey,
+                    prev.copy(status = "error", errorNote = err.ifBlank { lx("Could not read balance · tap Open Portal", "ব্যালেন্স পড়া যায়নি · পোর্টাল খুলুন") })
+                )
+            }
+            onFinished()
+        }
+
+        DisposableEffect(request.requestId) {
+            val timeoutRunnable = Runnable {
+                completeWith(null, lx("Timed out reading balance · open portal once to sign in", "সময় শেষ · একবার পোর্টাল খুলে লগইন করুন"))
+            }
+            mainHandler.postDelayed(timeoutRunnable, 20_000L)
+            onDispose {
+                mainHandler.removeCallbacksAndMessages(null)
+                try {
+                    webViewRef?.stopLoading()
+                    webViewRef?.removeJavascriptInterface("CallerXBridge")
+                    webViewRef?.destroy()
+                } catch (_: Exception) { }
+            }
+        }
+
+        Box(Modifier.size(1.dp).alpha(0f)) {
+            AndroidView(
+                factory = { ctx ->
+                    WebView(ctx).apply {
+                        webViewRef = this
+                        CookieManager.getInstance().setAcceptCookie(true)
+                        CookieManager.getInstance().setAcceptThirdPartyCookies(this, true)
+                        settings.javaScriptEnabled = true
+                        settings.domStorageEnabled = true
+                        settings.loadsImagesAutomatically = false
+                        settings.blockNetworkImage = true
+                        settings.mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
+
+                        val bridge = object {
+                            @JavascriptInterface
+                            fun onJsonPayload(json: String) {
+                                val parsed = extractBalanceFromJson(json, request.config.currencyHint)
+                                if (!parsed.isNullOrBlank()) {
+                                    mainHandler.post { completeWith(parsed) }
+                                }
+                            }
+
+                            @JavascriptInterface
+                            fun onTextSnapshot(text: String, hasPasswordInput: Boolean) {
+                                if (!hasPasswordInput) {
+                                    val parsed = extractBalanceFromText(text, request.config.currencyHint)
+                                    if (!parsed.isNullOrBlank()) {
+                                        mainHandler.post { completeWith(parsed) }
+                                        return
+                                    }
+                                } else {
+                                    val low = text.lowercase(Locale.US)
+                                    if (low.contains("invalid username") || low.contains("invalid password") ||
+                                        low.contains("incorrect password") || low.contains("wrong password") ||
+                                        low.contains("authentication failed") || low.contains("invalid credentials")
+                                    ) {
+                                        mainHandler.post {
+                                            completeWith(null, lx("Invalid portal username or password", "পোর্টালের ইউজারনেম বা পাসওয়ার্ড ভুল"))
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        addJavascriptInterface(bridge, "CallerXBridge")
+
+                        fun scheduleProbe(delayMs: Long) {
+                            mainHandler.postDelayed({
+                                if (finished) return@postDelayed
+                                try {
+                                    evaluateJavascript(buildPortalProbeScript(effectiveUser, effectivePass, true), null)
+                                    scheduleProbe(1100L)
+                                } catch (_: Exception) { }
+                            }, delayMs)
+                        }
+
+                        webViewClient = object : WebViewClient() {
+                            override fun onPageFinished(view: WebView?, url: String?) {
+                                super.onPageFinished(view, url)
+                                if (!finished) {
+                                    try { view?.evaluateJavascript(buildPortalProbeScript(effectiveUser, effectivePass, true), null) } catch (_: Exception) { }
+                                }
+                            }
+                        }
+                        scheduleProbe(900L)
+                        loadUrl(portalUrl)
+                    }
+                },
+                modifier = Modifier.size(1.dp)
+            )
+        }
+    }
+}
+
+@SuppressLint("SetJavaScriptEnabled")
+@Composable
+fun SipPortalWebDialog(
+    accountKey: String,
+    config: SipPortalConfig,
+    sipUser: String,
+    sipPass: String,
+    onDismiss: () -> Unit
+) {
+    val context = LocalContext.current
+    val effectiveUser = config.portalUser.ifBlank { sipUser }
+    val effectivePass = config.portalPass.ifBlank { sipPass }
+    val portalUrl = normalizePortalUrl(config.portalUrl)
+    val mainHandler = remember { Handler(Looper.getMainLooper()) }
+    var webViewRef by remember { mutableStateOf<WebView?>(null) }
+    var loading by remember { mutableStateOf(true) }
+    val balVer = SipPortalStore.version
+    val balInfo = remember(accountKey, balVer) { SipPortalStore.getBalance(context, accountKey) }
+
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false)
+    ) {
+        Surface(
+            Modifier.fillMaxSize().padding(10.dp),
+            shape = RoundedCornerShape(22.dp),
+            color = MaterialTheme.colorScheme.background
+        ) {
+            Column(Modifier.fillMaxSize()) {
+                Row(
+                    Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.primary).padding(horizontal = 12.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    IconButton(onClick = onDismiss, modifier = Modifier.size(34.dp)) {
+                        Icon(Icons.Filled.Close, lx("Close", "বন্ধ"), tint = MaterialTheme.colorScheme.onPrimary)
+                    }
+                    Column(Modifier.weight(1f).padding(horizontal = 6.dp)) {
+                        Text(lx("SIP Web Portal", "SIP ওয়েব পোর্টাল"), fontSize = 14.5.sp, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.onPrimary)
+                        Text(portalUrl, fontSize = 10.5.sp, color = MaterialTheme.colorScheme.onPrimary.copy(alpha = 0.85f), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    }
+                    if (balInfo.balanceText.isNotBlank()) {
+                        Surface(shape = RoundedCornerShape(50), color = Color.White.copy(alpha = 0.22f)) {
+                            Text(balInfo.balanceText, fontSize = 11.5.sp, fontWeight = FontWeight.Bold, color = Color.White, modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp))
+                        }
+                        Spacer(Modifier.width(4.dp))
+                    }
+                    IconButton(onClick = { webViewRef?.reload() }, modifier = Modifier.size(34.dp)) {
+                        Icon(Icons.Filled.Refresh, lx("Reload", "রিলোড"), tint = MaterialTheme.colorScheme.onPrimary)
+                    }
+                }
+                if (loading) LinearProgressIndicator(Modifier.fillMaxWidth())
+                AndroidView(
+                    factory = { ctx ->
+                        WebView(ctx).apply {
+                            webViewRef = this
+                            CookieManager.getInstance().setAcceptCookie(true)
+                            CookieManager.getInstance().setAcceptThirdPartyCookies(this, true)
+                            settings.javaScriptEnabled = true
+                            settings.domStorageEnabled = true
+                            settings.mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
+
+                            val bridge = object {
+                                @JavascriptInterface
+                                fun onJsonPayload(json: String) {
+                                    val parsed = extractBalanceFromJson(json, config.currencyHint)
+                                    if (!parsed.isNullOrBlank()) {
+                                        mainHandler.post {
+                                            SipPortalStore.saveBalance(
+                                                context,
+                                                accountKey,
+                                                SipBalanceInfo(balanceText = parsed, updatedAt = System.currentTimeMillis(), status = "ok")
+                                            )
+                                        }
+                                    }
+                                }
+
+                                @JavascriptInterface
+                                fun onTextSnapshot(text: String, hasPasswordInput: Boolean) {
+                                    if (!hasPasswordInput) {
+                                        val parsed = extractBalanceFromText(text, config.currencyHint)
+                                        if (!parsed.isNullOrBlank()) {
+                                            mainHandler.post {
+                                                SipPortalStore.saveBalance(
+                                                    context,
+                                                    accountKey,
+                                                    SipBalanceInfo(balanceText = parsed, updatedAt = System.currentTimeMillis(), status = "ok")
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                            addJavascriptInterface(bridge, "CallerXBridge")
+
+                            webViewClient = object : WebViewClient() {
+                                override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean = false
+                                override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {
+                                    loading = true
+                                }
+                                override fun onPageFinished(view: WebView?, url: String?) {
+                                    loading = false
+                                    mainHandler.postDelayed({
+                                        try { view?.evaluateJavascript(buildPortalProbeScript(effectiveUser, effectivePass, true), null) } catch (_: Exception) { }
+                                    }, 650L)
+                                    mainHandler.postDelayed({
+                                        try { view?.evaluateJavascript(buildPortalProbeScript(effectiveUser, effectivePass, false), null) } catch (_: Exception) { }
+                                    }, 2200L)
+                                }
+                            }
+                            loadUrl(portalUrl)
+                        }
+                    },
+                    modifier = Modifier.weight(1f).fillMaxWidth()
+                )
+            }
+        }
+    }
+}
+
 
