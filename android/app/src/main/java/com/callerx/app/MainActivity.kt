@@ -1222,6 +1222,10 @@ object SipEngine {
             val label = externalRouteLabel()
             val msg = if (label.isBlank()) "Headset disconnected · call audio on the phone" else "$label connected · call audio routed"
             mainHandler.post { try { android.widget.Toast.makeText(ctx, msg, android.widget.Toast.LENGTH_SHORT).show() } catch (_: Exception) { } }
+            /* Streams already running on the old device: rebuild them so a newly plugged headset gets audio. */
+            if (callActive && label.isNotBlank() && autoSwitchToHeadset()) {
+                mainHandler.postDelayed({ try { restartCallAudio() } catch (_: Exception) { } }, 400L)
+            }
         } catch (_: Exception) { }
     }
 
@@ -1360,18 +1364,25 @@ object SipEngine {
         try {
             val devices = c.audioDevices
             fun pick(vararg names: String): AudioDevice? =
-                devices.firstOrNull { d -> names.any { n -> d.type.name.equals(n, ignoreCase = true) } }
-            val bt = pick("Bluetooth", "BluetoothSco", "BluetoothA2DP")
-            val wired = pick("Headset", "Headphones", "HearingAid", "USB", "USBHeadset", "Usb", "AuxLine", "Line")
+                devices.firstOrNull { d -> names.any { n -> d.type.name.contains(n, ignoreCase = true) } }
+            val bt = pick("Bluetooth", "Sco", "HearingAid")
+            val wired = pick("Headset", "Headphone", "USB", "Aux", "Line", "Wired")
+            /* A headset that Android reports but liblinphone does not list must NOT be replaced by
+               the earpiece — that is exactly how a USB-C headset ends up silent. In that case we
+               leave the whole routing to AudioManager and only remember the intent. */
+            val androidHeadset = externalRouteLabel().isNotBlank()
             val target = when (choice) {
                 "speaker" -> pick("Speaker")
                 "earpiece" -> pick("Earpiece")
                 "bluetooth" -> bt
-                "wired" -> wired
-                else -> bt ?: wired ?: pick("Earpiece")
+                "usb", "wired" -> wired ?: bt
+                else -> when {
+                    bt != null -> bt
+                    wired != null -> wired
+                    androidHeadset -> return
+                    else -> pick("Earpiece")
+                }
             }
-            /* No matching liblinphone device: leave the routing to AudioManager instead of
-               forcing the earpiece speaker, which is what silenced headsets before. */
             if (target == null) return
             /* Selecting the same liblinphone device again re-opens its audio stream. On a live
                call that is a stream restart every 1.5 s, so only assign when it changed. */
@@ -1383,6 +1394,31 @@ object SipEngine {
             if (isHeadset) try { c.inputAudioDevice = target } catch (_: Exception) { }
         } catch (t: Throwable) { recordNonFatal("routeLinphoneDevices", t) }
     }
+
+    /** Rebuilds the running call's audio stream so a newly chosen device takes effect immediately. */
+    fun restartCallAudio(): Boolean {
+        val call = liveCall() ?: return false
+        return try {
+            resetRouteState()
+            routeAudio(currentSpeakerWanted())
+            if (call.state == Call.State.StreamsRunning) {
+                call.pause()
+                mainHandler.postDelayed({
+                    try {
+                        liveCall()?.let { live ->
+                            if (live.state == Call.State.Paused || live.state == Call.State.Pausing) live.resume()
+                        }
+                    } catch (_: Exception) { }
+                }, 800L)
+                true
+            } else false
+        } catch (t: Throwable) { recordNonFatal("restartCallAudio", t); false }
+    }
+
+    /** Auto-move audio to a headset that is plugged in during a call (Settings toggle). */
+    fun autoSwitchToHeadset(): Boolean = try {
+        appContext?.getSharedPreferences("callerx", Context.MODE_PRIVATE)?.getBoolean("setting:autoSwitchAudio", true) ?: true
+    } catch (_: Exception) { true }
 
     /* Re-routes as soon as a headset is plugged in / removed or a Bluetooth
        device connects, even in the middle of a call. */
@@ -3876,8 +3912,9 @@ class MainActivity : FragmentActivity() {
            land on the call screen instead of the last tab. */
         if (SipEngine.callActive) {
             callState = SipEngine.lastCallState
-            callConnected = SipEngine.callConnected
-            callStartedAt = SipEngine.callStartedAt
+            val restoredAt = SipEngine.callStartedAt.takeIf { it > 0L } ?: SipEngine.callStartedAtMirror
+            callConnected = SipEngine.callConnected || restoredAt > 0L
+            callStartedAt = restoredAt
             callUiRequested = true
         } else if (TelecomCallBridge.currentCall != null) {
             callConnected = TelecomCallBridge.callConnected
@@ -4119,6 +4156,24 @@ class MainActivity : FragmentActivity() {
     fun audioDiagnosticsText(): String = SipEngine.audioDiagnostics()
 
     fun playTestTone() { SipEngine.playTestTone() }
+
+    /** Rebuilds the running call's audio stream so a just-chosen route takes effect. */
+    fun restartCallAudio(): Boolean = SipEngine.restartCallAudio()
+
+    fun autoSwitchAudioEnabled(): Boolean = SipEngine.autoSwitchToHeadset()
+
+    fun setAutoSwitchAudio(on: Boolean) {
+        prefs().edit().putBoolean("setting:autoSwitchAudio", on).apply()
+        resumeTick++
+    }
+
+    fun contactNameForNumber(number: String): String {
+        val key = canonicalDigits(number)
+        if (key.isBlank()) return ""
+        return try {
+            contactsCache.firstOrNull { canonicalDigits(it.number) == key }?.name.orEmpty()
+        } catch (_: Exception) { "" }
+    }
 
     fun headsetOnlyEnabled(): Boolean = SipEngine.headsetOnly()
 
@@ -4479,7 +4534,11 @@ private fun CallerXApp(activity: MainActivity) {
     LaunchedEffect(activity.callState, activity.callUiRequested, TelecomCallBridge.state) {
         if (activity.callState == "Incoming SIP call" || activity.callUiRequested || TelecomCallBridge.state == "Incoming cellular call") {
             screen = "call"
-            if (TelecomCallBridge.currentCall != null) { activity.activeNumber = TelecomCallBridge.remoteNumber; activity.activeCallName = "Phone call"; activity.activeCallSource = TelecomCallBridge.source }
+            if (TelecomCallBridge.currentCall != null) {
+                activity.activeNumber = TelecomCallBridge.remoteNumber
+                activity.activeCallName = activity.contactNameForNumber(TelecomCallBridge.remoteNumber).ifBlank { "Phone call" }
+                activity.activeCallSource = TelecomCallBridge.source
+            }
             activity.callUiRequested = false
         }
     }
@@ -6184,11 +6243,15 @@ private fun NativeCallScreen(activity: MainActivity, dark: Boolean, onTheme: (Bo
     }
 
     val isCell = TelecomCallBridge.currentCall != null
-    val callerPhoto = remember(activity.activeNumber, isCell) { if (isCell) "" else activity.photoForNumber(activity.activeNumber) }
+    val number = if (isCell) TelecomCallBridge.remoteNumber else activity.activeNumber
+    val callerPhoto = remember(number) { activity.photoForNumber(number) }
     val sipCalls = if (isCell) emptyList() else activity.sipCallSummaries()
     val rawState = if (isCell) TelecomCallBridge.state else activity.callState
-    val name = if (isCell) "Phone call" else activity.activeCallName.ifBlank { "Unknown caller" }
-    val number = if (isCell) TelecomCallBridge.remoteNumber else activity.activeNumber
+    val name = if (isCell) {
+        activity.contactNameForNumber(number).ifBlank { "Phone call" }
+    } else {
+        activity.activeCallName.ifBlank { activity.contactNameForNumber(number) }.ifBlank { "Unknown caller" }
+    }
     val source = if (isCell) TelecomCallBridge.source else activity.activeCallSource
     val incoming = rawState.startsWith("Incoming", ignoreCase = true)
     val startedAt = if (isCell) {
@@ -6214,9 +6277,12 @@ private fun NativeCallScreen(activity: MainActivity, dark: Boolean, onTheme: (Bo
 
     val context = LocalContext.current
     val tone = LocalHapticFeedback.current
-    LaunchedEffect(number) {
+    LaunchedEffect(number, incoming) {
+        if (incoming) hold = false
         if (number.isNotBlank()) {
-            noteText = context.getSharedPreferences("callerx", Context.MODE_PRIVATE).getString("callnote:$number", "") ?: ""
+            val fromStore = CallNotesStore.latestText(context, number)
+            val fromPref = context.getSharedPreferences("callerx", Context.MODE_PRIVATE).getString("callnote:$number", "") ?: ""
+            noteText = fromStore.ifBlank { fromPref }
         }
     }
     LaunchedEffect(toastMsg) {
@@ -6754,13 +6820,22 @@ private fun NativeCallScreen(activity: MainActivity, dark: Boolean, onTheme: (Bo
                         quickReplies.forEach { reply ->
                             Surface(
                                 onClick = {
-                                    try {
-                                        val intent = Intent(Intent.ACTION_SENDTO, Uri.parse("smsto:${Uri.encode(number)}")).apply {
-                                            if (reply != "Message") putExtra("sms_body", reply)
+                                    if (reply == "Message") {
+                                        showQuickReject = true
+                                    } else {
+                                        try {
+                                            if (ContextCompat.checkSelfPermission(activity, Manifest.permission.SEND_SMS) == PackageManager.PERMISSION_GRANTED && number.any { it.isDigit() }) {
+                                                val sms = if (Build.VERSION.SDK_INT >= 31) activity.getSystemService(SmsManager::class.java) else SmsManager.getDefault()
+                                                sms?.sendTextMessage(number.trim(), null, reply, null, null)
+                                                Toast.makeText(activity, lx("Message sent", "মেসেজ পাঠানো হয়েছে"), Toast.LENGTH_SHORT).show()
+                                            } else {
+                                                activity.openSmsWithText(number, reply)
+                                            }
+                                        } catch (_: Exception) {
+                                            activity.openSmsWithText(number, reply)
                                         }
-                                        activity.startActivity(intent)
-                                    } catch (_: Exception) { }
-                                    onDecline()
+                                        onDecline()
+                                    }
                                 },
                                 shape = RoundedCornerShape(999.dp),
                                 color = btnBg
@@ -6846,10 +6921,12 @@ private fun NativeCallScreen(activity: MainActivity, dark: Boolean, onTheme: (Bo
                                     modifier = Modifier.weight(1f)
                                 ) {
                                     if (!isCell) {
+                                        val wasRec = activity.recording
                                         activity.toggleCallRecording()
-                                        toastMsg = if (activity.recording) "Recording started" else "Recording saved"
+                                        if (!wasRec && activity.recording) toastMsg = lx("Recording started", "রেকর্ডিং শুরু হয়েছে")
+                                        else if (wasRec && !activity.recording) toastMsg = lx("Recording saved", "রেকর্ডিং সংরক্ষিত হয়েছে")
                                     } else {
-                                        toastMsg = "Recording is available for SIP calls"
+                                        toastMsg = lx("Recording is available for SIP calls", "রেকর্ডিং শুধু SIP কলে কাজ করে")
                                     }
                                 }
                                 AuroraControlBtn(
@@ -6869,48 +6946,98 @@ private fun NativeCallScreen(activity: MainActivity, dark: Boolean, onTheme: (Bo
                                 enter = expandVertically() + fadeIn(),
                                 exit = shrinkVertically() + fadeOut()
                             ) {
-                                Row(
-                                    Modifier.fillMaxWidth().padding(top = 16.dp),
-                                    horizontalArrangement = Arrangement.SpaceEvenly
-                                ) {
-                                    AuroraControlBtn(
-                                        icon = Icons.Filled.SwapHoriz,
-                                        label = "Transfer",
-                                        circleBg = btnBg,
-                                        iconTint = btnIcon,
-                                        labelColor = labelColor,
-                                        modifier = Modifier.weight(1f)
+                                Column(Modifier.fillMaxWidth().padding(top = 16.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
+                                    Row(
+                                        Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.SpaceEvenly
                                     ) {
-                                        if (!isCell) subView = "transfer" else toastMsg = "Transfer is for SIP calls"
+                                        AuroraControlBtn(
+                                            icon = Icons.Filled.SwapHoriz,
+                                            label = "Transfer",
+                                            circleBg = btnBg,
+                                            iconTint = btnIcon,
+                                            labelColor = labelColor,
+                                            modifier = Modifier.weight(1f)
+                                        ) {
+                                            if (!isCell) subView = "transfer" else toastMsg = "Transfer is for SIP calls"
+                                        }
+                                        AuroraControlBtn(
+                                            icon = Icons.Filled.PersonAdd,
+                                            label = "Add call",
+                                            circleBg = if (sipCalls.size > 1) accent else btnBg,
+                                            iconTint = if (sipCalls.size > 1) Color.White else btnIcon,
+                                            labelColor = if (sipCalls.size > 1) accent else labelColor,
+                                            boldLabel = sipCalls.size > 1,
+                                            modifier = Modifier.weight(1f)
+                                        ) {
+                                            if (!isCell) subView = "addCall" else toastMsg = "Add call is for SIP calls"
+                                        }
+                                        AuroraControlBtn(
+                                            icon = Icons.Filled.Headset,
+                                            label = "Audio",
+                                            circleBg = btnBg,
+                                            iconTint = btnIcon,
+                                            labelColor = labelColor,
+                                            modifier = Modifier.weight(1f)
+                                        ) { subView = "audio" }
+                                        AuroraControlBtn(
+                                            icon = Icons.Filled.EditNote,
+                                            label = "Note",
+                                            circleBg = if (noteText.isNotBlank()) accent else btnBg,
+                                            iconTint = if (noteText.isNotBlank()) Color.White else btnIcon,
+                                            labelColor = if (noteText.isNotBlank()) accent else labelColor,
+                                            boldLabel = noteText.isNotBlank(),
+                                            modifier = Modifier.weight(1f)
+                                        ) { subView = "note" }
                                     }
-                                    AuroraControlBtn(
-                                        icon = Icons.Filled.PersonAdd,
-                                        label = "Add call",
-                                        circleBg = if (sipCalls.size > 1) accent else btnBg,
-                                        iconTint = if (sipCalls.size > 1) Color.White else btnIcon,
-                                        labelColor = if (sipCalls.size > 1) accent else labelColor,
-                                        boldLabel = sipCalls.size > 1,
-                                        modifier = Modifier.weight(1f)
+                                    Row(
+                                        Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally)
                                     ) {
-                                        if (!isCell) subView = "addCall" else toastMsg = "Add call is for SIP calls"
+                                        if (!isCell) {
+                                            Surface(
+                                                onClick = {
+                                                    if (ContextCompat.checkSelfPermission(activity, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) {
+                                                        activity.toggleVideoCall()
+                                                    } else {
+                                                        camPermLauncher.launch(Manifest.permission.CAMERA)
+                                                    }
+                                                },
+                                                shape = RoundedCornerShape(999.dp),
+                                                color = if (activity.videoActive) accent.copy(alpha = 0.22f) else btnBg
+                                            ) {
+                                                Row(Modifier.padding(horizontal = 12.dp, vertical = 7.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                                                    Icon(if (activity.videoActive) Icons.Filled.VideocamOff else Icons.Filled.Videocam, null, tint = if (activity.videoActive) accent else textPrimary, modifier = Modifier.size(15.dp))
+                                                    Text(if (activity.videoActive) lx("Video off", "ভিডিও বন্ধ") else lx("Video", "ভিডিও"), color = if (activity.videoActive) accent else textPrimary, fontSize = 11.5.sp, fontWeight = FontWeight.Medium)
+                                                }
+                                            }
+                                        }
+                                        Surface(
+                                            onClick = { showInCallNote = true },
+                                            shape = RoundedCornerShape(999.dp),
+                                            color = btnBg
+                                        ) {
+                                            Row(Modifier.padding(horizontal = 12.dp, vertical = 7.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                                                Icon(Icons.Filled.Notes, null, tint = textPrimary, modifier = Modifier.size(15.dp))
+                                                Text(lx("All notes", "সব নোট"), color = textPrimary, fontSize = 11.5.sp, fontWeight = FontWeight.Medium)
+                                            }
+                                        }
+                                        Surface(
+                                            onClick = {
+                                                try {
+                                                    val share = Intent(Intent.ACTION_SEND).apply { type = "text/plain"; putExtra(Intent.EXTRA_TEXT, number) }
+                                                    activity.startActivity(Intent.createChooser(share, lx("Share number", "নম্বর শেয়ার করুন")))
+                                                } catch (_: Exception) { }
+                                            },
+                                            shape = RoundedCornerShape(999.dp),
+                                            color = btnBg
+                                        ) {
+                                            Row(Modifier.padding(horizontal = 12.dp, vertical = 7.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                                                Icon(Icons.Filled.Share, null, tint = textPrimary, modifier = Modifier.size(15.dp))
+                                                Text(lx("Share", "শেয়ার"), color = textPrimary, fontSize = 11.5.sp, fontWeight = FontWeight.Medium)
+                                            }
+                                        }
                                     }
-                                    AuroraControlBtn(
-                                        icon = Icons.Filled.Headset,
-                                        label = "Audio",
-                                        circleBg = btnBg,
-                                        iconTint = btnIcon,
-                                        labelColor = labelColor,
-                                        modifier = Modifier.weight(1f)
-                                    ) { subView = "audio" }
-                                    AuroraControlBtn(
-                                        icon = Icons.Filled.EditNote,
-                                        label = "Note",
-                                        circleBg = if (noteText.isNotBlank()) accent else btnBg,
-                                        iconTint = if (noteText.isNotBlank()) Color.White else btnIcon,
-                                        labelColor = if (noteText.isNotBlank()) accent else labelColor,
-                                        boldLabel = noteText.isNotBlank(),
-                                        modifier = Modifier.weight(1f)
-                                    ) { subView = "note" }
                                 }
                             }
                         }
@@ -7068,6 +7195,7 @@ private fun NativeCallScreen(activity: MainActivity, dark: Boolean, onTheme: (Bo
                                             Surface(
                                                 onClick = {
                                                     activity.setCallRoute(id)
+                                                    if (!isCell) activity.restartCallAudio()
                                                     toastMsg = "Audio: $lbl"
                                                     subView = null
                                                 },
@@ -7081,6 +7209,25 @@ private fun NativeCallScreen(activity: MainActivity, dark: Boolean, onTheme: (Bo
                                                 }
                                             }
                                         }
+                                        if (!isCell) {
+                                            OutlinedButton(
+                                                onClick = {
+                                                    activity.restartCallAudio()
+                                                    toastMsg = lx("Restarting call audio…", "কল অডিও পুনরায় চালু হচ্ছে…")
+                                                    subView = null
+                                                },
+                                                shape = RoundedCornerShape(12.dp),
+                                                modifier = Modifier.fillMaxWidth()
+                                            ) {
+                                                Text(lx("Restart call audio", "কল অডিও রিস্টার্ট করুন"), fontSize = 12.sp, color = textPrimary)
+                                            }
+                                        }
+                                        if (SipEngine.bluetoothConnected() && !SipEngine.bluetoothCallAudioReady()) {
+                                            Text(
+                                                lx("This headset is paired for music only (A2DP). For call audio it must support Hands-Free (HFP).", "এই হেডসেটটি শুধু মিউজিক (A2DP)-এর জন্য পেয়ার করা। কলের অডিওর জন্য Hands-Free (HFP) চালু করুন।"),
+                                                fontSize = 11.sp, color = textMuted
+                                            )
+                                        }
                                     }
                                     "note" -> {
                                         OutlinedTextField(
@@ -7088,22 +7235,24 @@ private fun NativeCallScreen(activity: MainActivity, dark: Boolean, onTheme: (Bo
                                             onValueChange = { noteText = it },
                                             minLines = 2,
                                             maxLines = 4,
-                                            placeholder = { Text("Write a quick note for this call...", fontSize = 12.5.sp) },
+                                            placeholder = { Text(lx("Write a quick note for this call...", "এই কলের জন্য একটি সংক্ষিপ্ত নোট লিখুন..."), fontSize = 12.5.sp) },
                                             shape = RoundedCornerShape(12.dp),
                                             modifier = Modifier.fillMaxWidth()
                                         )
                                         Button(
                                             onClick = {
+                                                val clean = noteText.trim()
                                                 if (number.isNotBlank()) {
-                                                    context.getSharedPreferences("callerx", Context.MODE_PRIVATE).edit().putString("callnote:$number", noteText.trim()).apply()
+                                                    context.getSharedPreferences("callerx", Context.MODE_PRIVATE).edit().putString("callnote:$number", clean).apply()
+                                                    if (clean.isNotBlank()) CallNotesStore.add(context, number, name, clean)
                                                 }
-                                                toastMsg = if (noteText.isNotBlank()) "Call note saved" else "Call note cleared"
+                                                toastMsg = if (clean.isNotBlank()) lx("Call note saved", "কল নোট সংরক্ষিত হয়েছে") else lx("Call note cleared", "কল নোট মুছে ফেলা হয়েছে")
                                                 subView = null
                                             },
                                             colors = ButtonDefaults.buttonColors(containerColor = accent),
                                             shape = RoundedCornerShape(12.dp),
                                             modifier = Modifier.fillMaxWidth().height(40.dp)
-                                        ) { Text("Save Note", color = Color.White, fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold) }
+                                        ) { Text(lx("Save Note", "নোট সংরক্ষণ করুন"), color = Color.White, fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold) }
                                     }
                                 }
                             }
@@ -8683,6 +8832,9 @@ private fun SettingsScreen(
                 "audio" -> {
                     SettingRow(Icons.Filled.Headset, Palette[6], lx("Audio output", "অডিও আউটপুট"), "${lx("Now", "এখন")}: ${activity.callRouteLabel()}", onClick = { showAudioRouteSettings = true })
                     SettingRow(Icons.Filled.RecordVoiceOver, Palette[1], lx("Voice clarity & noise control", "ভয়েস ক্লিয়ারিটি ও নয়েজ কন্ট্রোল"), "${VoiceProfileConfig.label(VoiceProfileConfig.current(context))} · ${lx("Echo cancel", "ইকো ক্যান্সেল")} ${if (VoiceProfileConfig.echoCancelEnabled(context)) lx("on", "চালু") else lx("off", "বন্ধ")}", onClick = { showVoiceProfile = true })
+                    SettingRow(Icons.Filled.Hearing, Palette[0], lx("Move audio to a new headset automatically", "নতুন হেডসেট লাগালে অটো অডিও সরান"), if (activity.autoSwitchAudioEnabled()) lx("On · plugging a headset during a call moves audio", "চালু · কল চলাকালীন হেডসেট লাগালে অডিও চলে যাবে") else lx("Off · switch route manually in Audio", "বন্ধ · অডিও মেনু থেকে নিজে রুট বেছে নিন"), onClick = {
+                        activity.setAutoSwitchAudio(!activity.autoSwitchAudioEnabled())
+                    })
                     SettingRow(Icons.Filled.Headphones, Palette[0], lx("Call audio only through headset", "শুধু হেডসেটে কল অডিও"), if (activity.headsetOnlyEnabled()) lx("On · never plays on phone speaker", "চালু · ফোনের স্পিকারে কখনো বাজবে না") else lx("Off · speaker and earpiece allowed", "বন্ধ · স্পিকার ও ইয়ারপিস চালু"), onClick = {
                         activity.setHeadsetOnly(!activity.headsetOnlyEnabled())
                     })
