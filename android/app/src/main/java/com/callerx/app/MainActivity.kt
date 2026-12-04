@@ -88,6 +88,7 @@ import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.foundation.gestures.FlingBehavior
@@ -139,8 +140,11 @@ import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
@@ -1818,7 +1822,7 @@ object SipEngine {
     }
 
     /* ---------- SIP calls ---------- */
-    fun startSipCall(number: String, name: String, accountIndex: Int = -1): Boolean {
+    fun startSipCall(number: String, name: String, accountIndex: Int = -1, video: Boolean = false): Boolean {
         val a = CallBridge.activity
         /* Fresh call: forget the previous call's route so the audio route is applied once for
            the new call instead of being considered "already done". */
@@ -1845,17 +1849,17 @@ object SipEngine {
             callStartedAt = 0L
             connectedVibrationFired = false
             sipCallIncoming = false
-            speakerPreferred = false
-            speakerChosenByUser = false
+            speakerPreferred = video
+            speakerChosenByUser = video
             if (a != null) {
                 a.activeCallName = name
                 a.activeNumber = clean
                 a.callConnected = false
                 a.callStartedAt = 0L
                 a.muted = false
-                a.speaker = false
+                a.speaker = video
                 a.recording = false
-                a.videoActive = false
+                a.videoActive = video
             }
             /* Optional: force a specific SIP account when several are registered. */
             val chosen = if (accountIndex >= 0) try { c.accountList.getOrNull(accountIndex) } catch (_: Exception) { null } else null
@@ -1863,7 +1867,16 @@ object SipEngine {
             val lowBw = appContext?.let { SipCodecConfig.isLowBandwidth(it) } ?: false
             val params = try { c.createCallParams(null) } catch (_: Throwable) { null }
             if (params != null) {
-                try { params.isVideoEnabled = false } catch (_: Throwable) { }
+                try {
+                    if (video) {
+                        c.isVideoCaptureEnabled = true
+                        c.isVideoDisplayEnabled = true
+                        params.isVideoEnabled = true
+                        params.videoDirection = MediaDirection.SendRecv
+                    } else {
+                        params.isVideoEnabled = false
+                    }
+                } catch (_: Throwable) { }
                 if (chosen != null) try { params.account = chosen } catch (_: Throwable) { }
                 if (encryptMedia) try { params.setMediaEncryption(MediaEncryption.SRTP) } catch (_: Throwable) { }
                 if (lowBw) try { params.setLowBandwidthEnabled(true) } catch (_: Throwable) { }
@@ -2912,6 +2925,7 @@ class MainActivity : FragmentActivity() {
     private var pendingSipNumber = ""
     private var pendingSipName = ""
     private var pendingSipAccountIndex = -1
+    private var pendingSipVideo = false
     private val micPermission = registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
         if (granted) {
             startKeepAliveService()
@@ -2919,12 +2933,13 @@ class MainActivity : FragmentActivity() {
             val num = pendingSipNumber.ifBlank { activeNumber }
             val nm = pendingSipName.ifBlank { activeCallName }
             val idx = pendingSipAccountIndex
-            pendingSipNumber = ""; pendingSipName = ""; pendingSipAccountIndex = -1
-            if (num.isNotBlank() && SipEngine.startSipCall(num, nm, idx)) {
+            val vid = pendingSipVideo
+            pendingSipNumber = ""; pendingSipName = ""; pendingSipAccountIndex = -1; pendingSipVideo = false
+            if (num.isNotBlank() && SipEngine.startSipCall(num, nm, idx, vid)) {
                 callUiRequested = true
             }
         } else {
-            pendingSipNumber = ""; pendingSipName = ""; pendingSipAccountIndex = -1
+            pendingSipNumber = ""; pendingSipName = ""; pendingSipAccountIndex = -1; pendingSipVideo = false
             errorMessage = "Microphone permission is needed for SIP audio calls."
         }
     }
@@ -3957,15 +3972,15 @@ class MainActivity : FragmentActivity() {
     }
 
     /* ---------- SIP calls (delegated to SipEngine in the foreground service) ---------- */
-    fun startSipCall(number: String, name: String, accountIndex: Int = -1): Boolean {
+    fun startSipCall(number: String, name: String, accountIndex: Int = -1, video: Boolean = false): Boolean {
         if (ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
             activeNumber = number; activeCallName = name
-            pendingSipNumber = number; pendingSipName = name; pendingSipAccountIndex = accountIndex
+            pendingSipNumber = number; pendingSipName = name; pendingSipAccountIndex = accountIndex; pendingSipVideo = video
             micPermission.launch(Manifest.permission.RECORD_AUDIO)
             return false
         }
         SipEngine.ensureStarted(this)
-        return SipEngine.startSipCall(number, name, accountIndex)
+        return SipEngine.startSipCall(number, name, accountIndex, video)
     }
 
     fun answerCall() { SipEngine.answerCall() }
@@ -4696,6 +4711,9 @@ private fun CallerXApp(activity: MainActivity) {
             }
             val balVer = SipPortalStore.version
             val activeAcc = remember(activity.accountsTick, activity.resumeTick) { activity.activeSipAccount() }
+            val sipAccLabel = remember(activeAcc) {
+                activeAcc?.let { a -> listOf(a.displayName, a.name, a.user).firstOrNull { it.isNotBlank() } } ?: ""
+            }
             val dialBalKey = activeAcc?.let { SipPortalStore.accountKey(it.user, it.domain) }.orEmpty()
             val dialBalCfg = remember(dialBalKey, balVer) { SipPortalStore.getConfig(context, dialBalKey) }
             val dialBalInfo = remember(dialBalKey, balVer) { SipPortalStore.getBalance(context, dialBalKey) }
@@ -4706,19 +4724,41 @@ private fun CallerXApp(activity: MainActivity) {
                 dialBalInfo.balanceText.isNotBlank() -> dialBalInfo.balanceText
                 else -> lx("Balance", "ব্যালেন্স")
             }
+            val favSet = remember(contacts, activity.resumeTick) {
+                contacts.filter { c ->
+                    val norm = c.number.filter { it.isDigit() || it == '+' }
+                    norm.isNotBlank() && prefs.getBoolean("fav:$norm", false)
+                }.map { it.number }.toSet()
+            }
             DialerScreen(
                 number = number,
                 onNumber = { number = it },
                 contacts = contacts,
+                recentCalls = recentCalls,
+                favoriteNumbers = favSet,
                 availableRoutes = availRoutes,
+                sipAccountLabel = sipAccLabel,
+                dark = dark,
+                amoled = amoled,
                 onBack = { screen = "home" },
                 onCall = { requestCall(number, "Dialed number") },
                 onCallWithRoute = { r ->
                     val clean = number.filter { it.isDigit() || it == '+' || it == '*' || it == '#' }
-                    if (clean.isBlank()) activity.errorMessage = "Enter a phone number first."
+                    if (clean.isBlank()) activity.errorMessage = lx("Enter a phone number first.", "আগে একটি নম্বর লিখুন।")
                     else placeCall(r, clean, "Dialed number")
                 },
-                onCallPerson = { p -> requestCall(p.number, p.name) },
+                onVideoCall = {
+                    val clean = number.filter { it.isDigit() || it == '+' || it == '*' || it == '#' }
+                    if (clean.isBlank()) {
+                        activity.errorMessage = lx("Enter a phone number first.", "আগে একটি নম্বর লিখুন।")
+                    } else {
+                        val match = contacts.firstOrNull { canonicalDigits(it.number) == canonicalDigits(clean) }?.name ?: "Dialed number"
+                        activity.activeNumber = clean; activity.activeCallName = match
+                        if (activity.startSipCall(clean, match, video = true)) { screen = "call"; number = "" }
+                    }
+                },
+                onSipChat = { peer, peerName -> sipChatTarget = peer to peerName },
+                onOpenContacts = { screen = "home"; tab = "Contacts" },
                 onVoicemail = { activity.dialVoicemail() },
                 voicemailCount = activity.sipVoicemailCount,
                 onScanQr = { showQrScanner = true },
@@ -9296,16 +9336,24 @@ private fun BlockedScreen(activity: MainActivity, onBack: () -> Unit) {
 @Composable
 private fun TopBar(title: String, onBack: () -> Unit) { Row(Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.primary).statusBarsPadding().padding(top = 6.dp).padding(horizontal = 8.dp, vertical = 9.dp), verticalAlignment = Alignment.CenterVertically) { IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back", tint = MaterialTheme.colorScheme.onPrimary) }; Text(title, fontSize = 18.sp, fontWeight = FontWeight.SemiBold, color = MaterialTheme.colorScheme.onPrimary) } }
 
+@OptIn(ExperimentalFoundationApi::class, ExperimentalLayoutApi::class)
 @Composable
 private fun DialerScreen(
     number: String,
     onNumber: (String) -> Unit,
     contacts: List<Person>,
+    recentCalls: List<Person> = emptyList(),
+    favoriteNumbers: Set<String> = emptySet(),
     availableRoutes: List<String> = emptyList(),
+    sipAccountLabel: String = "",
+    dark: Boolean = false,
+    amoled: Boolean = false,
     onBack: () -> Unit,
     onCall: () -> Unit,
     onCallWithRoute: (String) -> Unit = { _ -> onCall() },
-    onCallPerson: (Person) -> Unit,
+    onVideoCall: () -> Unit = onCall,
+    onSipChat: (String, String) -> Unit = { _, _ -> },
+    onOpenContacts: () -> Unit = onBack,
     onVoicemail: () -> Unit = {},
     voicemailCount: Int = 0,
     onScanQr: () -> Unit = {},
@@ -9315,24 +9363,50 @@ private fun DialerScreen(
     val context = LocalContext.current
     val clipboard = LocalClipboardManager.current
     val haptic = LocalHapticFeedback.current
-    val secondaryText = MaterialTheme.colorScheme.onSurfaceVariant
     val accent = MaterialTheme.colorScheme.primary
+    val bgColor = MaterialTheme.colorScheme.background
+    val surfaceColor = MaterialTheme.colorScheme.surface
+    val textPrimary = MaterialTheme.colorScheme.onSurface
+    val textVar = MaterialTheme.colorScheme.onSurfaceVariant
+    val outlineColor = MaterialTheme.colorScheme.outlineVariant
+    val keyBg = when {
+        dark && amoled -> Color(0xFF12151B)
+        dark -> Color(0xFF1B222D)
+        else -> surfaceColor
+    }
+    val green = Color(0xFF1DB954)
+    val greenDark = Color(0xFF159943)
+    val greenSoft = Color(0xFF1DB954).copy(alpha = 0.14f)
+    val greenText = if (dark) Color(0xFF4ADE80) else Color(0xFF0F8A3B)
+
     var selectedRoute by remember { mutableStateOf("Auto") }
+    val camPermLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        if (granted) onVideoCall()
+        else Toast.makeText(context, lx("Camera permission is needed for SIP video calls.", "ভিডিও কলের জন্য ক্যামেরা অনুমতি প্রয়োজন।"), Toast.LENGTH_SHORT).show()
+    }
     // gestures must always read the newest number, so keep it in a stable ref
     val numberRef = remember { mutableStateOf(number) }
     numberRef.value = number
-    fun append(s2: String) { onNumber(numberRef.value + s2) }
+    fun append(s2: String) {
+        if (numberRef.value.length < 22) onNumber(numberRef.value + s2)
+    }
     fun deleteLast() { val t = numberRef.value; if (t.isNotEmpty()) { haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove); onNumber(t.dropLast(1)) } }
-    fun clearAll() { haptic.performHapticFeedback(HapticFeedbackType.LongPress); onNumber("") }
+    fun clearAll() {
+        if (numberRef.value.isNotEmpty()) {
+            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+            onNumber("")
+            Toast.makeText(context, lx("Cleared", "মুছে ফেলা হয়েছে"), Toast.LENGTH_SHORT).show()
+        }
+    }
     fun pasteNumber() {
         val raw = try { clipboard.getText()?.text.orEmpty() } catch (_: Exception) { "" }
         val clean = raw.filter { it.isDigit() || it == '+' || it == '*' || it == '#' }
-        if (clean.isBlank()) Toast.makeText(context, "No phone number in the clipboard", Toast.LENGTH_SHORT).show()
-        else { haptic.performHapticFeedback(HapticFeedbackType.LongPress); onNumber(numberRef.value + clean); Toast.makeText(context, "Pasted $clean", Toast.LENGTH_SHORT).show() }
+        if (clean.isBlank()) Toast.makeText(context, lx("No phone number in the clipboard", "ক্লিপবোর্ডে কোনো নম্বর নেই"), Toast.LENGTH_SHORT).show()
+        else { haptic.performHapticFeedback(HapticFeedbackType.LongPress); onNumber((numberRef.value + clean).take(22)); Toast.makeText(context, "${lx("Pasted", "পেস্ট হয়েছে")}: $clean", Toast.LENGTH_SHORT).show() }
     }
     fun copyNumber() {
         if (numberRef.value.isBlank()) return
-        try { clipboard.setText(AnnotatedString(numberRef.value)); Toast.makeText(context, "Copied ${numberRef.value}", Toast.LENGTH_SHORT).show() } catch (_: Exception) { }
+        try { clipboard.setText(AnnotatedString(numberRef.value)); Toast.makeText(context, "${lx("Copied", "কপি হয়েছে")}: ${numberRef.value}", Toast.LENGTH_SHORT).show() } catch (_: Exception) { }
     }
     val speedPrefs = remember { context.getSharedPreferences("callerx", Context.MODE_PRIVATE) }
     fun speedDial(digit: String) {
@@ -9343,7 +9417,7 @@ private fun DialerScreen(
                 val vm = speedPrefs.getString("setting:voicemail", "") ?: ""
                 if (vm.isNotBlank()) { haptic.performHapticFeedback(HapticFeedbackType.LongPress); onVoicemail(); return }
             }
-            Toast.makeText(context, if (digit == "1") "No speed dial or voicemail number on 1 · set one in Settings" else "No speed dial on $digit · set one from a recent call's ⋮ menu", Toast.LENGTH_SHORT).show()
+            Toast.makeText(context, if (digit == "1") lx("No speed dial or voicemail number on 1 · set one in Settings", "১ নম্বরে স্পিড ডায়াল বা ভয়েসমেইল সেট নেই") else lx("No speed dial on $digit · set one from a recent call's ⋮ menu", "$digit নম্বরে স্পিড ডায়াল সেট করা নেই"), Toast.LENGTH_SHORT).show()
         } else {
             haptic.performHapticFeedback(HapticFeedbackType.LongPress)
             onNumber(num)
@@ -9382,21 +9456,51 @@ private fun DialerScreen(
         }
         if (keypadTonesOn && tone >= 0) try { toneGenerator?.startTone(tone, 150) } catch (_: Exception) { }
     }
-    // Live contact suggestions while typing (T9 + number), like Truecaller / Google Dialer
-    val suggestions = remember(contacts, number) {
-        if (number.length < 2) emptyList()
-        else contacts.filter { matchesQuery(it.name, it.number, number) }.take(3)
+
+    // Real quick-access contacts (starred favorites first, then unique recent callers, then contacts; zero demo data)
+    val quickContacts = remember(contacts, recentCalls, favoriteNumbers) {
+        val out = mutableListOf<Person>()
+        val seen = mutableSetOf<String>()
+        fun addUnique(p: Person) {
+            val key = canonicalDigits(p.number).ifBlank { p.number }
+            if (key.isNotBlank() && seen.add(key)) out.add(p)
+        }
+        contacts.filter { it.number in favoriteNumbers }.forEach(::addUnique)
+        recentCalls.forEach { rc -> if (out.size < 4) addUnique(rc) }
+        contacts.forEach { c -> if (out.size < 4) addUnique(c) }
+        out.take(4)
     }
-    // name of the contact that matches the typed digits (shown above the number)
+
+    // Real source tag map from recent calls (e.g. "SIP", "SIM 1", "SIM 2")
+    val recentSourceByNum = remember(recentCalls) {
+        recentCalls.filter { it.source.isNotBlank() }
+            .associate { (canonicalDigits(it.number).ifBlank { it.number }) to it.source }
+    }
+
+    // Live T9 & number suggestions from real contacts + real recent calls
+    val suggestions = remember(contacts, recentCalls, number) {
+        if (number.isBlank()) emptyList()
+        else {
+            val pool = mutableListOf<Person>()
+            val seen = mutableSetOf<String>()
+            contacts.forEach { c ->
+                val k = canonicalDigits(c.number).ifBlank { c.number }
+                if (k.isNotBlank() && seen.add(k)) pool.add(c)
+            }
+            recentCalls.forEach { rc ->
+                val k = canonicalDigits(rc.number).ifBlank { rc.number }
+                if (k.isNotBlank() && seen.add(k)) pool.add(rc)
+            }
+            pool.filter { matchesQuery(it.name, it.number, number) }.take(6)
+        }
+    }
     val matchName = suggestions.firstOrNull()?.name
 
     Column(
-        Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)
-            .navigationBarsPadding(),
+        Modifier.fillMaxSize().background(bgColor).navigationBarsPadding(),
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
-        /* ---- Top strip in the app theme colour: the colour is drawn behind the
-               status bar as well, so no white band is left above the header ---- */
+        /* ---- Top strip in the app theme colour (kept identical to previous heading design) ---- */
         Row(
             Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.primary).statusBarsPadding()
                 .padding(start = 4.dp, end = 4.dp, top = 6.dp, bottom = 6.dp),
@@ -9447,33 +9551,220 @@ private fun DialerScreen(
             }
         }
 
-        /* ---- Middle area: contact suggestions, keypad is pinned to the bottom ---- */
-        if (suggestions.isNotEmpty()) {
-            Column(
-                Modifier.fillMaxWidth().weight(1f).verticalScroll(rememberScrollState())
-                    .padding(horizontal = 14.dp, vertical = 6.dp),
-                verticalArrangement = Arrangement.spacedBy(2.dp)
-            ) {
-                suggestions.forEach { person ->
-                    Row(
-                        Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp))
-                            .clickable { onNumber(person.number) }.padding(horizontal = 8.dp, vertical = 7.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Box(Modifier.size(38.dp).clip(CircleShape).background(avatarTint(person.name, accent).copy(alpha = 0.14f)), contentAlignment = Alignment.Center) {
-                            Text(person.initials.take(1).uppercase(), color = avatarTint(person.name, accent), fontWeight = FontWeight.Bold, fontSize = 15.sp)
+        /* ---- Dynamic T9 & Contact Suggestion Area (100% real contacts/recents) ---- */
+        Box(
+            Modifier
+                .fillMaxWidth()
+                .weight(1f)
+                .padding(horizontal = 16.dp, vertical = 6.dp),
+            contentAlignment = if (number.isBlank() || suggestions.isEmpty()) Alignment.Center else Alignment.TopCenter
+        ) {
+            if (number.isBlank()) {
+                Column(
+                    Modifier.fillMaxWidth().padding(vertical = 8.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Text(
+                        lx("Dial number or T9 name", "নম্বর বা T9 নাম ডায়াল করুন"),
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = textVar
+                    )
+                    if (quickContacts.isNotEmpty()) {
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(7.dp, Alignment.CenterHorizontally),
+                            verticalArrangement = Arrangement.spacedBy(7.dp)
+                        ) {
+                            quickContacts.forEach { person ->
+                                val col = avatarTint(person.name, accent)
+                                Surface(
+                                    onClick = {
+                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        playTone("5")
+                                        onNumber(person.number)
+                                    },
+                                    shape = RoundedCornerShape(999.dp),
+                                    color = surfaceColor,
+                                    border = BorderStroke(1.dp, outlineColor),
+                                    shadowElevation = 1.dp
+                                ) {
+                                    Row(
+                                        Modifier.padding(start = 6.dp, end = 11.dp, top = 5.dp, bottom = 5.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                    ) {
+                                        if (person.photoUri.isNotBlank()) {
+                                            PersonAvatar(person, person.photoUri, col, 22.dp, {})
+                                        } else {
+                                            Box(
+                                                Modifier.size(22.dp).clip(CircleShape).background(col.copy(alpha = 0.14f)),
+                                                contentAlignment = Alignment.Center
+                                            ) {
+                                                Text(
+                                                    person.initials.take(1).uppercase(),
+                                                    color = col,
+                                                    fontSize = 10.5.sp,
+                                                    fontWeight = FontWeight.Bold
+                                                )
+                                            }
+                                        }
+                                        Text(
+                                            person.name.trim().substringBefore(" "),
+                                            color = textPrimary,
+                                            fontSize = 11.5.sp,
+                                            fontWeight = FontWeight.SemiBold,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                }
+                            }
                         }
-                        Spacer(Modifier.width(12.dp))
-                        Column(Modifier.weight(1f)) {
-                            Text(person.name, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis, color = MaterialTheme.colorScheme.onSurface, fontSize = 14.sp)
-                            Text(person.number, color = secondaryText, fontSize = 12.sp, maxLines = 1)
+                    }
+                }
+            } else if (suggestions.isEmpty()) {
+                Text(
+                    buildAnnotatedString {
+                        append(lx("No matching contacts for ", "কোনো কন্টাক্ট পাওয়া যায়নি: "))
+                        withStyle(SpanStyle(fontWeight = FontWeight.Bold, color = textPrimary)) { append(number) }
+                    },
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.Medium,
+                    color = textVar,
+                    textAlign = TextAlign.Center
+                )
+            } else {
+                Surface(
+                    shape = RoundedCornerShape(20.dp),
+                    color = surfaceColor,
+                    border = BorderStroke(1.dp, outlineColor),
+                    shadowElevation = 2.dp,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState())) {
+                        suggestions.forEachIndexed { idx, person ->
+                            val col = avatarTint(person.name, accent)
+                            val key = canonicalDigits(person.number).ifBlank { person.number }
+                            val tag = person.source.ifBlank { recentSourceByNum[key].orEmpty() }.ifBlank {
+                                if (person.number.contains("@") || digitsOnly(person.number).length in 2..5) "SIP" else ""
+                            }
+                            val isSipTag = tag.contains("SIP", ignoreCase = true)
+                            Row(
+                                Modifier
+                                    .fillMaxWidth()
+                                    .clickable {
+                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        playTone("5")
+                                        onNumber(person.number)
+                                    }
+                                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(11.dp)
+                            ) {
+                                if (person.photoUri.isNotBlank()) {
+                                    PersonAvatar(person, person.photoUri, col, 38.dp, {})
+                                } else {
+                                    Box(
+                                        Modifier.size(38.dp).clip(RoundedCornerShape(13.dp)).background(col.copy(alpha = 0.13f)),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Text(
+                                            person.initials.take(1).uppercase(),
+                                            color = col,
+                                            fontSize = 14.5.sp,
+                                            fontWeight = FontWeight.Bold
+                                        )
+                                    }
+                                }
+                                Column(Modifier.weight(1f)) {
+                                    Text(
+                                        text = highlightT9NameAnnotated(person.name, number, accent),
+                                        fontSize = 14.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = textPrimary,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    Text(
+                                        text = highlightNumberAnnotated(person.number, number, accent),
+                                        fontSize = 12.sp,
+                                        color = textVar,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.padding(top = 1.dp)
+                                    )
+                                }
+                                if (tag.isNotBlank()) {
+                                    Box(
+                                        Modifier
+                                            .clip(RoundedCornerShape(999.dp))
+                                            .background(if (isSipTag) greenSoft else accent.copy(alpha = 0.13f))
+                                            .padding(horizontal = 7.dp, vertical = 2.dp)
+                                    ) {
+                                        Text(
+                                            tag,
+                                            color = if (isSipTag) greenText else accent,
+                                            fontSize = 9.5.sp,
+                                            fontWeight = FontWeight.Bold
+                                        )
+                                    }
+                                }
+                            }
+                            if (idx < suggestions.lastIndex) {
+                                HorizontalDivider(color = outlineColor.copy(alpha = 0.6f), thickness = 1.dp)
+                            }
                         }
-                        IconButton(onClick = { onCallPerson(person) }, modifier = Modifier.size(38.dp)) { Icon(Icons.Filled.Call, "Call ${person.name}", tint = accent, modifier = Modifier.size(19.dp)) }
                     }
                 }
             }
-        } else {
-            Spacer(Modifier.weight(1f))
+        }
+
+        /* ---- Contextual Mini Action Chips (+ Save Contact / SIP Chat) ---- */
+        Row(
+            Modifier
+                .fillMaxWidth()
+                .heightIn(min = 32.dp)
+                .padding(start = 16.dp, end = 16.dp, top = 2.dp, bottom = 6.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            if (number.length >= 3) {
+                Surface(
+                    onClick = { openAddContact(context, number) },
+                    shape = RoundedCornerShape(999.dp),
+                    color = accent.copy(alpha = 0.13f),
+                    border = BorderStroke(1.dp, accent.copy(alpha = 0.30f))
+                ) {
+                    Text(
+                        "+ ${lx("Save Contact", "কন্টাক্ট সেভ")}",
+                        color = accent,
+                        fontSize = 11.5.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp)
+                    )
+                }
+                Surface(
+                    onClick = { onSipChat(number, matchName ?: number) },
+                    shape = RoundedCornerShape(999.dp),
+                    color = accent.copy(alpha = 0.13f),
+                    border = BorderStroke(1.dp, accent.copy(alpha = 0.30f))
+                ) {
+                    Row(
+                        Modifier.padding(horizontal = 12.dp, vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(5.dp)
+                    ) {
+                        Icon(Icons.AutoMirrored.Filled.Message, null, tint = accent, modifier = Modifier.size(12.dp))
+                        Text(
+                            lx("SIP Chat", "SIP চ্যাট"),
+                            color = accent,
+                            fontSize = 11.5.sp,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                    }
+                }
+            }
         }
 
         /* ---- Smart prefix routing indicator when Auto is active ---- */
@@ -9487,28 +9778,27 @@ private fun DialerScreen(
                 color = accent.copy(alpha = 0.12f),
                 modifier = Modifier.padding(bottom = 6.dp)
             ) {
-                Row(Modifier.padding(horizontal = 10.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
-                    Icon(Icons.Filled.AltRoute, null, tint = accent, modifier = Modifier.size(13.dp))
+                Row(Modifier.padding(horizontal = 10.dp, vertical = 3.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                    Icon(Icons.Filled.AltRoute, null, tint = accent, modifier = Modifier.size(12.dp))
                     Text("${lx("Smart route", "স্মার্ট রুট")}: $smartRoute", fontSize = 11.sp, fontWeight = FontWeight.SemiBold, color = accent)
                 }
             }
         }
 
-        /* ---- Number display, right above the keypad (Truecaller placement).
-               Long-press it to paste a copied number. ---- */
+        /* ---- Number Display Bar ---- */
         NumberBar(
             number = number,
-            matchName = if (number.length >= 3) matchName else null,
-            accent = accent,
-            secondaryText = secondaryText,
+            surfaceColor = surfaceColor,
+            outlineColor = outlineColor,
+            textPrimary = textPrimary,
+            secondaryText = textVar,
             onCopy = { copyNumber() },
             onDelete = { deleteLast() },
             onClear = { clearAll() },
             onPaste = { pasteNumber() }
         )
-        Spacer(Modifier.height(8.dp))
 
-        /* ---- Keypad: tactile pill keys, 3 columns ---- */
+        /* ---- Material 3 Tactile 3x4 Keypad ---- */
         val keys = listOf(
             "1" to "", "2" to "ABC", "3" to "DEF",
             "4" to "GHI", "5" to "JKL", "6" to "MNO",
@@ -9516,24 +9806,26 @@ private fun DialerScreen(
             "*" to "", "0" to "+", "#" to ""
         )
         Column(
-            Modifier.fillMaxWidth().padding(horizontal = 12.dp),
-            verticalArrangement = Arrangement.spacedBy(6.dp)
+            Modifier.fillMaxWidth().padding(start = 20.dp, end = 20.dp, bottom = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(9.dp)
         ) {
             keys.chunked(3).forEach { row ->
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                     row.forEach { (digit, letters) ->
                         DialKey(
                             digit = digit,
                             letters = letters,
+                            keyBg = keyBg,
+                            accent = accent,
+                            dark = dark,
+                            textPrimary = textPrimary,
+                            textVar = textVar,
                             modifier = Modifier.weight(1f),
-                            showVoicemailIcon = digit == "1",
-                            pillBackground = true,
                             onTap = {
                                 haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                 playTone(digit)
                                 append(digit)
                             },
-                            /* long-press 0 types "+", long-press 1-9 dials a speed-dial number */
                             onLongPress = when {
                                 digit == "0" -> ({ playTone(digit); insertPlus() })
                                 digit.length == 1 && digit[0] in '1'..'9' -> ({ speedDial(digit) })
@@ -9545,70 +9837,169 @@ private fun DialerScreen(
             }
         }
 
-        /* ---- Quick line selector (Auto / SIP / SIM 1 / SIM 2) ---- */
-        if (availableRoutes.size > 1) {
+        /* ---- Call Route Selector Pills (Auto / SIP / SIM 1 / SIM 2) ---- */
+        if (availableRoutes.isNotEmpty()) {
             Row(
-                Modifier.padding(top = 10.dp),
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState())
+                    .padding(start = 16.dp, end = 16.dp, bottom = 12.dp),
+                horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 (listOf("Auto") + availableRoutes).forEach { routeOpt ->
                     val chosen = selectedRoute == routeOpt
-                    val rIcon = when (routeOpt) {
-                        "SIP" -> Icons.Filled.Cloud
-                        "SIM 1", "SIM 2" -> Icons.Filled.SimCard
-                        else -> Icons.Filled.AutoAwesome
+                    val routeLabel = when (routeOpt) {
+                        "Auto" -> lx("Auto", "অটো")
+                        "SIP" -> if (sipAccountLabel.isNotBlank()) "SIP · $sipAccountLabel" else "SIP"
+                        "SIM 1" -> lx("SIM 1", "সিম ১")
+                        "SIM 2" -> lx("SIM 2", "সিম ২")
+                        else -> routeOpt
                     }
                     Surface(
                         onClick = { selectedRoute = routeOpt },
-                        shape = RoundedCornerShape(50),
-                        color = if (chosen) accent.copy(alpha = 0.16f) else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f)
+                        shape = RoundedCornerShape(999.dp),
+                        color = if (chosen) accent else surfaceColor,
+                        border = BorderStroke(1.dp, if (chosen) accent else outlineColor),
+                        shadowElevation = if (chosen) 3.dp else 0.dp
                     ) {
-                        Row(Modifier.padding(horizontal = 11.dp, vertical = 5.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                            Icon(rIcon, null, tint = if (chosen) accent else secondaryText, modifier = Modifier.size(13.dp))
-                            Text(
-                                routeOpt,
-                                fontSize = 11.5.sp,
-                                fontWeight = if (chosen) FontWeight.SemiBold else FontWeight.Normal,
-                                color = if (chosen) accent else secondaryText
-                            )
-                        }
+                        Text(
+                            text = routeLabel,
+                            fontSize = 11.5.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = if (chosen) Color.White else textVar,
+                            maxLines = 1,
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
+                        )
                     }
                 }
             }
         }
 
-        /* ---- Green call button, centred like Truecaller ---- */
-        Box(Modifier.fillMaxWidth().padding(top = 10.dp, bottom = 14.dp), contentAlignment = Alignment.Center) {
+        /* ---- Primary Call Action Row (Video + Green Call Pill + Contacts) ---- */
+        Row(
+            Modifier
+                .fillMaxWidth()
+                .padding(start = 20.dp, end = 20.dp, top = 2.dp, bottom = 18.dp),
+            horizontalArrangement = Arrangement.spacedBy(20.dp, Alignment.CenterHorizontally),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
             Surface(
                 onClick = {
-                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                    if (number.isBlank()) Toast.makeText(context, "Enter a number first", Toast.LENGTH_SHORT).show()
-                    else if (selectedRoute != "Auto" && selectedRoute in availableRoutes) onCallWithRoute(selectedRoute)
-                    else onCall()
+                    if (number.isBlank()) {
+                        Toast.makeText(context, lx("Enter a number first", "আগে একটি নম্বর লিখুন"), Toast.LENGTH_SHORT).show()
+                    } else if (ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) {
+                        onVideoCall()
+                    } else {
+                        camPermLauncher.launch(Manifest.permission.CAMERA)
+                    }
                 },
                 shape = CircleShape,
-                color = if (number.isBlank()) Color(0xFF9CC7AE) else Color(0xFF2E9C67),
-                shadowElevation = 6.dp,
-                modifier = Modifier.size(68.dp)
+                color = surfaceColor,
+                border = BorderStroke(1.dp, outlineColor),
+                shadowElevation = 2.dp,
+                modifier = Modifier.size(48.dp)
             ) {
                 Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                    Icon(Icons.Filled.Call, "Call", tint = Color.White, modifier = Modifier.size(27.dp))
+                    Icon(Icons.Filled.Videocam, lx("Video Call", "ভিডিও কল"), tint = textVar, modifier = Modifier.size(20.dp))
+                }
+            }
+
+            Box(
+                Modifier
+                    .width(152.dp)
+                    .height(56.dp)
+                    .shadow(10.dp, RoundedCornerShape(999.dp), ambientColor = green.copy(alpha = 0.34f), spotColor = green.copy(alpha = 0.34f))
+                    .clip(RoundedCornerShape(999.dp))
+                    .background(Brush.linearGradient(listOf(green, greenDark)))
+                    .clickable {
+                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                        if (number.isBlank()) Toast.makeText(context, lx("Enter a number first", "আগে একটি নম্বর লিখুন"), Toast.LENGTH_SHORT).show()
+                        else if (selectedRoute != "Auto" && selectedRoute in availableRoutes) onCallWithRoute(selectedRoute)
+                        else onCall()
+                    },
+                contentAlignment = Alignment.Center
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Icon(Icons.Filled.Call, lx("Call", "কল"), tint = Color.White, modifier = Modifier.size(20.dp))
+                    Text(lx("Call", "কল"), color = Color.White, fontSize = 15.5.sp, fontWeight = FontWeight.Bold)
+                }
+            }
+
+            Surface(
+                onClick = onOpenContacts,
+                shape = CircleShape,
+                color = surfaceColor,
+                border = BorderStroke(1.dp, outlineColor),
+                shadowElevation = 2.dp,
+                modifier = Modifier.size(48.dp)
+            ) {
+                Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                    Icon(Icons.Filled.People, lx("Contacts", "কন্টাক্ট"), tint = textVar, modifier = Modifier.size(20.dp))
                 }
             }
         }
     }
 }
 
-/* Number display placed just above the keypad (Truecaller style):
-   paste/copy on the left, big number in the middle, backspace on the right.
-   A long-press anywhere on the box pastes a copied number. */
+private fun highlightNumberAnnotated(text: String, query: String, primary: Color): AnnotatedString {
+    val q = query.trim()
+    if (q.isEmpty()) return AnnotatedString(text)
+    val idx = text.lowercase().indexOf(q.lowercase())
+    if (idx < 0) return AnnotatedString(text)
+    return buildAnnotatedString {
+        append(text.substring(0, idx))
+        withStyle(SpanStyle(color = primary, fontWeight = FontWeight.Bold, background = primary.copy(alpha = 0.13f))) {
+            append(text.substring(idx, idx + q.length))
+        }
+        append(text.substring(idx + q.length))
+    }
+}
+
+private fun highlightT9NameAnnotated(name: String, query: String, primary: Color): AnnotatedString {
+    val q = query.trim()
+    if (q.isEmpty()) return AnnotatedString(name)
+    val directIdx = name.lowercase().indexOf(q.lowercase())
+    if (directIdx >= 0) {
+        return buildAnnotatedString {
+            append(name.substring(0, directIdx))
+            withStyle(SpanStyle(color = primary, fontWeight = FontWeight.Bold, background = primary.copy(alpha = 0.13f))) {
+                append(name.substring(directIdx, directIdx + q.length))
+            }
+            append(name.substring(directIdx + q.length))
+        }
+    }
+    val digits = q.filter { it.isDigit() }
+    if (digits.isEmpty() || !q.all { it.isDigit() }) return AnnotatedString(name)
+    val cleanDigits = StringBuilder()
+    val origIndices = mutableListOf<Int>()
+    name.forEachIndexed { idx, ch ->
+        val d = T9_MAP[ch.lowercaseChar()]
+        if (d != null) {
+            cleanDigits.append(d)
+            origIndices.add(idx)
+        }
+    }
+    val matchPos = cleanDigits.toString().indexOf(digits)
+    if (matchPos < 0) return AnnotatedString(name)
+    val startOrig = origIndices[matchPos]
+    val endOrig = origIndices[matchPos + digits.length - 1]
+    return buildAnnotatedString {
+        append(name.substring(0, startOrig))
+        withStyle(SpanStyle(color = primary, fontWeight = FontWeight.Bold, background = primary.copy(alpha = 0.13f))) {
+            append(name.substring(startOrig, endOrig + 1))
+        }
+        append(name.substring(endOrig + 1))
+    }
+}
+
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun NumberBar(
     number: String,
-    matchName: String?,
-    accent: Color,
+    surfaceColor: Color,
+    outlineColor: Color,
+    textPrimary: Color,
     secondaryText: Color,
     onCopy: () -> Unit,
     onDelete: () -> Unit,
@@ -9618,60 +10009,67 @@ private fun NumberBar(
     val interaction = remember { MutableInteractionSource() }
     Surface(
         shape = RoundedCornerShape(22.dp),
-        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = if (number.isEmpty()) 0.35f else 0.55f),
-        modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp).height(72.dp)
+        color = surfaceColor,
+        border = BorderStroke(1.dp, outlineColor.copy(alpha = 0.55f)),
+        shadowElevation = 2.dp,
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(start = 16.dp, end = 16.dp, bottom = 10.dp)
     ) {
         Row(
-            Modifier.fillMaxSize()
-                .combinedClickable(
-                    interactionSource = interaction,
-                    indication = null,
-                    onClick = { },
-                    onLongClick = { onPaste() }
-                )
-                .padding(horizontal = 8.dp),
-            verticalAlignment = Alignment.CenterVertically
+            Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 10.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
         ) {
-            if (number.isEmpty()) IconAction(
-                Icons.Filled.ContentPaste, "Paste number", secondaryText, onTap = onPaste
-            ) else IconAction(
-                Icons.Filled.ContentCopy, "Copy number", secondaryText, onTap = onCopy
-            )
-            Column(Modifier.weight(1f), horizontalAlignment = Alignment.CenterHorizontally) {
-                if (matchName != null) {
-                    Text(matchName, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = accent,
-                        maxLines = 1, overflow = TextOverflow.Ellipsis)
-                }
-                Text(
-                    if (number.isEmpty()) "Enter a number" else number,
-                    fontSize = when {
-                        number.isEmpty() -> 18.sp
-                        number.length > 16 -> 21.sp
-                        number.length > 11 -> 25.sp
-                        else -> 32.sp
-                    },
-                    fontWeight = if (number.isEmpty()) FontWeight.Normal else FontWeight.Medium,
-                    letterSpacing = 0.8.sp,
-                    color = if (number.isEmpty()) secondaryText.copy(alpha = 0.65f) else MaterialTheme.colorScheme.onSurface,
-                    maxLines = 1, overflow = TextOverflow.Ellipsis, textAlign = TextAlign.Center,
-                    modifier = Modifier.fillMaxWidth()
-                )
-                if (number.isEmpty()) {
-                    Text("tap paste or hold to paste a number", fontSize = 9.5.sp,
-                        color = secondaryText.copy(alpha = 0.55f), maxLines = 1)
-                }
+            if (number.isNotEmpty()) {
+                IconAction(Icons.Filled.ContentCopy, lx("Copy", "কপি"), secondaryText, onTap = onCopy)
+            } else {
+                Box(Modifier.size(36.dp))
             }
-            // backspace only when there is something to delete; long-press clears everything
-            if (number.isEmpty()) Box(Modifier.size(44.dp)) else IconAction(
-                Icons.Filled.Backspace, "Delete number", secondaryText,
-                onTap = onDelete, onLongPress = onClear
+
+            Box(
+                Modifier
+                    .weight(1f)
+                    .heightIn(min = 38.dp)
+                    .combinedClickable(
+                        interactionSource = interaction,
+                        indication = null,
+                        onClick = { if (number.isEmpty()) onPaste() },
+                        onLongClick = { onPaste() }
+                    ),
+                contentAlignment = Alignment.Center
+            ) {
+                Text(
+                    text = if (number.isEmpty()) lx("Tap to paste or dial", "পেস্ট বা ডায়াল করতে ট্যাপ করুন") else number,
+                    fontSize = when {
+                        number.isEmpty() -> 13.5.sp
+                        number.length > 15 -> 20.sp
+                        number.length > 11 -> 24.sp
+                        else -> 28.sp
+                    },
+                    fontWeight = if (number.isEmpty()) FontWeight.Medium else FontWeight.Bold,
+                    letterSpacing = if (number.isEmpty()) 0.sp else 0.8.sp,
+                    color = if (number.isEmpty()) secondaryText else textPrimary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    textAlign = TextAlign.Center
+                )
+            }
+
+            IconAction(
+                Icons.Filled.Backspace,
+                lx("Backspace", "মুছুন"),
+                secondaryText,
+                enabled = number.isNotEmpty(),
+                onTap = onDelete,
+                onLongPress = onClear
             )
         }
     }
 }
 
-/* Small round icon action with ripple + optional long-press, used for copy,
-   paste and backspace so they sit exactly where Truecaller places them. */
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun IconAction(
@@ -9684,7 +10082,7 @@ private fun IconAction(
 ) {
     val interaction = remember { MutableInteractionSource() }
     Box(
-        Modifier.size(48.dp).clip(CircleShape)
+        Modifier.size(36.dp).clip(RoundedCornerShape(12.dp))
             .combinedClickable(
                 interactionSource = interaction,
                 indication = LocalIndication.current,
@@ -9694,7 +10092,7 @@ private fun IconAction(
             ),
         contentAlignment = Alignment.Center
     ) {
-        Icon(icon, label, tint = tint.copy(alpha = if (enabled) 1f else 0.3f), modifier = Modifier.size(21.dp))
+        Icon(icon, label, tint = tint.copy(alpha = if (enabled) 1f else 0.35f), modifier = Modifier.size(19.dp))
     }
 }
 
@@ -9703,32 +10101,66 @@ private fun IconAction(
 private fun DialKey(
     digit: String,
     letters: String,
+    keyBg: Color,
+    accent: Color,
+    dark: Boolean,
+    textPrimary: Color,
+    textVar: Color,
     modifier: Modifier = Modifier,
-    showVoicemailIcon: Boolean = false,
-    pillBackground: Boolean = false,
     onTap: () -> Unit,
     onLongPress: (() -> Unit)? = null
 ) {
-    /* Tactile keypad buttons: soft pill surface, big digit, small letter row or voicemail indicator. */
     val interaction = remember { MutableInteractionSource() }
-    val keyBg = if (pillBackground) MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.36f) else Color.Transparent
-    Box(
-        modifier.height(58.dp).clip(RoundedCornerShape(20.dp))
-            .background(keyBg)
+    val pressed by interaction.collectIsPressedAsState()
+    val scale by animateFloatAsState(if (pressed) 0.93f else 1f, tween(80), label = "keyScale")
+    val activeBg = if (pressed) {
+        Color(
+            red = keyBg.red + (accent.red - keyBg.red) * (if (dark) 0.24f else 0.14f),
+            green = keyBg.green + (accent.green - keyBg.green) * (if (dark) 0.24f else 0.14f),
+            blue = keyBg.blue + (accent.blue - keyBg.blue) * (if (dark) 0.24f else 0.14f),
+            alpha = 1f
+        )
+    } else keyBg
+
+    Surface(
+        shape = RoundedCornerShape(29.dp),
+        color = activeBg,
+        shadowElevation = 2.dp,
+        modifier = modifier
+            .height(58.dp)
+            .graphicsLayer {
+                scaleX = scale
+                scaleY = scale
+            }
+            .clip(RoundedCornerShape(29.dp))
             .combinedClickable(
                 interactionSource = interaction,
-                indication = LocalIndication.current,
+                indication = null,
                 onClick = onTap,
                 onLongClick = onLongPress
-            ),
-        contentAlignment = Alignment.Center
+            )
     ) {
-        Column(horizontalAlignment = Alignment.CenterHorizontally) {
-            Text(digit, fontSize = 26.sp, fontWeight = FontWeight.Medium, color = MaterialTheme.colorScheme.onSurface)
-            if (showVoicemailIcon) {
-                Icon(Icons.Filled.Voicemail, null, tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(12.dp))
-            } else if (letters.isNotBlank()) {
-                Text(letters, fontSize = 9.5.sp, letterSpacing = 1.4.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Column(
+            Modifier.fillMaxSize(),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.Center
+        ) {
+            Text(
+                digit,
+                fontSize = 23.sp,
+                fontWeight = FontWeight.SemiBold,
+                lineHeight = 24.sp,
+                color = textPrimary
+            )
+            if (letters.isNotBlank()) {
+                Text(
+                    letters,
+                    fontSize = 9.5.sp,
+                    fontWeight = FontWeight.Bold,
+                    letterSpacing = 1.2.sp,
+                    color = textVar,
+                    modifier = Modifier.padding(top = 1.dp)
+                )
             }
         }
     }
