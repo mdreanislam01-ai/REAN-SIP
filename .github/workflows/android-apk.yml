@@ -99,11 +99,20 @@ jobs:
       - name: Publish installable APK download
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: callerx-v1.5.39
-          name: CallerX Android APK v1.5.39
+          tag_name: callerx-v1.5.40
+          name: CallerX Android APK v1.5.40
           target_commitish: ${{ github.sha }}
           body: |
             Installable CallerX Android debug APK.
+
+            v1.5.40 — Tactile Dialpad UI:
+            - Redesigned Dialpad UI matching CallerX Dialpad spec while keeping the existing
+              app-themed CallerX top bar unchanged and using 100% real contacts, favorites,
+              recent calls, clipboard, SIP chat, and SIP video calling (no demo data).
+            - Live T9 name & number match highlighting, real quick-access contact chips,
+              contextual "+ Save Contact" and "SIP Chat" action pills, auto-resizing number bar,
+              Material 3 tactile 3x4 capsule keypad with press scale & DTMF tones, call route
+              selector pills, and green gradient Call pill with Video & Contacts side buttons.
 
             v1.5.39 — Sonic Glass In-Call UI:
             - Full Sonic Glass In-Call UI during calls (Light, Dark & AMOLED themes, EN / বাংলা):
