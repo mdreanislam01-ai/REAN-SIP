@@ -15,6 +15,8 @@ import android.hardware.SensorEventListener
 import android.hardware.SensorManager
 import android.net.Uri
 import android.os.Build
+import android.os.Handler
+import android.os.Looper
 import android.provider.CallLog
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
@@ -806,21 +808,35 @@ data class SipLogEntry(val ts: Long, val level: String, val domain: String, val 
 
 object SipLogBuffer {
     val entries = mutableStateListOf<SipLogEntry>()
+    private val mainHandler = Handler(Looper.getMainLooper())
 
     fun append(level: String, domain: String, message: String) {
         try {
             val msg = message.trim()
             if (msg.isBlank()) return
             val entry = SipLogEntry(System.currentTimeMillis(), level, domain.ifBlank { "sip" }, msg)
-            entries.add(0, entry)
-            while (entries.size > 250) {
-                entries.removeAt(entries.lastIndex)
+            if (Looper.myLooper() == Looper.getMainLooper()) {
+                entries.add(0, entry)
+                while (entries.size > 250) entries.removeAt(entries.lastIndex)
+            } else {
+                mainHandler.post {
+                    try {
+                        entries.add(0, entry)
+                        while (entries.size > 250) entries.removeAt(entries.lastIndex)
+                    } catch (_: Throwable) { }
+                }
             }
         } catch (_: Throwable) { }
     }
 
     fun clear() {
-        try { entries.clear() } catch (_: Throwable) { }
+        try {
+            if (Looper.myLooper() == Looper.getMainLooper()) {
+                entries.clear()
+            } else {
+                mainHandler.post { try { entries.clear() } catch (_: Throwable) { } }
+            }
+        } catch (_: Throwable) { }
     }
 }
 

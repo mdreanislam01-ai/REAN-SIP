@@ -532,6 +532,9 @@ object SipEngine {
     var lastRegistrationMessage by mutableStateOf("SIP Offline")
     var lastCallState by mutableStateOf("")
     var callActive by mutableStateOf(false)
+    var callConnected by mutableStateOf(false)
+    var callStartedAt by mutableLongStateOf(0L)
+    private var connectedVibrationFired = false
     var voicemailCount = 0
 
     private val refreshRunnable = Runnable { try { core?.refreshRegisters() } catch (_: Exception) { } }
@@ -678,9 +681,12 @@ object SipEngine {
                                 } catch (_: Exception) { "" }
                                 incomingCallAnswered = false
                                 missedReplyDone = false
+                                callConnected = false
+                                callStartedAt = 0L
+                                connectedVibrationFired = false
+                                if (a != null) { a.callConnected = false; a.callStartedAt = 0L }
                                 acquireCallLocks()
                                 acquireAudioFocus()
-                                routeAudio(false)
                                 val ctx = appContext
                                 /* Settings → Security: silence unknown callers. Numbers that are not
                                    in the phone's contacts are declined and get the auto-reply SMS. */
@@ -724,7 +730,10 @@ object SipEngine {
                             Call.State.OutgoingInit, Call.State.OutgoingProgress -> {
                                 speakerPreferred = false
                                 speakerChosenByUser = false
-                                if (a != null) { a.callConnected = false; a.muted = false; a.speaker = false; a.callStartedAt = 0L; a.recording = false }
+                                callConnected = false
+                                callStartedAt = 0L
+                                connectedVibrationFired = false
+                                if (a != null) { a.callConnected = false; a.muted = false; a.speaker = false; a.callStartedAt = 0L; a.recording = false; a.videoActive = false }
                                 sipCallIncoming = false; sipCallLogged = false
                                 acquireCallLocks()
                                 acquireAudioFocus()
@@ -733,13 +742,25 @@ object SipEngine {
                                    negotiating used to race the audio HAL and could kill the app. */
                             }
                             Call.State.Connected -> {
-                                if (a != null) { a.callConnected = true; if (a.callStartedAt == 0L) a.callStartedAt = System.currentTimeMillis() }
+                                callConnected = true
+                                if (callStartedAt == 0L) callStartedAt = System.currentTimeMillis()
+                                if (a != null) { a.callConnected = true; if (a.callStartedAt == 0L) a.callStartedAt = callStartedAt }
+                                if (!sipCallIncoming && !connectedVibrationFired) {
+                                    connectedVibrationFired = true
+                                    triggerCallAnswerVibration(appContext)
+                                }
                                 stopIncomingVibration()
                                 mainHandler.postDelayed({ routeAudio(a?.speaker ?: speakerPreferred) }, 300)
                                 startCodecWatch()
                             }
                             Call.State.StreamsRunning -> {
-                                if (a != null) { a.callConnected = true; if (a.callStartedAt == 0L) a.callStartedAt = System.currentTimeMillis() }
+                                callConnected = true
+                                if (callStartedAt == 0L) callStartedAt = System.currentTimeMillis()
+                                if (a != null) { a.callConnected = true; if (a.callStartedAt == 0L) a.callStartedAt = callStartedAt }
+                                if (!sipCallIncoming && !connectedVibrationFired) {
+                                    connectedVibrationFired = true
+                                    triggerCallAnswerVibration(appContext)
+                                }
                                 if (sipCallIncoming) incomingCallAnswered = true
                                 cancelForwardTimer()
                                 if (a != null && a.callWaiting && call.remoteAddress?.username.orEmpty() == a.waitingNumber) {
@@ -751,20 +772,22 @@ object SipEngine {
                                 stopIncomingVibration()
                                 acquireCallLocks()
                                 acquireAudioFocus()
-                                mainHandler.postDelayed({ routeAudio(a?.speaker ?: speakerPreferred) }, if (state == Call.State.Connected) 300 else 150)
+                                mainHandler.postDelayed({ routeAudio(a?.speaker ?: speakerPreferred) }, 150)
                                 maybeAutoRecord()
                             }
                             Call.State.End, Call.State.Released, Call.State.Error -> {
                                 stopIncomingVibration()
                                 if (a != null && a.callWaiting && call.remoteAddress?.username.orEmpty() == a.waitingNumber) a.callWaiting = false
                                 cancelForwardTimer()
+                                val startedTs = callStartedAt.takeIf { it > 0L } ?: a?.callStartedAt ?: 0L
+                                val wasConnected = callConnected || (a?.callConnected == true)
                                 if (!sipCallLogged && a != null) {
-                                    val dur = if (a.callStartedAt > 0L) ((System.currentTimeMillis() - a.callStartedAt) / 1000L).coerceAtLeast(0L) else 0L
-                                    if (a.callConnected) {
+                                    val dur = if (startedTs > 0L) ((System.currentTimeMillis() - startedTs) / 1000L).coerceAtLeast(0L) else 0L
+                                    if (wasConnected) {
                                         captureCallQuality(call, a.activeNumber, a.activeCallName)
                                         mainHandler.postDelayed({ a.refreshSipBalance(force = true) }, 1500L)
                                     }
-                                    a.logSipCall(a.activeNumber, a.activeCallName, sipCallIncoming, a.callConnected, dur)
+                                    a.logSipCall(a.activeNumber, a.activeCallName, sipCallIncoming, wasConnected, dur)
                                     sipCallLogged = true
                                 }
                                 if (sipCallIncoming && !incomingCallAnswered && !missedReplyDone) {
@@ -772,6 +795,9 @@ object SipEngine {
                                     if (incomingCallerNumber.isNotBlank()) showMissedCallNotification(incomingCallerNumber, a?.activeCallName.orEmpty())
                                     autoReplyToMissedCall(incomingCallerNumber)
                                 }
+                                callStartedAt = 0L
+                                callConnected = false
+                                connectedVibrationFired = false
                                 if (a != null) { a.callStartedAt = 0L; a.recording = false; a.callConnected = false; a.videoActive = false }
                                 FlipToSilenceDetector.stop()
                                 stopCodecWatch()
@@ -798,11 +824,19 @@ object SipEngine {
                             state == Call.State.OutgoingProgress || state == Call.State.OutgoingRinging ||
                             state == Call.State.OutgoingEarlyMedia || state == Call.State.Connected ||
                             state == Call.State.StreamsRunning || state == Call.State.Paused || state == Call.State.Resuming
+                        val streamsUp = state == Call.State.Connected || state == Call.State.StreamsRunning ||
+                            state == Call.State.Paused || state == Call.State.Resuming
                         callActive = active
                         updateProximityWakeLock()
-                        if (active) { showCallNotification(); startRoutePolling() } else { cancelCallNotification(); stopRoutePolling() }
+                        if (active) {
+                            showCallNotification()
+                            if (streamsUp) startRoutePolling() else stopRoutePolling()
+                        } else {
+                            cancelCallNotification()
+                            stopRoutePolling()
+                        }
                       } catch (t: Throwable) {
-                        recordNonFatal("call state \${state.name}", t)
+                        recordNonFatal("call state ${state.name}", t)
                       }
                     }
                 }
@@ -1256,7 +1290,7 @@ object SipEngine {
     private val routePoll = object : Runnable {
         override fun run() {
             if (!callActive) { routePolling = false; return }
-            try { routeAudio(currentSpeakerWanted()) } catch (_: Exception) { }
+            try { routeAudio(currentSpeakerWanted()) } catch (_: Throwable) { }
             mainHandler.postDelayed(this, 1500L)
         }
     }
@@ -1646,7 +1680,10 @@ object SipEngine {
         a?.activeCallSource = "SIP VOIP · HD AUDIO"
         val clean = number.trim().replace(" ", "").replace("-", "")
         if (clean.isEmpty()) { a?.errorMessage = "Enter a phone number or SIP address first."; return false }
-        if (a != null && !a.registered) {
+        if (core == null) {
+            (appContext ?: a?.applicationContext)?.let { ensureStarted(it) }
+        }
+        if (a != null && !a.registered && !isRegistered) {
             a.errorMessage = "SIP account is not registered yet. Open Settings → SIP Account, add your account and wait until the status shows “SIP Online”, then call again."
             return false
         }
@@ -1656,27 +1693,47 @@ object SipEngine {
             val target = if (clean.startsWith("sip:") || clean.contains("@")) clean else "sip:$clean@$domain"
             val address = c.interpretUrl(target)
             if (address == null) { a?.errorMessage = "“$number” is not a valid SIP address. Dial the number your SIP provider expects (with or without +/00 prefix)."; return false }
-            if (a != null) { a.activeCallName = name; a.activeNumber = clean; a.callConnected = false }
+            if (TelecomCallBridge.currentCall == null) TelecomCallBridge.state = ""
+            callConnected = false
+            callStartedAt = 0L
+            connectedVibrationFired = false
+            sipCallIncoming = false
+            speakerPreferred = false
+            speakerChosenByUser = false
+            if (a != null) {
+                a.activeCallName = name
+                a.activeNumber = clean
+                a.callConnected = false
+                a.callStartedAt = 0L
+                a.muted = false
+                a.speaker = false
+                a.recording = false
+                a.videoActive = false
+            }
             /* Optional: force a specific SIP account when several are registered. */
             val chosen = if (accountIndex >= 0) try { c.accountList.getOrNull(accountIndex) } catch (_: Exception) { null } else null
             val encryptMedia = appContext?.getSharedPreferences("callerx", Context.MODE_PRIVATE)?.getBoolean("setting:srtp", false) ?: false
             val lowBw = appContext?.let { SipCodecConfig.isLowBandwidth(it) } ?: false
-            val params = try { c.createCallParams(null) } catch (_: Exception) { null }
+            val params = try { c.createCallParams(null) } catch (_: Throwable) { null }
             if (params != null) {
-                try { params.isVideoEnabled = false } catch (_: Exception) { }
-                if (chosen != null) try { params.account = chosen } catch (_: Exception) { }
-                if (encryptMedia) try { params.setMediaEncryption(MediaEncryption.SRTP) } catch (_: Exception) { }
-                if (lowBw) try { params.setLowBandwidthEnabled(true) } catch (_: Exception) { }
+                try { params.isVideoEnabled = false } catch (_: Throwable) { }
+                if (chosen != null) try { params.account = chosen } catch (_: Throwable) { }
+                if (encryptMedia) try { params.setMediaEncryption(MediaEncryption.SRTP) } catch (_: Throwable) { }
+                if (lowBw) try { params.setLowBandwidthEnabled(true) } catch (_: Throwable) { }
             }
             val call = if (params != null) {
-                try { c.inviteAddressWithParams(address, params) } catch (_: Exception) { c.inviteAddress(address) }
+                try { c.inviteAddressWithParams(address, params) } catch (_: Throwable) { c.inviteAddress(address) }
             } else c.inviteAddress(address)
             if (call == null) { a?.errorMessage = "The call could not be started. Check your network connection and SIP account, then try again."; return false }
             activeCall = call
             lastCallState = "Calling…"
             a?.callState = lastCallState
             true
-        } catch (e: Exception) { a?.errorMessage = "Call could not start: ${e.message ?: "network unavailable"}"; false }
+        } catch (t: Throwable) {
+            recordNonFatal("startSipCall", t)
+            a?.errorMessage = "Call could not start: ${t.message ?: "network unavailable"}"
+            false
+        }
     }
 
     /* ---------- Several calls at once: add call, swap, merge into a conference ---------- */
@@ -2249,9 +2306,9 @@ object SipEngine {
             val title = (a?.activeCallName ?: "").ifBlank { a?.activeNumber ?: "" }.ifBlank { "CallerX call" }
             /* A chronometer makes the notification show a live mm:ss timer
                without re-posting it every second. */
-            val startedAt = CallBridge.activity?.callStartedAt ?: 0L
-            val inCall = (a?.callState ?: lastCallState) == "In call"
-            builder.setSmallIcon(R.mipmap.ic_launcher)
+            val startedAt = callStartedAt.takeIf { it > 0L } ?: a?.callStartedAt ?: 0L
+            val inCall = callConnected || (a?.callConnected == true) || lastCallState == "In call" || lastCallState == "Connected"
+            builder.setSmallIcon(android.R.drawable.stat_sys_phone_call)
                 .setContentTitle(title)
                 .setContentText("${a?.callState ?: lastCallState} · ${a?.activeCallSource ?: "SIP VOIP · HD AUDIO"}")
                 .setOngoing(true)
@@ -2268,11 +2325,11 @@ object SipEngine {
             if (lastCallState == "Incoming SIP call") {
                 try { builder.setFullScreenIntent(openPending, true) } catch (_: Exception) { }
             }
-            builder.addAction(Notification.Action.Builder(R.mipmap.ic_launcher, if (a?.muted == true) "Unmute" else "Mute", callPendingIntent(ctx, "callerx.call.mute", 11)).build())
-            builder.addAction(Notification.Action.Builder(R.mipmap.ic_launcher, if (a?.speaker == true) "Earpiece" else "Speaker", callPendingIntent(ctx, "callerx.call.speaker", 12)).build())
-            builder.addAction(Notification.Action.Builder(R.mipmap.ic_launcher, "End call", callPendingIntent(ctx, "callerx.call.end", 13)).build())
+            builder.addAction(Notification.Action.Builder(android.R.drawable.stat_sys_phone_call, if (a?.muted == true) "Unmute" else "Mute", callPendingIntent(ctx, "callerx.call.mute", 11)).build())
+            builder.addAction(Notification.Action.Builder(android.R.drawable.stat_sys_phone_call, if (a?.speaker == true) "Earpiece" else "Speaker", callPendingIntent(ctx, "callerx.call.speaker", 12)).build())
+            builder.addAction(Notification.Action.Builder(android.R.drawable.ic_menu_close_clear_cancel, "End call", callPendingIntent(ctx, "callerx.call.end", 13)).build())
             nm.notify(4711, builder.build())
-        } catch (_: Exception) { }
+        } catch (_: Throwable) { }
     }
 
     fun cancelCallNotification() {
@@ -2552,8 +2609,24 @@ class MainActivity : FragmentActivity() {
     var accountsTick by mutableIntStateOf(0)
     private var pendingCellNumber = ""
     private var pendingCellSlot = 0
+    private var pendingSipNumber = ""
+    private var pendingSipName = ""
+    private var pendingSipAccountIndex = -1
     private val micPermission = registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
-        if (granted) startSipCall(activeNumber, activeCallName) else errorMessage = "Microphone permission is needed for SIP audio calls."
+        if (granted) {
+            startKeepAliveService()
+            SipEngine.ensureStarted(this)
+            val num = pendingSipNumber.ifBlank { activeNumber }
+            val nm = pendingSipName.ifBlank { activeCallName }
+            val idx = pendingSipAccountIndex
+            pendingSipNumber = ""; pendingSipName = ""; pendingSipAccountIndex = -1
+            if (num.isNotBlank() && SipEngine.startSipCall(num, nm, idx)) {
+                callUiRequested = true
+            }
+        } else {
+            pendingSipNumber = ""; pendingSipName = ""; pendingSipAccountIndex = -1
+            errorMessage = "Microphone permission is needed for SIP audio calls."
+        }
     }
     private val cellPermission = registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
         if (granted) placeCellCall(pendingCellNumber, pendingCellSlot) else errorMessage = "Phone permission is needed to start a cellular call."
@@ -2828,7 +2901,7 @@ class MainActivity : FragmentActivity() {
                 "s" -> editor.putString(key, entry.optString("v"))
                 "ss" -> {
                     val arr = entry.optJSONArray("v")
-                    editor.putStringSet(key, (0 until (arr?.length() ?: 0)).map { arr!!.optString(it) }.toSet())
+                    editor.putStringSet(key, if (arr != null) (0 until arr.length()).map { arr.optString(it) }.toSet() else emptySet())
                 }
             }
         }
@@ -3413,6 +3486,13 @@ class MainActivity : FragmentActivity() {
         activeCallSource = "SIM ${simSlot + 1}"
         val cleaned = number.filter { it.isDigit() || it == '+' || it == '*' || it == '#' }
         if (cleaned.isBlank()) { errorMessage = "Enter a phone number first."; return }
+        callConnected = false
+        callStartedAt = 0L
+        muted = false
+        speaker = false
+        recording = false
+        videoActive = false
+        activeNumber = cleaned
         if (ContextCompat.checkSelfPermission(this, Manifest.permission.CALL_PHONE) != PackageManager.PERMISSION_GRANTED) {
             pendingCellNumber = cleaned; pendingCellSlot = simSlot
             cellPermission.launch(Manifest.permission.CALL_PHONE)
@@ -3422,11 +3502,12 @@ class MainActivity : FragmentActivity() {
     private fun placeCellCall(number: String, simSlot: Int) {
         try {
             val telecom = getSystemService(TelecomManager::class.java)
+                ?: run { errorMessage = "Calling service is unavailable on this device."; return }
             val simAccounts = telecom.callCapablePhoneAccounts.filter { handle ->
                 telecom.getPhoneAccount(handle)?.hasCapabilities(PhoneAccount.CAPABILITY_SIM_SUBSCRIPTION) == true
             }
             if (simAccounts.isEmpty()) { errorMessage = "No active SIM calling account was found. Check that the SIM is enabled and CallerX has Phone permission."; return }
-            val subscriptions = try { getSystemService(SubscriptionManager::class.java).activeSubscriptionInfoList.orEmpty() } catch (_: SecurityException) { emptyList() }
+            val subscriptions = try { getSystemService(SubscriptionManager::class.java)?.activeSubscriptionInfoList.orEmpty() } catch (_: SecurityException) { emptyList() }
             val orderedAccounts = simAccounts.sortedBy { handle -> subscriptions.firstOrNull { it.subscriptionId == handle.id.toIntOrNull() }?.simSlotIndex ?: Int.MAX_VALUE }
             val subId = subscriptions.firstOrNull { it.simSlotIndex == simSlot }?.subscriptionId
             val account = if (subId != null) simAccounts.firstOrNull { it.id.toIntOrNull() == subId }
@@ -3434,7 +3515,7 @@ class MainActivity : FragmentActivity() {
             if (account == null) { errorMessage = "SIM ${simSlot + 1} is not available. Check the SIM is inserted and enabled."; return }
             val extras = Bundle().apply { putParcelable(TelecomManager.EXTRA_PHONE_ACCOUNT_HANDLE, account) }
             telecom.placeCall(Uri.fromParts("tel", number, null), extras)
-        } catch (e: Exception) { errorMessage = "Could not start SIM ${simSlot + 1} call: ${e.message ?: "check SIM and Phone permission"}" }
+        } catch (t: Throwable) { errorMessage = "Could not start SIM ${simSlot + 1} call: ${t.message ?: "check SIM and Phone permission"}" }
     }
 
     /* ---------- Lifecycle ---------- */
@@ -3459,6 +3540,12 @@ class MainActivity : FragmentActivity() {
         registrationMessage = SipEngine.lastRegistrationMessage
         if (SipEngine.callActive) {
             callState = SipEngine.lastCallState
+            callConnected = SipEngine.callConnected
+            callStartedAt = SipEngine.callStartedAt
+            callUiRequested = true
+        } else if (TelecomCallBridge.currentCall != null) {
+            callConnected = TelecomCallBridge.callConnected
+            callStartedAt = TelecomCallBridge.callStartedAt
             callUiRequested = true
         }
         /* Recreated while ringing/in a call (lock screen, task swipe): come back on top of
@@ -3503,7 +3590,16 @@ class MainActivity : FragmentActivity() {
         super.onResume(); resumeTick++; CallBridge.activity = this; scheduleDataRefresh(150); SipEngine.refreshRegisters()
         /* Coming back to the app while a call runs (notification tap, recents, unlock) must
            land on the call screen instead of the last tab. */
-        if (SipEngine.callActive || TelecomCallBridge.currentCall != null) callUiRequested = true
+        if (SipEngine.callActive) {
+            callState = SipEngine.lastCallState
+            callConnected = SipEngine.callConnected
+            callStartedAt = SipEngine.callStartedAt
+            callUiRequested = true
+        } else if (TelecomCallBridge.currentCall != null) {
+            callConnected = TelecomCallBridge.callConnected
+            callStartedAt = TelecomCallBridge.callStartedAt
+            callUiRequested = true
+        }
         headsetWatchHandler.removeCallbacks(headsetWatch)
         headsetWatchHandler.postDelayed(headsetWatch, 1500L)
     }
@@ -3537,9 +3633,11 @@ class MainActivity : FragmentActivity() {
     fun startSipCall(number: String, name: String, accountIndex: Int = -1): Boolean {
         if (ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
             activeNumber = number; activeCallName = name
+            pendingSipNumber = number; pendingSipName = name; pendingSipAccountIndex = accountIndex
             micPermission.launch(Manifest.permission.RECORD_AUDIO)
-            return true
+            return false
         }
+        SipEngine.ensureStarted(this)
         return SipEngine.startSipCall(number, name, accountIndex)
     }
 
@@ -4111,13 +4209,13 @@ private fun CallerXApp(activity: MainActivity) {
     LaunchedEffect(liveCall, activity.resumeTick) {
         if (liveCall && screen != "call") screen = "call"
     }
-    LaunchedEffect(activity.callState, TelecomCallBridge.state, activity.callStartedAt) {
-        val ended = activity.callState == "Call ended" || activity.callState.startsWith("Call failed") || TelecomCallBridge.state == "Call ended"
+    LaunchedEffect(liveCall, activity.callState, TelecomCallBridge.state, activity.callStartedAt) {
+        val ended = !liveCall && (activity.callState == "Call ended" || activity.callState.startsWith("Call failed") || TelecomCallBridge.state == "Call ended")
         if (screen == "call" && ended) {
             delay(1200)
             /* Re-check: a new call started inside the delay must not be closed. */
             val stillEnded = TelecomCallBridge.currentCall == null &&
-                (activity.callState == "Call ended" || activity.callState.startsWith("Call failed"))
+                (activity.callState.isBlank() || activity.callState == "Call ended" || activity.callState.startsWith("Call failed"))
             if (stillEnded && screen == "call") { screen = "home"; tab = "Calls" }
         }
     }
@@ -4277,21 +4375,23 @@ private fun CallerXApp(activity: MainActivity) {
                 onRefreshBalance = { activity.refreshSipBalance(activeAcc, force = true) }
             )
         } else if (screen == "contact" && selected != null) {
-            ContactDetailScreen(activity, selected!!, recentCalls,
-                onBack = { selected = null; screen = "home" },
-                onCall = { requestCall(selected!!.number, selected!!.name) },
-                onMessage = { activity.openSms(selected!!.number) },
-                onSipMessage = { sipChatTarget = selected!!.number to selected!!.name },
-                onCallStyle = { stylePerson = selected!! },
-                onEdit = { activity.openSystemContactEdit(selected!!.number) },
-                onSpeedDial = { speedDialPerson = selected!! },
-                onShare = { activity.shareContact(selected!!.name, selected!!.number) },
-                onQr = {
-                    val p = selected!!
-                    qrShowInfo = Triple(p.name, p.number, QrTools.contactVCard(p.name, p.number))
-                },
-                onRemind = { reminderPerson = selected!! },
-                onOpenNote = { notePerson = selected!! })
+            val sel = selected
+            if (sel != null) {
+                ContactDetailScreen(activity, sel, recentCalls,
+                    onBack = { selected = null; screen = "home" },
+                    onCall = { requestCall(sel.number, sel.name) },
+                    onMessage = { activity.openSms(sel.number) },
+                    onSipMessage = { sipChatTarget = sel.number to sel.name },
+                    onCallStyle = { stylePerson = sel },
+                    onEdit = { activity.openSystemContactEdit(sel.number) },
+                    onSpeedDial = { speedDialPerson = sel },
+                    onShare = { activity.shareContact(sel.name, sel.number) },
+                    onQr = {
+                        qrShowInfo = Triple(sel.name, sel.number, QrTools.contactVCard(sel.name, sel.number))
+                    },
+                    onRemind = { reminderPerson = sel },
+                    onOpenNote = { notePerson = sel })
+            }
         } else if (screen == "profile") {
             ProfileScreen(activity, onBack = { screen = "settings" }, onTheme = { screen = "theme" }, onSettings = { screen = "settings" }, onNotifications = { activity.openNotificationSettings() })
         } else if (screen == "theme") {
@@ -5779,7 +5879,7 @@ private fun RouteCard(icon: ImageVector, tint: Color, title: String, pill: Strin
 }
 
 /* ---------- Call screen ---------- */
-@OptIn(ExperimentalFoundationApi::class)
+@OptIn(ExperimentalFoundationApi::class, ExperimentalLayoutApi::class)
 @Composable
 private fun NativeCallScreen(activity: MainActivity, dark: Boolean, onTheme: (Boolean) -> Unit, onAnswer: () -> Unit, onDecline: () -> Unit, onEnd: () -> Unit) {
     var hold by remember { mutableStateOf(false) }
@@ -5800,9 +5900,20 @@ private fun NativeCallScreen(activity: MainActivity, dark: Boolean, onTheme: (Bo
     }
     val isCell = TelecomCallBridge.currentCall != null
     val callerPhoto = remember(activity.activeNumber, isCell) { if (isCell) "" else activity.photoForNumber(activity.activeNumber) }
-    LaunchedEffect(activity.callStartedAt) {
+    val state = if (isCell) TelecomCallBridge.state else activity.callState
+    val startedAt = if (isCell) {
+        TelecomCallBridge.callStartedAt.takeIf { it > 0L } ?: activity.callStartedAt
+    } else {
+        SipEngine.callStartedAt.takeIf { it > 0L } ?: activity.callStartedAt
+    }
+    val isConnected = if (isCell) {
+        TelecomCallBridge.callConnected || activity.callConnected || state == "Connected"
+    } else {
+        SipEngine.callConnected || activity.callConnected || state == "Connected" || state == "In call"
+    }
+    LaunchedEffect(startedAt) {
         qualitySamples = emptyList()
-        while (activity.callStartedAt > 0L) {
+        while (startedAt > 0L) {
             val q = activity.callQuality()
             if (q >= 0f) qualitySamples = (qualitySamples + q).takeLast(24)
             delay(1500)
@@ -5810,7 +5921,6 @@ private fun NativeCallScreen(activity: MainActivity, dark: Boolean, onTheme: (Bo
     }
     /* live list of SIP calls: more than one means "add call" was used */
     val sipCalls = if (isCell) emptyList() else activity.sipCallSummaries()
-    val state = if (isCell) TelecomCallBridge.state else activity.callState
     val name = if (isCell) "Phone call" else activity.activeCallName.ifBlank { "Unknown caller" }
     val number = if (isCell) TelecomCallBridge.remoteNumber else activity.activeNumber
     val source = if (isCell) TelecomCallBridge.source else activity.activeCallSource
@@ -5829,17 +5939,17 @@ private fun NativeCallScreen(activity: MainActivity, dark: Boolean, onTheme: (Bo
     val sourceColor = if (customAccentHex != 0L) Color(customAccentHex) else MaterialTheme.colorScheme.primary
     val transition = rememberInfiniteTransition()
     val pulse by transition.animateFloat(initialValue = 1f, targetValue = 1.07f, animationSpec = infiniteRepeatable(animation = tween(2200, easing = FastOutSlowInEasing), repeatMode = RepeatMode.Reverse))
-    var tick by remember { mutableStateOf(System.currentTimeMillis()) }
-    LaunchedEffect(activity.callStartedAt, activity.callConnected) {
-        while (activity.callStartedAt > 0L) { tick = System.currentTimeMillis(); delay(1000) }
+    var tick by remember(startedAt) { mutableLongStateOf(System.currentTimeMillis()) }
+    LaunchedEffect(startedAt) {
+        if (startedAt > 0L) {
+            while (true) {
+                tick = System.currentTimeMillis()
+                delay(500)
+            }
+        }
     }
-    LaunchedEffect(TelecomCallBridge.state) {
-        val s = TelecomCallBridge.state
-        if (s == "Incoming cellular call" || s == "Call ended") activity.callStartedAt = 0L
-        if (s == "Connected" && activity.callStartedAt == 0L) activity.callStartedAt = System.currentTimeMillis()
-    }
-    val durationSec = if (activity.callStartedAt > 0L) ((tick - activity.callStartedAt).coerceAtLeast(0L) / 1000L) else 0L
-    val durationText = String.format("%02d:%02d", durationSec / 60, durationSec % 60)
+    val durationSec = if (startedAt > 0L) ((tick - startedAt).coerceAtLeast(0L) / 1000L) else 0L
+    val durationText = String.format(java.util.Locale.US, "%02d:%02d", durationSec / 60, durationSec % 60)
     val quality = activity.callQuality()
     val qLabel = activity.qualityLabel(quality)
     val netLabel = activity.networkTypeLabel()
@@ -5865,14 +5975,54 @@ private fun NativeCallScreen(activity: MainActivity, dark: Boolean, onTheme: (Bo
                 }
             }
             Spacer(Modifier.height(26.dp))
-            Text(name, color = primaryText, fontSize = 27.sp, lineHeight = 33.sp, fontWeight = FontWeight.Bold, maxLines = 2, overflow = TextOverflow.Ellipsis)
+            Text(name, color = primaryText, fontSize = 27.sp, lineHeight = 33.sp, fontWeight = FontWeight.Bold, maxLines = 2, overflow = TextOverflow.Ellipsis, textAlign = TextAlign.Center)
             Text(number, color = secondaryText, fontSize = 15.sp, fontWeight = FontWeight.Medium, letterSpacing = .4.sp, modifier = Modifier.padding(top = 6.dp))
             Row(Modifier.padding(top = 12.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Box(Modifier.size(7.dp).clip(CircleShape).background(if (incoming) Color(0xFFF59E0B) else Color(0xFF22A06B)))
-                Text(state.ifBlank { "Connecting…" }, color = secondaryText, fontSize = 13.sp, fontWeight = FontWeight.Medium)
+                val dotColor = when {
+                    incoming -> Color(0xFFF59E0B)
+                    isConnected -> Color(0xFF22A06B)
+                    else -> sourceColor
+                }
+                val statusLabel = when {
+                    isConnected && startedAt > 0L -> lx("Connected", "কল রিসিভ হয়েছে")
+                    else -> state.ifBlank { lx("Connecting…", "সংযুক্ত হচ্ছে…") }
+                }
+                Box(Modifier.size(8.dp).clip(CircleShape).background(dotColor))
+                Text(
+                    statusLabel,
+                    color = if (isConnected && startedAt > 0L) (if (dark) Color(0xFF7DD8A8) else Color(0xFF1E7E52)) else secondaryText,
+                    fontSize = 14.sp,
+                    fontWeight = if (isConnected && startedAt > 0L) FontWeight.SemiBold else FontWeight.Medium
+                )
             }
-            Row(Modifier.padding(top = 12.dp), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                if (activity.callStartedAt > 0L) CallInfoChip(Icons.Filled.History, "Duration $durationText", if (dark) Color(0xFF7DD8A8) else Color(0xFF1E7E52))
+            if (startedAt > 0L) {
+                Surface(
+                    shape = RoundedCornerShape(50),
+                    color = Color(0xFF1EAA62).copy(alpha = if (dark) 0.22f else 0.12f),
+                    border = androidx.compose.foundation.BorderStroke(1.dp, Color(0xFF1EAA62).copy(alpha = 0.35f)),
+                    modifier = Modifier.padding(top = 10.dp)
+                ) {
+                    Row(
+                        Modifier.padding(horizontal = 16.dp, vertical = 7.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Icon(Icons.Filled.Timer, null, tint = if (dark) Color(0xFF7DD8A8) else Color(0xFF1E7E52), modifier = Modifier.size(16.dp))
+                        Text(
+                            durationText,
+                            color = if (dark) Color(0xFF9DF7C4) else Color(0xFF146C43),
+                            fontSize = 18.sp,
+                            fontWeight = FontWeight.Bold,
+                            letterSpacing = 1.sp
+                        )
+                    }
+                }
+            }
+            FlowRow(
+                Modifier.padding(top = 12.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
                 CallInfoChip(Icons.Filled.SignalCellular4Bar, if (qLabel.isNotBlank() && source.startsWith("SIP")) "$netLabel · $qLabel" else netLabel, netTint)
                 if (!isCell && activity.headsetConnected()) CallInfoChip(Icons.Filled.Headset, "Headset", if (dark) Color(0xFF8FC7FF) else Color(0xFF1F6FB2))
                 if (activity.recording) CallInfoChip(Icons.Filled.FiberManualRecord, "Recording", Color(0xFFE5484D))
