@@ -504,6 +504,7 @@ private fun ensureNotificationChannels(ctx: Context) {
 object SipEngine {
     private var core: Core? = null
     private var appContext: Context? = null
+    private var loggingAttached = false
     private val mainHandler = Handler(Looper.getMainLooper())
     private var activeCall: Call? = null
     private var sipCallIncoming = false
@@ -565,38 +566,48 @@ object SipEngine {
         try {
             val ctx = context.applicationContext
             val soundsDir = prepareSounds(ctx)
-            try {
-                val ls = Factory.instance().loggingService
-                ls.setLogLevel(LogLevel.Message)
-                ls.addListener(object : LoggingServiceListenerStub() {
-                    override fun onLogMessageWritten(logService: LoggingService, domain: String, level: LogLevel, message: String) {
-                        mainHandler.post { SipLogBuffer.append(domain, level.name, message) }
-                    }
-                })
-            } catch (_: Exception) { }
+            if (!loggingAttached) {
+                loggingAttached = true
+                try {
+                    val ls = Factory.instance().loggingService
+                    ls.setLogLevel(LogLevel.Warning)
+                    ls.addListener(object : LoggingServiceListenerStub() {
+                        override fun onLogMessageWritten(logService: LoggingService?, domain: String?, level: LogLevel?, message: String?) {
+                            try {
+                                val lvl = level?.name ?: "INFO"
+                                val dom = domain ?: "sip"
+                                val msg = message ?: return
+                                mainHandler.post { SipLogBuffer.append(lvl, dom, msg) }
+                            } catch (_: Throwable) { }
+                        }
+                    })
+                } catch (_: Throwable) { }
+            }
             val c = Factory.instance().createCore(buildCoreConfig(soundsDir), null, ctx)
             core = c
             registerDeviceReceiver(ctx)   // re-route when a headset is plugged/unplugged
             c.addListener(object : CoreListenerStub() {
-                override fun onMessagesReceived(core: Core, chatRoom: ChatRoom, messages: Array<out ChatMessage?>) {
-                    val appCtx = appContext ?: return
-                    for (m in messages) {
-                        if (m == null || m.isOutgoing) continue
-                        val fromAddr = m.fromAddress?.asStringUriOnly()
-                            ?: chatRoom.peerAddress?.asStringUriOnly()
-                            ?: m.fromAddress?.username
-                            ?: continue
-                        val body = m.contents.firstOrNull { it.isText }?.utf8Text?.trim().orEmpty()
-                        if (body.isBlank()) continue
-                        val senderName = m.fromAddress?.displayName?.takeIf { it.isNotBlank() } ?: contactNameFor(fromAddr)
-                        mainHandler.post {
-                            SipMessageStore.add(appCtx, fromAddr, senderName, body, outgoing = false, status = "Received")
-                            CallBridge.activity?.resumeTick?.let { CallBridge.activity?.resumeTick = it + 1 }
-                            try {
-                                Toast.makeText(appCtx, "SIP: ${senderName.ifBlank { SipMessageStore.normalizePeer(fromAddr) }}: ${body.take(40)}", Toast.LENGTH_SHORT).show()
-                            } catch (_: Exception) { }
+                override fun onMessagesReceived(core: Core?, chatRoom: ChatRoom?, messages: Array<out ChatMessage?>?) {
+                    try {
+                        val appCtx = appContext ?: return
+                        for (m in messages.orEmpty()) {
+                            if (m == null || m.isOutgoing) continue
+                            val fromAddr = m.fromAddress?.asStringUriOnly()
+                                ?: chatRoom?.peerAddress?.asStringUriOnly()
+                                ?: m.fromAddress?.username
+                                ?: continue
+                            val body = m.contents.firstOrNull { it.isText }?.utf8Text?.trim().orEmpty()
+                            if (body.isBlank()) continue
+                            val senderName = m.fromAddress?.displayName?.takeIf { it.isNotBlank() } ?: contactNameFor(fromAddr)
+                            mainHandler.post {
+                                SipMessageStore.add(appCtx, fromAddr, senderName, body, outgoing = false, status = "Received")
+                                CallBridge.activity?.resumeTick?.let { CallBridge.activity?.resumeTick = it + 1 }
+                                try {
+                                    Toast.makeText(appCtx, "SIP: ${senderName.ifBlank { SipMessageStore.normalizePeer(fromAddr) }}: ${body.take(40)}", Toast.LENGTH_SHORT).show()
+                                } catch (_: Exception) { }
+                            }
                         }
-                    }
+                    } catch (_: Throwable) { }
                 }
                 override fun onAccountRegistrationStateChanged(core: Core, account: Account, state: RegistrationState, message: String) {
                     mainHandler.post {
@@ -1323,12 +1334,14 @@ object SipEngine {
                 /* Media encryption is negotiated per call (see startSipCall / answerCall). */
                 val account = c.createAccount(params) ?: continue
                 account.addListener(object : AccountListenerStub() {
-                    override fun onMessageWaitingIndicationChanged(account: Account, mwi: MessageWaitingIndication) {
-                        val cnt = if (mwi.hasMessageWaiting()) mwi.summaries.sumOf { it.nbNew }.coerceAtLeast(1) else 0
-                        mainHandler.post {
-                            voicemailCount = cnt
-                            CallBridge.activity?.sipVoicemailCount = cnt
-                        }
+                    override fun onMessageWaitingIndicationChanged(account: Account?, mwi: MessageWaitingIndication?) {
+                        try {
+                            val cnt = if (mwi?.hasMessageWaiting() == true) mwi.summaries.sumOf { it.nbNew }.coerceAtLeast(1) else 0
+                            mainHandler.post {
+                                voicemailCount = cnt
+                                CallBridge.activity?.sipVoicemailCount = cnt
+                            }
+                        } catch (_: Throwable) { }
                     }
                 })
                 c.addAuthInfo(auth)
@@ -1490,16 +1503,18 @@ object SipEngine {
             msg.addUtf8TextContent(body)
             val saved = SipMessageStore.add(ctx, remote.asStringUriOnly(), contactNameFor(clean), body, outgoing = true, status = "Sending")
             msg.addListener(object : ChatMessageListenerStub() {
-                override fun onMsgStateChanged(message: ChatMessage, state: ChatMessage.State) {
-                    val label = when (state) {
-                        ChatMessage.State.Delivered, ChatMessage.State.Displayed -> "Delivered"
-                        ChatMessage.State.DeliveredToUser -> "Sent"
-                        ChatMessage.State.NotDelivered -> "Failed"
-                        else -> null
-                    }
-                    if (label != null) {
-                        mainHandler.post { SipMessageStore.updateStatus(ctx, saved.id, label) }
-                    }
+                override fun onMsgStateChanged(message: ChatMessage?, state: ChatMessage.State?) {
+                    try {
+                        val label = when (state) {
+                            ChatMessage.State.Delivered, ChatMessage.State.Displayed -> "Delivered"
+                            ChatMessage.State.DeliveredToUser -> "Sent"
+                            ChatMessage.State.NotDelivered -> "Failed"
+                            else -> null
+                        }
+                        if (label != null) {
+                            mainHandler.post { SipMessageStore.updateStatus(ctx, saved.id, label) }
+                        }
+                    } catch (_: Throwable) { }
                 }
             })
             msg.send()
@@ -1510,6 +1525,12 @@ object SipEngine {
         }
     }
 
+    fun setVerboseLogging(enabled: Boolean) {
+        try {
+            Factory.instance().loggingService.setLogLevel(if (enabled) LogLevel.Message else LogLevel.Warning)
+        } catch (_: Throwable) { }
+    }
+
     /* ---------- BLF (Busy Lamp Field / SIP Presence) ---------- */
     private var blfFriendList: FriendList? = null
     fun refreshBlf(context: Context? = appContext) {
@@ -1517,23 +1538,26 @@ object SipEngine {
         val c = core ?: return
         try {
             val exts = BlfStore.all(ctx)
+            if (exts.isEmpty() && blfFriendList == null) return
             val list = blfFriendList ?: c.createFriendList()?.also { fl ->
                 fl.displayName = "CallerX-BLF"
                 fl.addListener(object : FriendListListenerStub() {
-                    override fun onPresenceReceived(friendList: FriendList, friends: Array<out Friend?>) {
-                        mainHandler.post {
-                            for (f in friends) {
-                                if (f == null) continue
-                                val ext = f.address?.username ?: continue
-                                BlfStore.statuses[ext] = when (f.consolidatedPresence) {
-                                    ConsolidatedPresence.Online -> BlfStatus.FREE
-                                    ConsolidatedPresence.Busy -> BlfStatus.BUSY
-                                    ConsolidatedPresence.DoNotDisturb -> BlfStatus.DND
-                                    ConsolidatedPresence.Offline -> BlfStatus.OFFLINE
-                                    else -> BlfStatus.UNKNOWN
+                    override fun onPresenceReceived(friendList: FriendList?, friends: Array<out Friend?>?) {
+                        try {
+                            mainHandler.post {
+                                for (f in friends.orEmpty()) {
+                                    if (f == null) continue
+                                    val ext = f.address?.username ?: continue
+                                    BlfStore.statuses[ext] = when (f.consolidatedPresence) {
+                                        ConsolidatedPresence.Online -> BlfStatus.FREE
+                                        ConsolidatedPresence.Busy -> BlfStatus.BUSY
+                                        ConsolidatedPresence.DoNotDisturb -> BlfStatus.DND
+                                        ConsolidatedPresence.Offline -> BlfStatus.OFFLINE
+                                        else -> BlfStatus.UNKNOWN
+                                    }
                                 }
                             }
-                        }
+                        } catch (_: Throwable) { }
                     }
                 })
                 c.addFriendList(fl)

@@ -808,15 +808,19 @@ object SipLogBuffer {
     val entries = mutableStateListOf<SipLogEntry>()
 
     fun append(level: String, domain: String, message: String) {
-        val entry = SipLogEntry(System.currentTimeMillis(), level, domain, message)
-        entries.add(0, entry)
-        if (entries.size > 250) {
-            entries.removeRange(250, entries.size)
-        }
+        try {
+            val msg = message.trim()
+            if (msg.isBlank()) return
+            val entry = SipLogEntry(System.currentTimeMillis(), level, domain.ifBlank { "sip" }, msg)
+            entries.add(0, entry)
+            while (entries.size > 250) {
+                entries.removeAt(entries.lastIndex)
+            }
+        } catch (_: Throwable) { }
     }
 
     fun clear() {
-        entries.clear()
+        try { entries.clear() } catch (_: Throwable) { }
     }
 }
 

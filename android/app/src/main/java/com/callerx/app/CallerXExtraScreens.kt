@@ -1213,6 +1213,10 @@ fun SipLogViewerScreen(onBack: () -> Unit) {
     var filter by remember { mutableStateOf("All") }
     val fmt = remember { SimpleDateFormat("HH:mm:ss", Locale.getDefault()) }
     val logs = SipLogBuffer.entries
+    DisposableEffect(Unit) {
+        SipEngine.setVerboseLogging(true)
+        onDispose { SipEngine.setVerboseLogging(false) }
+    }
     val visible = remember(logs.size, filter) {
         when (filter) {
             "SIP" -> logs.filter { it.domain.contains("sip", true) || it.message.contains("REGISTER", true) || it.message.contains("INVITE", true) || it.message.contains("belle-sip", true) }
@@ -1672,80 +1676,99 @@ fun SipBalanceBackgroundWorker(
             }
             mainHandler.postDelayed(timeoutRunnable, 20_000L)
             onDispose {
+                finished = true
                 mainHandler.removeCallbacksAndMessages(null)
-                try {
-                    webViewRef?.stopLoading()
-                    webViewRef?.removeJavascriptInterface("CallerXBridge")
-                    webViewRef?.destroy()
-                } catch (_: Exception) { }
+                val wv = webViewRef
+                webViewRef = null
+                if (wv != null) {
+                    mainHandler.post {
+                        try {
+                            wv.stopLoading()
+                            wv.removeJavascriptInterface("CallerXBridge")
+                            (wv.parent as? android.view.ViewGroup)?.removeView(wv)
+                            wv.destroy()
+                        } catch (_: Throwable) { }
+                    }
+                }
             }
         }
 
         Box(Modifier.size(1.dp).alpha(0f)) {
             AndroidView(
                 factory = { ctx ->
-                    WebView(ctx).apply {
-                        webViewRef = this
-                        CookieManager.getInstance().setAcceptCookie(true)
-                        CookieManager.getInstance().setAcceptThirdPartyCookies(this, true)
-                        settings.javaScriptEnabled = true
-                        settings.domStorageEnabled = true
-                        settings.loadsImagesAutomatically = false
-                        settings.blockNetworkImage = true
-                        settings.mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
+                    try {
+                        WebView(ctx).apply {
+                            webViewRef = this
+                            try {
+                                CookieManager.getInstance().setAcceptCookie(true)
+                                CookieManager.getInstance().setAcceptThirdPartyCookies(this, true)
+                            } catch (_: Throwable) { }
+                            settings.javaScriptEnabled = true
+                            settings.domStorageEnabled = true
+                            settings.loadsImagesAutomatically = false
+                            settings.blockNetworkImage = true
+                            settings.mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
 
-                        val bridge = object {
-                            @JavascriptInterface
-                            fun onJsonPayload(json: String) {
-                                val parsed = extractBalanceFromJson(json, request.config.currencyHint)
-                                if (!parsed.isNullOrBlank()) {
-                                    mainHandler.post { completeWith(parsed) }
-                                }
-                            }
-
-                            @JavascriptInterface
-                            fun onTextSnapshot(text: String, hasPasswordInput: Boolean) {
-                                if (!hasPasswordInput) {
-                                    val parsed = extractBalanceFromText(text, request.config.currencyHint)
+                            val bridge = object {
+                                @JavascriptInterface
+                                fun onJsonPayload(json: String) {
+                                    if (finished) return
+                                    val parsed = extractBalanceFromJson(json, request.config.currencyHint)
                                     if (!parsed.isNullOrBlank()) {
                                         mainHandler.post { completeWith(parsed) }
-                                        return
                                     }
-                                } else {
-                                    val low = text.lowercase(Locale.US)
-                                    if (low.contains("invalid username") || low.contains("invalid password") ||
-                                        low.contains("incorrect password") || low.contains("wrong password") ||
-                                        low.contains("authentication failed") || low.contains("invalid credentials")
-                                    ) {
-                                        mainHandler.post {
-                                            completeWith(null, lx("Invalid portal username or password", "পোর্টালের ইউজারনেম বা পাসওয়ার্ড ভুল"))
+                                }
+
+                                @JavascriptInterface
+                                fun onTextSnapshot(text: String, hasPasswordInput: Boolean) {
+                                    if (finished) return
+                                    if (!hasPasswordInput) {
+                                        val parsed = extractBalanceFromText(text, request.config.currencyHint)
+                                        if (!parsed.isNullOrBlank()) {
+                                            mainHandler.post { completeWith(parsed) }
+                                            return
+                                        }
+                                    } else {
+                                        val low = text.lowercase(Locale.US)
+                                        if (low.contains("invalid username") || low.contains("invalid password") ||
+                                            low.contains("incorrect password") || low.contains("wrong password") ||
+                                            low.contains("authentication failed") || low.contains("invalid credentials")
+                                        ) {
+                                            mainHandler.post {
+                                                completeWith(null, lx("Invalid portal username or password", "পোর্টালের ইউজারনেম বা পাসওয়ার্ড ভুল"))
+                                            }
                                         }
                                     }
                                 }
                             }
-                        }
-                        addJavascriptInterface(bridge, "CallerXBridge")
+                            addJavascriptInterface(bridge, "CallerXBridge")
 
-                        fun scheduleProbe(delayMs: Long) {
-                            mainHandler.postDelayed({
-                                if (finished) return@postDelayed
-                                try {
-                                    evaluateJavascript(buildPortalProbeScript(effectiveUser, effectivePass, true), null)
-                                    scheduleProbe(1100L)
-                                } catch (_: Exception) { }
-                            }, delayMs)
-                        }
+                            fun scheduleProbe(delayMs: Long) {
+                                mainHandler.postDelayed({
+                                    if (finished) return@postDelayed
+                                    try {
+                                        evaluateJavascript(buildPortalProbeScript(effectiveUser, effectivePass, true), null)
+                                        scheduleProbe(1100L)
+                                    } catch (_: Throwable) { }
+                                }, delayMs)
+                            }
 
-                        webViewClient = object : WebViewClient() {
-                            override fun onPageFinished(view: WebView?, url: String?) {
-                                super.onPageFinished(view, url)
-                                if (!finished) {
-                                    try { view?.evaluateJavascript(buildPortalProbeScript(effectiveUser, effectivePass, true), null) } catch (_: Exception) { }
+                            webViewClient = object : WebViewClient() {
+                                override fun onPageFinished(view: WebView?, url: String?) {
+                                    super.onPageFinished(view, url)
+                                    if (!finished) {
+                                        try { view?.evaluateJavascript(buildPortalProbeScript(effectiveUser, effectivePass, true), null) } catch (_: Throwable) { }
+                                    }
                                 }
                             }
+                            scheduleProbe(900L)
+                            loadUrl(portalUrl)
                         }
-                        scheduleProbe(900L)
-                        loadUrl(portalUrl)
+                    } catch (t: Throwable) {
+                        mainHandler.post {
+                            completeWith(null, t.message ?: lx("WebView unavailable on this device", "এই ডিভাইসে WebView পাওয়া যায়নি"))
+                        }
+                        android.view.View(ctx)
                     }
                 },
                 modifier = Modifier.size(1.dp)
@@ -1805,35 +1828,40 @@ fun SipPortalWebDialog(
                     }
                 }
                 if (loading) LinearProgressIndicator(Modifier.fillMaxWidth())
+                DisposableEffect(Unit) {
+                    onDispose {
+                        mainHandler.removeCallbacksAndMessages(null)
+                        val wv = webViewRef
+                        webViewRef = null
+                        if (wv != null) {
+                            mainHandler.post {
+                                try {
+                                    wv.stopLoading()
+                                    wv.removeJavascriptInterface("CallerXBridge")
+                                    (wv.parent as? android.view.ViewGroup)?.removeView(wv)
+                                    wv.destroy()
+                                } catch (_: Throwable) { }
+                            }
+                        }
+                    }
+                }
                 AndroidView(
                     factory = { ctx ->
-                        WebView(ctx).apply {
-                            webViewRef = this
-                            CookieManager.getInstance().setAcceptCookie(true)
-                            CookieManager.getInstance().setAcceptThirdPartyCookies(this, true)
-                            settings.javaScriptEnabled = true
-                            settings.domStorageEnabled = true
-                            settings.mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
+                        try {
+                            WebView(ctx).apply {
+                                webViewRef = this
+                                try {
+                                    CookieManager.getInstance().setAcceptCookie(true)
+                                    CookieManager.getInstance().setAcceptThirdPartyCookies(this, true)
+                                } catch (_: Throwable) { }
+                                settings.javaScriptEnabled = true
+                                settings.domStorageEnabled = true
+                                settings.mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
 
-                            val bridge = object {
-                                @JavascriptInterface
-                                fun onJsonPayload(json: String) {
-                                    val parsed = extractBalanceFromJson(json, config.currencyHint)
-                                    if (!parsed.isNullOrBlank()) {
-                                        mainHandler.post {
-                                            SipPortalStore.saveBalance(
-                                                context,
-                                                accountKey,
-                                                SipBalanceInfo(balanceText = parsed, updatedAt = System.currentTimeMillis(), status = "ok")
-                                            )
-                                        }
-                                    }
-                                }
-
-                                @JavascriptInterface
-                                fun onTextSnapshot(text: String, hasPasswordInput: Boolean) {
-                                    if (!hasPasswordInput) {
-                                        val parsed = extractBalanceFromText(text, config.currencyHint)
+                                val bridge = object {
+                                    @JavascriptInterface
+                                    fun onJsonPayload(json: String) {
+                                        val parsed = extractBalanceFromJson(json, config.currencyHint)
                                         if (!parsed.isNullOrBlank()) {
                                             mainHandler.post {
                                                 SipPortalStore.saveBalance(
@@ -1844,26 +1872,48 @@ fun SipPortalWebDialog(
                                             }
                                         }
                                     }
-                                }
-                            }
-                            addJavascriptInterface(bridge, "CallerXBridge")
 
-                            webViewClient = object : WebViewClient() {
-                                override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean = false
-                                override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {
-                                    loading = true
+                                    @JavascriptInterface
+                                    fun onTextSnapshot(text: String, hasPasswordInput: Boolean) {
+                                        if (!hasPasswordInput) {
+                                            val parsed = extractBalanceFromText(text, config.currencyHint)
+                                            if (!parsed.isNullOrBlank()) {
+                                                mainHandler.post {
+                                                    SipPortalStore.saveBalance(
+                                                        context,
+                                                        accountKey,
+                                                        SipBalanceInfo(balanceText = parsed, updatedAt = System.currentTimeMillis(), status = "ok")
+                                                    )
+                                                }
+                                            }
+                                        }
+                                    }
                                 }
-                                override fun onPageFinished(view: WebView?, url: String?) {
-                                    loading = false
-                                    mainHandler.postDelayed({
-                                        try { view?.evaluateJavascript(buildPortalProbeScript(effectiveUser, effectivePass, true), null) } catch (_: Exception) { }
-                                    }, 650L)
-                                    mainHandler.postDelayed({
-                                        try { view?.evaluateJavascript(buildPortalProbeScript(effectiveUser, effectivePass, false), null) } catch (_: Exception) { }
-                                    }, 2200L)
+                                addJavascriptInterface(bridge, "CallerXBridge")
+
+                                webViewClient = object : WebViewClient() {
+                                    override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean = false
+                                    override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {
+                                        loading = true
+                                    }
+                                    override fun onPageFinished(view: WebView?, url: String?) {
+                                        loading = false
+                                        mainHandler.postDelayed({
+                                            try { view?.evaluateJavascript(buildPortalProbeScript(effectiveUser, effectivePass, true), null) } catch (_: Throwable) { }
+                                        }, 650L)
+                                        mainHandler.postDelayed({
+                                            try { view?.evaluateJavascript(buildPortalProbeScript(effectiveUser, effectivePass, false), null) } catch (_: Throwable) { }
+                                        }, 2200L)
+                                    }
                                 }
+                                loadUrl(portalUrl)
                             }
-                            loadUrl(portalUrl)
+                        } catch (t: Throwable) {
+                            loading = false
+                            android.widget.TextView(ctx).apply {
+                                text = lx("Android WebView is unavailable: ${t.message ?: "error"}", "এই ডিভাইসে WebView চালু করা যায়নি")
+                                setPadding(32, 32, 32, 32)
+                            }
                         }
                     },
                     modifier = Modifier.weight(1f).fillMaxWidth()
