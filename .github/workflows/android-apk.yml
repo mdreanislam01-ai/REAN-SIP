@@ -99,11 +99,22 @@ jobs:
       - name: Publish installable APK download
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: callerx-v1.5.37
-          name: CallerX Android APK v1.5.37
+          tag_name: callerx-v1.5.38
+          name: CallerX Android APK v1.5.38
           target_commitish: ${{ github.sha }}
           body: |
             Installable CallerX Android debug APK.
+
+            v1.5.38 — Unified all-in-one release (Aurora In-Call UI + SIP stability + headset audio + full calling features):
+            - Integrated SIP Video calling toggle, CallNotesStore sync, Quick SMS Reply dialog,
+              accurate Recording toast, SIM caller name lookup, and Call-Hold state reset inside
+              the Aurora Seamless In-Call UI.
+            - Fixed onResume() call-timer fallback (`callStartedAtMirror`) when returning to a live call.
+            - Merged the silent USB-C/Bluetooth headset fix (liblinphone no longer overrides
+              external headsets with Earpiece + safe live-call `restartCallAudio()` + Audio output
+              restart button & auto-switch setting).
+            - Includes v1.5.37 SIP mid-call stability fixes, startup permission prompt fix,
+              live Connected · MM:SS timer, single answer-time haptic, and CallerX-v<version>.apk naming.
 
             v1.5.37 — SIP calls no longer crash in the middle of a call:
             - The audio-route poller re-applied an unchanged route every 1.5 s, which
