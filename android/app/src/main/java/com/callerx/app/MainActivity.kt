@@ -62,6 +62,8 @@ import androidx.biometric.BiometricPrompt
 import androidx.fragment.app.FragmentActivity
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.Crossfade
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.*
 import androidx.compose.animation.core.animate
 import androidx.compose.animation.core.exponentialDecay
@@ -71,6 +73,8 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.border
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.text.font.FontFamily
@@ -2102,6 +2106,8 @@ object SipEngine {
 
     /** Cached: never touches liblinphone from the UI thread. */
     fun callQuality(): Float = qualityMirror
+    fun lastRttMs(): Int = (lastQualitySnapshot?.getOrNull(1)?.toInt() ?: -1)
+    fun lastSrtpLabel(): String = lastSrtpName
 
     /* Mid-call parameter changes (record file, low-bandwidth fallback) each cost a reINVITE.
        Sending two of them at the same time — recording + codec watch — used to confuse the
@@ -4581,7 +4587,7 @@ private fun CallerXApp(activity: MainActivity) {
         val win = (view.context as? android.app.Activity)?.window
         if (win != null) {
             val statusColor = when (screen) {
-                "call" -> if (dark) Color(0xFF071426) else Color(0xFFF9FAFB)
+                "call" -> if (dark && amoled) Color.Black else if (dark) Color(0xFF070C15) else Color(0xFFF6F9FC)
                 else -> color                                                     // accent header, white icons
             }
             if (Build.VERSION.SDK_INT < 35) win.statusBarColor = statusColor.toArgb()   // ignored (edge-to-edge) on Android 15+
@@ -4631,7 +4637,9 @@ private fun CallerXApp(activity: MainActivity) {
       Box(Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
         Box(Modifier.fillMaxHeight().widthIn(max = 520.dp).fillMaxWidth()) {
         if (screen == "call") {
-            NativeCallScreen(activity, dark, onTheme = { dark = it; prefs.edit().putBoolean("dark", it).apply() },
+            NativeCallScreen(activity, dark, amoled,
+                onTheme = { dark = it; prefs.edit().putBoolean("dark", it).apply() },
+                onMinimize = { goHome("Calls") },
                 onAnswer = { if (TelecomCallBridge.currentCall != null) activity.answerCellCall() else activity.answerCall() },
                 onDecline = { if (TelecomCallBridge.currentCall != null) activity.endCellCall() else activity.endCall(); screen = "home"; tab = "Calls" },
                 onEnd = { if (TelecomCallBridge.currentCall != null) activity.endCellCall() else activity.endCall(); screen = "home"; tab = "Calls" })
@@ -6221,13 +6229,23 @@ private fun RouteCard(icon: ImageVector, tint: Color, title: String, pill: Strin
     }
 }
 
-/* ---------- Call screen (Aurora Seamless In-Call UI) ---------- */
+/* ---------- Call screen (Sonic Glass In-Call UI) ---------- */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun NativeCallScreen(activity: MainActivity, dark: Boolean, onTheme: (Boolean) -> Unit, onAnswer: () -> Unit, onDecline: () -> Unit, onEnd: () -> Unit) {
+private fun NativeCallScreen(
+    activity: MainActivity,
+    dark: Boolean,
+    amoled: Boolean,
+    onTheme: (Boolean) -> Unit,
+    onMinimize: () -> Unit,
+    onAnswer: () -> Unit,
+    onDecline: () -> Unit,
+    onEnd: () -> Unit
+) {
     var hold by remember { mutableStateOf(false) }
-    var moreOpen by remember { mutableStateOf(false) }
+    var expanded by remember { mutableStateOf(false) }
     var telemetryOpen by remember { mutableStateOf(false) }
-    var subView by remember { mutableStateOf<String?>(null) } // null | "keypad" | "transfer" | "note" | "addCall" | "audio"
+    var subPanel by remember { mutableStateOf<String?>(null) } // null | "keypad" | "transfer" | "note" | "addCall" | "audio"
     var dtmfSent by remember { mutableStateOf("") }
     var transferMode by remember { mutableStateOf("blind") } // "blind" | "attended"
     var transferNumber by remember { mutableStateOf("") }
@@ -6238,8 +6256,12 @@ private fun NativeCallScreen(activity: MainActivity, dark: Boolean, onTheme: (Bo
     var showQuickReject by remember { mutableStateOf(false) }
     var showInCallNote by remember { mutableStateOf(false) }
     val camPermLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
-        if (granted) activity.toggleVideoCall()
-        else activity.errorMessage = lx("Camera permission is needed for SIP video calls.", "ভিডিও কলের জন্য ক্যামেরা অনুমতি প্রয়োজন।")
+        if (granted) {
+            activity.toggleVideoCall()
+            toastMsg = if (activity.videoActive) lx("HD Video enabled", "HD ভিডিও চালু হয়েছে") else lx("Video turned off", "ভিডিও বন্ধ করা হয়েছে")
+        } else {
+            activity.errorMessage = lx("Camera permission is needed for SIP video calls.", "ভিডিও কলের জন্য ক্যামেরা অনুমতি প্রয়োজন।")
+        }
     }
 
     val isCell = TelecomCallBridge.currentCall != null
@@ -6250,7 +6272,7 @@ private fun NativeCallScreen(activity: MainActivity, dark: Boolean, onTheme: (Bo
     val name = if (isCell) {
         activity.contactNameForNumber(number).ifBlank { "Phone call" }
     } else {
-        activity.activeCallName.ifBlank { activity.contactNameForNumber(number) }.ifBlank { "Unknown caller" }
+        activity.activeCallName.ifBlank { activity.contactNameForNumber(number) }.ifBlank { lx("Unknown caller", "অজানা কলার") }
     }
     val source = if (isCell) TelecomCallBridge.source else activity.activeCallSource
     val incoming = rawState.startsWith("Incoming", ignoreCase = true)
@@ -6271,14 +6293,23 @@ private fun NativeCallScreen(activity: MainActivity, dark: Boolean, onTheme: (Bo
         isConnecting -> "connecting"
         else -> "active"
     }
-    BackHandler(enabled = !incoming && (subView != null || moreOpen)) {
-        if (subView != null) subView = null else moreOpen = false
+
+    BackHandler(enabled = !incoming && (subPanel != null || expanded || telemetryOpen)) {
+        when {
+            telemetryOpen -> telemetryOpen = false
+            subPanel != null -> subPanel = null
+            expanded -> expanded = false
+        }
     }
 
     val context = LocalContext.current
     val tone = LocalHapticFeedback.current
     LaunchedEffect(number, incoming) {
-        if (incoming) hold = false
+        if (incoming) {
+            hold = false
+            expanded = false
+            subPanel = null
+        }
         if (number.isNotBlank()) {
             val fromStore = CallNotesStore.latestText(context, number)
             val fromPref = context.getSharedPreferences("callerx", Context.MODE_PRIVATE).getString("callnote:$number", "") ?: ""
@@ -6287,7 +6318,7 @@ private fun NativeCallScreen(activity: MainActivity, dark: Boolean, onTheme: (Bo
     }
     LaunchedEffect(toastMsg) {
         if (toastMsg.isNotBlank()) {
-            delay(2100)
+            delay(2200)
             toastMsg = ""
         }
     }
@@ -6316,156 +6347,183 @@ private fun NativeCallScreen(activity: MainActivity, dark: Boolean, onTheme: (Bo
     val quality = activity.callQuality()
     val qLabel = activity.qualityLabel(quality)
     val netLabel = activity.networkTypeLabel()
+    val rttMs = if (isCell) -1 else SipEngine.lastRttMs()
+    val srtpLabel = if (isCell) "VoLTE" else SipEngine.lastSrtpLabel().ifBlank { "TLS · SRTP" }
     val sourceBadge = when {
         source.isNotBlank() -> source
-        isCell -> "SIM"
-        else -> "SIP"
+        isCell -> "SIM 1 · HD VoLTE"
+        else -> "SIP VOIP · HD AUDIO"
     }
 
-    /* Network-dependent color for the animated middle bars & equalizer */
-    val netBarPrimary = when {
-        netLabel.equals("Offline", ignoreCase = true) || (quality >= 0f && quality < 1.5f) -> Color(0xFFEF4444)
-        (quality >= 1.5f && quality < 2.5f) || netLabel.contains("2G", true) || netLabel.contains("3G", true) -> Color(0xFFF59E0B)
-        (quality >= 2.5f && quality < 3.5f) -> Color(0xFF0EA5E9)
-        quality >= 3.5f || netLabel.contains("Wi-Fi", true) || netLabel.contains("5G", true) -> Color(0xFF10B981)
-        else -> Color(0xFF0EA5E9)
+    /* Sonic Glass Theme Tokens (100% matching HTML design) */
+    val bg = when {
+        dark && amoled -> Color(0xFF000000)
+        dark -> Color(0xFF070C15)
+        else -> Color(0xFFF6F9FC)
     }
-    val netBarSecondary = when (netBarPrimary) {
-        Color(0xFFEF4444) -> Color(0xFFF87171)
-        Color(0xFFF59E0B) -> Color(0xFFFBBF24)
-        Color(0xFF10B981) -> Color(0xFF34D399)
-        else -> Color(0xFF38BDF8)
+    val surface = when {
+        dark && amoled -> Color(0xFF0E1014).copy(alpha = 0.88f)
+        dark -> Color(0xFF131C2C).copy(alpha = 0.78f)
+        else -> Color.White.copy(alpha = 0.82f)
     }
-
-    /* Aurora Seamless Theme Tokens (100% matching HTML design) */
-    val phoneBg = if (dark) Color(0xFF070D14) else Color(0xFFF4F8FC)
+    val surfaceSolid = when {
+        dark && amoled -> Color(0xFF0A0C0F)
+        dark -> Color(0xFF111927)
+        else -> Color.White
+    }
+    val surfaceVar = when {
+        dark && amoled -> Color(0xFF181B22).copy(alpha = 0.85f)
+        dark -> Color(0xFF1E293B).copy(alpha = 0.75f)
+        else -> Color(0xFFE2ECF5).copy(alpha = 0.72f)
+    }
+    val surfaceBtn = when {
+        dark && amoled -> Color(0xFF1A1E26).copy(alpha = 0.92f)
+        dark -> Color(0xFF1E293B).copy(alpha = 0.85f)
+        else -> Color(0xFFEBF1F7).copy(alpha = 0.92f)
+    }
     val textPrimary = if (dark) Color(0xFFF8FAFC) else Color(0xFF0F172A)
-    val textMuted = if (dark) Color(0xFF94A3B8) else Color(0xFF64748B)
-    val labelColor = if (dark) Color(0xFFCBD5E1) else Color(0xFF334155)
-    val btnBg = if (dark) Color.White.copy(alpha = 0.085f) else Color(0xFF0F172A).copy(alpha = 0.055f)
-    val btnIcon = if (dark) Color(0xFFF8FAFC) else Color(0xFF0F172A)
-    val pillBg = if (dark) Color.White.copy(alpha = 0.065f) else Color(0xFF0F172A).copy(alpha = 0.045f)
-    val pillBorder = if (dark) Color.White.copy(alpha = 0.10f) else Color(0xFF0F172A).copy(alpha = 0.08f)
-    val panelBg = if (dark) Color(0xFF0F1726).copy(alpha = 0.72f) else Color.White.copy(alpha = 0.80f)
-    val popoverBg = if (dark) Color(0xFF0F1726).copy(alpha = 0.94f) else Color.White.copy(alpha = 0.95f)
-    val muteOnBg = if (dark) Color(0xFFF8FAFC).copy(alpha = 0.92f) else Color(0xFF0F172A)
-    val muteOnIcon = if (dark) Color(0xFF0F172A) else Color(0xFFF8FAFC)
-    val muteOnLbl = if (dark) Color(0xFFF8FAFC) else Color(0xFF0F172A)
-
-    val accent = Color(0xFF0EA5E9)
-    val accentDeep = Color(0xFF087DB8)
-    val accent2 = Color(0xFF38BDF8)
+    val textVar = if (dark) Color(0xFF94A3B8) else Color(0xFF526277)
+    val outline = if (dark) Color.White.copy(alpha = 0.09f) else Color(0xFF0F172A).copy(alpha = 0.08f)
+    val outlineStrong = if (dark) Color.White.copy(alpha = 0.16f) else Color(0xFF0F172A).copy(alpha = 0.14f)
+    val accent = if (dark) Color(0xFF38BDF8) else Color(0xFF0284C7)
+    val accentSoft = if (dark) Color(0xFF38BDF8).copy(alpha = 0.15f) else Color(0xFF0284C7).copy(alpha = 0.11f)
+    val accentBorder = if (dark) Color(0xFF38BDF8).copy(alpha = 0.34f) else Color(0xFF0284C7).copy(alpha = 0.28f)
     val green = Color(0xFF10B981)
+    val greenDark = Color(0xFF059669)
+    val greenSoft = Color(0xFF10B981).copy(alpha = 0.14f)
     val red = Color(0xFFEF4444)
     val redDark = Color(0xFFDC2626)
     val amber = Color(0xFFF59E0B)
-
-    val orb1Color = when (callPhase) {
-        "incoming" -> green.copy(alpha = if (dark) 0.34f else 0.18f)
-        "hold" -> amber.copy(alpha = if (dark) 0.30f else 0.18f)
-        "connecting" -> Color(0xFF6366F1).copy(alpha = if (dark) 0.30f else 0.18f)
-        else -> accent.copy(alpha = if (dark) 0.30f else 0.17f)
+    val amberSoft = Color(0xFFF59E0B).copy(alpha = 0.15f)
+    val mesh1 = when {
+        dark && amoled -> Color(0xFF0EA5E9).copy(alpha = 0.14f)
+        dark -> Color(0xFF0EA5E9).copy(alpha = 0.24f)
+        else -> Color(0xFF0EA5E9).copy(alpha = 0.18f)
     }
-    val orb2Color = when (callPhase) {
-        "incoming" -> Color(0xFF14B8A6).copy(alpha = if (dark) 0.24f else 0.14f)
-        "hold" -> Color(0xFFD97706).copy(alpha = if (dark) 0.20f else 0.14f)
-        "connecting" -> Color(0xFF8B5CF6).copy(alpha = if (dark) 0.20f else 0.14f)
-        else -> accent2.copy(alpha = if (dark) 0.20f else 0.14f)
-    }
-    val orb3Color = when (callPhase) {
-        "incoming" -> Color(0xFF059669).copy(alpha = if (dark) 0.20f else 0.11f)
-        "hold" -> Color(0xFFB45309).copy(alpha = if (dark) 0.16f else 0.11f)
-        "connecting" -> Color(0xFF4F46E5).copy(alpha = if (dark) 0.16f else 0.11f)
-        else -> Color(0xFF2563EB).copy(alpha = if (dark) 0.18f else 0.11f)
-    }
-
-    val avatarGradient = when (callPhase) {
-        "incoming" -> listOf(Color(0xFF10B981), Color(0xFF047857))
-        "hold" -> listOf(Color(0xFFF59E0B), Color(0xFFB45309))
-        "connecting" -> listOf(Color(0xFF6366F1), Color(0xFF4338CA))
-        else -> listOf(accent, accentDeep)
-    }
-    val ringColor = when (callPhase) {
-        "incoming" -> Color(0xFF34D399)
-        "hold" -> amber
-        "connecting" -> Color(0xFF8B5CF6)
-        else -> accent2
-    }
-    val statusDotColor = when (callPhase) {
-        "incoming" -> green
-        "hold" -> amber
-        "connecting" -> Color(0xFF818CF8)
-        else -> green
-    }
-
-    val infinite = rememberInfiniteTransition(label = "aurora")
-    val drift by infinite.animateFloat(
-        initialValue = 0f, targetValue = 1f,
-        animationSpec = infiniteRepeatable(tween(9000, easing = FastOutSlowInEasing), RepeatMode.Reverse),
-        label = "drift"
-    )
-    val haloScale by infinite.animateFloat(
-        initialValue = 0.95f, targetValue = 1.08f,
-        animationSpec = infiniteRepeatable(tween(2600, easing = FastOutSlowInEasing), RepeatMode.Reverse),
-        label = "halo"
-    )
-    val ringExpand by infinite.animateFloat(
-        initialValue = 0.92f, targetValue = 1.24f,
-        animationSpec = infiniteRepeatable(tween(if (incoming) 1600 else 2600, easing = FastOutSlowInEasing), RepeatMode.Restart),
-        label = "ring"
-    )
-    val wavePhase by infinite.animateFloat(
-        initialValue = 0f, targetValue = (2.0 * PI).toFloat(),
-        animationSpec = infiniteRepeatable(tween(1700, easing = LinearEasing), RepeatMode.Restart),
-        label = "wave"
-    )
-    val blinkAlpha by infinite.animateFloat(
-        initialValue = 1f, targetValue = 0.2f,
-        animationSpec = infiniteRepeatable(tween(750, easing = LinearEasing), RepeatMode.Reverse),
-        label = "blink"
-    )
-
-    val initials = remember(name, number) {
-        val parts = name.trim().split(" ").filter { it.isNotBlank() }
-        when {
-            parts.size >= 2 -> "${parts[0].first().uppercaseChar()}${parts[1].first().uppercaseChar()}"
-            parts.size == 1 && parts[0].length >= 2 -> parts[0].take(2).uppercase()
-            parts.size == 1 -> parts[0].uppercase()
-            else -> number.takeLast(2).ifBlank { "?" }
+    val mesh2Target = when (callPhase) {
+        "hold" -> Color(0xFFF59E0B).copy(alpha = 0.18f)
+        "incoming" -> Color(0xFF10B981).copy(alpha = 0.20f)
+        else -> when {
+            dark && amoled -> Color(0xFF06B6D4).copy(alpha = 0.08f)
+            dark -> Color(0xFF06B6D4).copy(alpha = 0.14f)
+            else -> Color(0xFF38BDF8).copy(alpha = 0.14f)
         }
     }
+    val mesh2 by animateColorAsState(mesh2Target, tween(600), label = "mesh2")
+    val orbRingBase = when {
+        callPhase == "incoming" -> Color(0xFF10B981).copy(alpha = 0.30f)
+        callPhase == "hold" -> Color(0xFFF59E0B).copy(alpha = 0.35f)
+        dark -> Color(0xFF38BDF8).copy(alpha = 0.20f)
+        else -> Color(0xFF0284C7).copy(alpha = 0.16f)
+    }
+    val dockBg = when {
+        dark && amoled -> Color(0xFF0C0E12).copy(alpha = 0.94f)
+        dark -> Color(0xFF0F1726).copy(alpha = 0.88f)
+        else -> Color.White.copy(alpha = 0.88f)
+    }
 
-    Box(Modifier.fillMaxSize().background(phoneBg)) {
-        /* Living Animated Aurora Background Orbs */
+    val orbGradient = when (callPhase) {
+        "incoming" -> listOf(Color(0xFF10B981), Color(0xFF059669))
+        "hold" -> listOf(Color(0xFFF59E0B), Color(0xFFD97706))
+        "connecting" -> listOf(Color(0xFF06B6D4), Color(0xFF0284C7))
+        else -> listOf(Color(0xFF0284C7), Color(0xFF0369A1), Color(0xFF06B6D4))
+    }
+    val orbShadowColor = when (callPhase) {
+        "incoming" -> Color(0xFF10B981).copy(alpha = 0.42f)
+        "hold" -> Color(0xFFF59E0B).copy(alpha = 0.34f)
+        else -> Color(0xFF0284C7).copy(alpha = 0.36f)
+    }
+
+    /* Continuous Animations matching Sonic Glass CSS keyframes */
+    val infinite = rememberInfiniteTransition(label = "sonic")
+    val eqPhase by infinite.animateFloat(
+        initialValue = 0f,
+        targetValue = (2.0 * PI).toFloat(),
+        animationSpec = infiniteRepeatable(tween(1100, easing = LinearEasing), RepeatMode.Restart),
+        label = "eq"
+    )
+    val rippleProg by infinite.animateFloat(
+        initialValue = 0f,
+        targetValue = 1f,
+        animationSpec = infiniteRepeatable(tween(3200, easing = LinearEasing), RepeatMode.Restart),
+        label = "ripple"
+    )
+    val coreBreathScale by infinite.animateFloat(
+        initialValue = 1f,
+        targetValue = 1.06f,
+        animationSpec = infiniteRepeatable(tween(2000, easing = FastOutSlowInEasing), RepeatMode.Reverse),
+        label = "breath"
+    )
+    val coreRingCycle by infinite.animateFloat(
+        initialValue = 0f,
+        targetValue = (2.0 * PI).toFloat(),
+        animationSpec = infiniteRepeatable(tween(1300, easing = LinearEasing), RepeatMode.Restart),
+        label = "ringCycle"
+    )
+    val waveCycle by infinite.animateFloat(
+        initialValue = 0f,
+        targetValue = (2.0 * PI).toFloat(),
+        animationSpec = infiniteRepeatable(tween(1200, easing = LinearEasing), RepeatMode.Restart),
+        label = "wave"
+    )
+    val dotPulseScale by infinite.animateFloat(
+        initialValue = 1f,
+        targetValue = 1.25f,
+        animationSpec = infiniteRepeatable(tween(700, easing = FastOutSlowInEasing), RepeatMode.Reverse),
+        label = "dotScale"
+    )
+    val dotPulseAlpha by infinite.animateFloat(
+        initialValue = 1f,
+        targetValue = 0.55f,
+        animationSpec = infiniteRepeatable(tween(700, easing = FastOutSlowInEasing), RepeatMode.Reverse),
+        label = "dotAlpha"
+    )
+    val recBlinkAlpha by infinite.animateFloat(
+        initialValue = 1f,
+        targetValue = 0.2f,
+        animationSpec = infiniteRepeatable(tween(500, easing = LinearEasing), RepeatMode.Reverse),
+        label = "recBlink"
+    )
+    val acceptGlowAlpha by infinite.animateFloat(
+        initialValue = 0.40f,
+        targetValue = 0.72f,
+        animationSpec = infiniteRepeatable(tween(900, easing = FastOutSlowInEasing), RepeatMode.Reverse),
+        label = "acceptGlow"
+    )
+
+    val orbScale by animateFloatAsState(
+        targetValue = if (expanded && !incoming) 0.76f else 1f,
+        animationSpec = tween(350, easing = FastOutSlowInEasing),
+        label = "orbStageScale"
+    )
+    val chevronRot by animateFloatAsState(
+        targetValue = if (expanded) 180f else 0f,
+        animationSpec = tween(300, easing = FastOutSlowInEasing),
+        label = "chevronRot"
+    )
+
+    Box(Modifier.fillMaxSize().background(bg)) {
+        /* Ambient Sonic Mesh Background */
         Canvas(Modifier.fillMaxSize()) {
             val w = size.width
             val h = size.height
             drawCircle(
                 brush = Brush.radialGradient(
-                    colors = listOf(orb1Color, Color.Transparent),
-                    center = Offset(w * (0.14f + drift * 0.08f), h * (0.06f + drift * 0.04f)),
+                    colors = listOf(mesh1, Color.Transparent),
+                    center = Offset(w * 0.5f, h * 0.05f),
                     radius = w * 0.72f
                 ),
-                center = Offset(w * (0.14f + drift * 0.08f), h * (0.06f + drift * 0.04f)),
+                center = Offset(w * 0.5f, h * 0.05f),
                 radius = w * 0.72f
             )
             drawCircle(
                 brush = Brush.radialGradient(
-                    colors = listOf(orb2Color, Color.Transparent),
-                    center = Offset(w * (0.92f - drift * 0.07f), h * (0.36f + drift * 0.05f)),
-                    radius = w * 0.65f
+                    colors = listOf(mesh2, Color.Transparent),
+                    center = Offset(w * 0.5f, h * 0.43f),
+                    radius = w * 0.66f
                 ),
-                center = Offset(w * (0.92f - drift * 0.07f), h * (0.36f + drift * 0.05f)),
-                radius = w * 0.65f
-            )
-            drawCircle(
-                brush = Brush.radialGradient(
-                    colors = listOf(orb3Color, Color.Transparent),
-                    center = Offset(w * (0.28f + drift * 0.08f), h * (0.94f - drift * 0.04f)),
-                    radius = w * 0.70f
-                ),
-                center = Offset(w * (0.28f + drift * 0.08f), h * (0.94f - drift * 0.04f)),
-                radius = w * 0.70f
+                center = Offset(w * 0.5f, h * 0.43f),
+                radius = w * 0.66f
             )
         }
 
@@ -6484,67 +6542,311 @@ private fun NativeCallScreen(activity: MainActivity, dark: Boolean, onTheme: (Bo
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
+                /* Left Minimize Button */
+                Box(
+                    Modifier
+                        .size(40.dp)
+                        .clip(CircleShape)
+                        .background(surface)
+                        .border(1.dp, outline, CircleShape)
+                        .clickable { onMinimize() },
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        Icons.Filled.CloseFullscreen,
+                        contentDescription = lx("Minimize", "মিনিমাইজ"),
+                        tint = textPrimary,
+                        modifier = Modifier.size(18.dp)
+                    )
+                }
+
+                /* Center Telemetry Pill with 4-Bar Live Equalizer */
                 Surface(
                     onClick = { telemetryOpen = !telemetryOpen },
                     shape = RoundedCornerShape(999.dp),
-                    color = pillBg,
-                    border = BorderStroke(1.dp, pillBorder)
+                    color = accentSoft,
+                    border = BorderStroke(1.dp, accentBorder)
                 ) {
                     Row(
-                        Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                        Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(7.dp)
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        /* Mini 3-bar equalizer tinted by network quality */
                         Row(
-                            Modifier.height(10.dp),
-                            verticalAlignment = Alignment.Bottom,
+                            Modifier.height(12.dp),
+                            verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(2.dp)
                         ) {
-                            val activeEq = !activity.muted && !hold
-                            listOf(0.55f, 1.0f, 0.72f).forEachIndexed { idx, base ->
-                                val hFrac = if (activeEq) {
-                                    (0.38f + 0.62f * ((sin(wavePhase + idx * 1.4f) + 1f) / 2f) * base).coerceIn(0.3f, 1f)
+                            val eqActive = !activity.muted && !hold
+                            val baseHeights = listOf(5f, 11f, 8f, 6f)
+                            val delays = listOf(0f, 0.85f, 1.7f, 2.55f)
+                            baseHeights.forEachIndexed { idx, baseH ->
+                                val scale = if (eqActive) {
+                                    val wave = (sin(eqPhase + delays[idx]) + 1f) * 0.5f
+                                    0.45f + 0.55f * wave
                                 } else 0.35f
                                 Box(
                                     Modifier
                                         .width(2.2.dp)
-                                        .height((10f * hFrac).dp)
+                                        .height((baseH * scale).dp)
                                         .clip(RoundedCornerShape(2.dp))
-                                        .background(netBarPrimary.copy(alpha = if (activeEq) 1f else 0.45f))
+                                        .background(accent.copy(alpha = if (eqActive) 1f else 0.5f))
                                 )
                             }
                         }
                         Text(
-                            text = "$netLabel · $sourceBadge",
-                            color = textPrimary,
-                            fontSize = 11.5.sp,
-                            fontWeight = FontWeight.SemiBold,
+                            text = sourceBadge.uppercase(),
+                            color = accent,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Bold,
+                            letterSpacing = 0.4.sp,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
-                        Icon(Icons.Filled.Lock, null, tint = green, modifier = Modifier.size(12.dp))
+                        Icon(Icons.Filled.Lock, null, tint = accent, modifier = Modifier.size(12.dp))
                     }
                 }
 
+                /* Right Theme Toggle Button */
                 Box(
                     Modifier
-                        .size(34.dp)
+                        .size(40.dp)
                         .clip(CircleShape)
-                        .background(btnBg)
+                        .background(surface)
+                        .border(1.dp, outline, CircleShape)
                         .clickable { onTheme(!dark) },
                     contentAlignment = Alignment.Center
                 ) {
                     Icon(
                         if (dark) Icons.Filled.LightMode else Icons.Filled.DarkMode,
-                        contentDescription = "Toggle theme",
-                        tint = btnIcon,
-                        modifier = Modifier.size(17.dp)
+                        contentDescription = lx("Toggle theme", "থিম পরিবর্তন"),
+                        tint = textPrimary,
+                        modifier = Modifier.size(18.dp)
                     )
                 }
             }
 
-            /* Center Hero Area */
+            /* Caller Identity Block */
+            Column(
+                Modifier
+                    .fillMaxWidth()
+                    .padding(start = 24.dp, end = 24.dp, top = 8.dp, bottom = 6.dp),
+                horizontalAlignment = Alignment.CenterHorizontally
+            ) {
+                Text(
+                    text = name,
+                    color = textPrimary,
+                    fontSize = 28.sp,
+                    fontWeight = FontWeight.ExtraBold,
+                    letterSpacing = (-0.6).sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Text(
+                    text = number,
+                    color = textVar,
+                    fontSize = 13.5.sp,
+                    fontWeight = FontWeight.Medium,
+                    letterSpacing = 0.2.sp,
+                    modifier = Modifier.padding(top = 3.dp),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+
+                /* Status Row */
+                FlowRow(
+                    Modifier.padding(top = 12.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    /* Live Status Pill */
+                    Surface(
+                        shape = RoundedCornerShape(999.dp),
+                        color = surface,
+                        border = BorderStroke(1.dp, outline)
+                    ) {
+                        Row(
+                            Modifier.padding(horizontal = 12.dp, vertical = 5.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(7.dp)
+                        ) {
+                            val pulsing = callPhase == "connecting" || callPhase == "incoming"
+                            val dotColor = if (callPhase == "hold") amber else green
+                            Box(
+                                Modifier
+                                    .size(12.dp)
+                                    .clip(CircleShape)
+                                    .background(if (callPhase == "hold") amberSoft else greenSoft),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Box(
+                                    Modifier
+                                        .size(8.dp)
+                                        .graphicsLayer {
+                                            if (pulsing) {
+                                                scaleX = dotPulseScale
+                                                scaleY = dotPulseScale
+                                                alpha = dotPulseAlpha
+                                            }
+                                        }
+                                        .clip(CircleShape)
+                                        .background(dotColor)
+                                )
+                            }
+                            Text(
+                                text = when (callPhase) {
+                                    "incoming" -> if (isCell) lx("Incoming SIM Call…", "ইনকামিং SIM কল…") else lx("Incoming SIP Call…", "ইনকামিং SIP কল…")
+                                    "connecting" -> rawState.ifBlank { lx("Connecting…", "সংযোগ হচ্ছে…") }
+                                    else -> "${lx("Connected", "কল রিসিভ")} · $durationText"
+                                },
+                                color = if (callPhase == "active") green else textPrimary,
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                fontFamily = if (callPhase == "active" || callPhase == "hold") FontFamily.Monospace else FontFamily.Default
+                            )
+                        }
+                    }
+
+                    /* Network Badge */
+                    Surface(
+                        shape = RoundedCornerShape(999.dp),
+                        color = surfaceVar
+                    ) {
+                        Row(
+                            Modifier.padding(horizontal = 11.dp, vertical = 5.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(5.dp)
+                        ) {
+                            Icon(
+                                if (netLabel.contains("Wi-Fi", true)) Icons.Filled.Wifi else Icons.Filled.SignalCellularAlt,
+                                null,
+                                tint = textVar,
+                                modifier = Modifier.size(12.dp)
+                            )
+                            Text(netLabel, color = textVar, fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold)
+                        }
+                    }
+
+                    /* Recording Pill */
+                    if (activity.recording) {
+                        Surface(
+                            shape = RoundedCornerShape(999.dp),
+                            color = red.copy(alpha = 0.14f),
+                            border = BorderStroke(1.dp, red.copy(alpha = 0.35f))
+                        ) {
+                            Row(
+                                Modifier.padding(horizontal = 11.dp, vertical = 5.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Box(
+                                    Modifier
+                                        .size(7.dp)
+                                        .graphicsLayer { alpha = recBlinkAlpha }
+                                        .clip(CircleShape)
+                                        .background(red)
+                                )
+                                Text(recTimerText, color = red, fontSize = 11.5.sp, fontWeight = FontWeight.Bold, fontFamily = FontFamily.Monospace)
+                            }
+                        }
+                    }
+
+                    /* Hold Pill */
+                    if (hold && !incoming) {
+                        Surface(
+                            shape = RoundedCornerShape(999.dp),
+                            color = amberSoft,
+                            border = BorderStroke(1.dp, amber.copy(alpha = 0.38f))
+                        ) {
+                            Text(
+                                text = lx("ON HOLD", "হোল্ড করা"),
+                                color = amber,
+                                fontSize = 11.5.sp,
+                                fontWeight = FontWeight.Bold,
+                                modifier = Modifier.padding(horizontal = 11.dp, vertical = 5.dp)
+                            )
+                        }
+                    }
+                }
+
+                /* Second Line Pill + Swap / Merge */
+                if (sipCalls.size > 1) {
+                    Surface(
+                        shape = RoundedCornerShape(999.dp),
+                        color = accentSoft,
+                        border = BorderStroke(1.dp, accentBorder),
+                        modifier = Modifier.padding(top = 8.dp)
+                    ) {
+                        Row(
+                            Modifier.padding(horizontal = 12.dp, vertical = 5.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Text(
+                                "${sipCalls.last().number.ifBlank { "Line ${sipCalls.size}" }} · ${lx("Line ${sipCalls.size} Active", "লাইন ${sipCalls.size} সক্রিয়")}",
+                                color = accent,
+                                fontSize = 11.5.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Text(
+                                lx("Swap", "বদল"),
+                                color = textPrimary,
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Bold,
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(999.dp))
+                                    .background(surfaceBtn)
+                                    .clickable { activity.swapSipCalls() }
+                                    .padding(horizontal = 8.dp, vertical = 2.dp)
+                            )
+                            Text(
+                                lx("Merge", "মার্জ"),
+                                color = Color.White,
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Bold,
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(999.dp))
+                                    .background(green)
+                                    .clickable { activity.mergeSipCalls() }
+                                    .padding(horizontal = 8.dp, vertical = 2.dp)
+                            )
+                        }
+                    }
+                }
+
+                /* Call Waiting Banner */
+                if (!isCell && activity.callWaiting) {
+                    Surface(
+                        shape = RoundedCornerShape(18.dp),
+                        color = surface,
+                        border = BorderStroke(1.dp, green.copy(alpha = 0.35f)),
+                        modifier = Modifier.fillMaxWidth().padding(top = 10.dp)
+                    ) {
+                        Column(Modifier.padding(12.dp)) {
+                            Text(
+                                "${lx("CALL WAITING", "কল ওয়েটিং")} · ${activity.waitingName.ifBlank { activity.waitingNumber }}",
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = green
+                            )
+                            Row(Modifier.fillMaxWidth().padding(top = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Button(
+                                    onClick = { hold = true; activity.answerWaitingCall() },
+                                    modifier = Modifier.weight(1f),
+                                    colors = ButtonDefaults.buttonColors(containerColor = green)
+                                ) { Text(lx("Answer & hold", "রিসিভ ও হোল্ড"), fontSize = 12.sp, color = Color.White) }
+                                OutlinedButton(onClick = { activity.declineWaitingCall() }, modifier = Modifier.weight(1f)) {
+                                    Text(lx("Decline", "প্রত্যাখ্যান"), fontSize = 12.sp, color = textPrimary)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            /* Signature Centerpiece: Sonic Audio Orb */
             Column(
                 Modifier
                     .weight(1f)
@@ -6552,814 +6854,734 @@ private fun NativeCallScreen(activity: MainActivity, dark: Boolean, onTheme: (Bo
                     .clickable(
                         interactionSource = remember { MutableInteractionSource() },
                         indication = null
-                    ) { if (telemetryOpen) telemetryOpen = false }
-                    .padding(horizontal = 24.dp),
+                    ) {
+                        if (telemetryOpen) telemetryOpen = false
+                        if (expanded) {
+                            expanded = false
+                            subPanel = null
+                        }
+                    },
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.Center
             ) {
-                /* 78dp Rounded-Squircle Avatar with Soft Pulsing Halo */
-                Box(Modifier.size(98.dp), contentAlignment = Alignment.Center) {
-                    if (!hold) {
+                Box(
+                    Modifier
+                        .size(196.dp)
+                        .graphicsLayer {
+                            scaleX = orbScale
+                            scaleY = orbScale
+                        },
+                    contentAlignment = Alignment.Center
+                ) {
+                    /* 3 Concentric Ripple Rings */
+                    val ringSizes = listOf(116.dp, 152.dp, 188.dp)
+                    val ringOffsets = listOf(0f, 0.28f, 0.56f)
+                    ringSizes.forEachIndexed { idx, sz ->
+                        val phase = (rippleProg + ringOffsets[idx]) % 1f
+                        val ease = FastOutSlowInEasing.transform(phase)
+                        val rScale = if (callPhase == "hold") 1f else (0.84f + 0.38f * ease)
+                        val rAlpha = if (callPhase == "hold") 0.25f else ((1f - ease) * 0.90f)
                         Box(
                             Modifier
-                                .size(90.dp)
+                                .size(sz)
                                 .graphicsLayer {
-                                    scaleX = haloScale
-                                    scaleY = haloScale
-                                    alpha = 0.36f
+                                    scaleX = rScale
+                                    scaleY = rScale
+                                    alpha = rAlpha
                                 }
-                                .clip(RoundedCornerShape(28.dp))
-                                .background(Brush.linearGradient(avatarGradient))
+                                .clip(CircleShape)
+                                .background(
+                                    Brush.radialGradient(
+                                        colors = listOf(Color.Transparent, orbRingBase.copy(alpha = orbRingBase.alpha * 0.45f))
+                                    )
+                                )
+                                .border(1.5.dp, orbRingBase, CircleShape)
                         )
                     }
-                    if (!activity.muted && !hold) {
-                        Box(
-                            Modifier
-                                .size(86.dp)
-                                .graphicsLayer {
-                                    scaleX = ringExpand
-                                    scaleY = ringExpand
-                                    alpha = ((1.24f - ringExpand) / 0.32f).coerceIn(0f, 0.55f)
-                                }
-                                .clip(RoundedCornerShape(28.dp))
-                                .background(Color.Transparent)
-                        ) {
-                            Surface(
-                                Modifier.fillMaxSize(),
-                                shape = RoundedCornerShape(28.dp),
-                                color = Color.Transparent,
-                                border = BorderStroke(1.5.dp, ringColor)
-                            ) {}
-                        }
+
+                    /* 104dp Orb Core */
+                    val coreScale = when (callPhase) {
+                        "connecting" -> coreBreathScale
+                        "incoming" -> 1f + 0.05f * ((sin(coreRingCycle) + 1f) * 0.5f)
+                        else -> 1f
                     }
+                    val coreRot = if (callPhase == "incoming") sin(coreRingCycle) * 5f else 0f
                     Box(
                         Modifier
-                            .size(78.dp)
-                            .clip(RoundedCornerShape(24.dp))
-                            .background(Brush.linearGradient(avatarGradient)),
+                            .size(104.dp)
+                            .graphicsLayer {
+                                scaleX = coreScale
+                                scaleY = coreScale
+                                rotationZ = coreRot
+                            }
+                            .shadow(18.dp, CircleShape, ambientColor = orbShadowColor, spotColor = orbShadowColor)
+                            .clip(CircleShape)
+                            .background(Brush.linearGradient(orbGradient))
+                            .border(1.5.dp, Color.White.copy(alpha = 0.28f), CircleShape),
                         contentAlignment = Alignment.Center
                     ) {
                         if (callerPhoto.isNotBlank()) {
-                            PersonAvatar(Person(name, number, initials, photoUri = callerPhoto), callerPhoto, accent, 78.dp, {})
+                            PersonAvatar(Person(name, number, name.firstOrNull()?.toString() ?: "?", photoUri = callerPhoto), callerPhoto, accent, 98.dp, {})
                         } else {
-                            Text(
-                                text = initials,
-                                color = Color.White,
-                                fontSize = 26.sp,
-                                fontWeight = FontWeight.Bold,
-                                letterSpacing = (-0.5).sp
+                            Icon(
+                                Icons.Filled.Call,
+                                contentDescription = null,
+                                tint = Color.White,
+                                modifier = Modifier.size(38.dp)
                             )
                         }
                     }
                 }
 
-                Spacer(Modifier.height(16.dp))
-                Text(
-                    text = name,
-                    color = textPrimary,
-                    fontSize = 24.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    letterSpacing = (-0.4).sp,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-                Text(
-                    text = number,
-                    color = textMuted,
-                    fontSize = 13.sp,
-                    fontFamily = FontFamily.Monospace,
-                    modifier = Modifier.padding(top = 4.dp),
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-
-                /* Status Badges Row */
-                Row(
-                    Modifier.padding(top = 14.dp),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalAlignment = Alignment.CenterVertically
+                /* 7-bar Live Mini Waveform underneath Orb */
+                AnimatedVisibility(
+                    visible = !expanded && !incoming,
+                    enter = fadeIn(tween(250)) + expandVertically(),
+                    exit = fadeOut(tween(200)) + shrinkVertically()
                 ) {
-                    Surface(
-                        shape = RoundedCornerShape(999.dp),
-                        color = pillBg,
-                        border = BorderStroke(1.dp, pillBorder)
+                    Row(
+                        Modifier.padding(top = 8.dp).height(22.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
                     ) {
-                        Row(
-                            Modifier.padding(horizontal = 12.dp, vertical = 5.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(7.dp)
-                        ) {
+                        val barHeights = listOf(8f, 15f, 20f, 12f, 18f, 10f, 14f)
+                        val barOffsets = listOf(0f, 0.78f, 1.57f, 2.35f, 1.05f, 1.83f, 0.52f)
+                        val waveLive = !activity.muted && !hold && callPhase == "active"
+                        barHeights.forEachIndexed { idx, maxH ->
+                            val frac = if (waveLive) {
+                                0.32f + 0.68f * ((sin(waveCycle + barOffsets[idx]) + 1f) * 0.5f)
+                            } else 0.22f
                             Box(
                                 Modifier
-                                    .size(7.dp)
-                                    .graphicsLayer {
-                                        alpha = if (callPhase == "connecting" || callPhase == "incoming") blinkAlpha else 1f
-                                    }
-                                    .clip(CircleShape)
-                                    .background(statusDotColor)
+                                    .width(3.dp)
+                                    .height((maxH * frac).dp)
+                                    .clip(RoundedCornerShape(999.dp))
+                                    .background(accent.copy(alpha = if (waveLive) 0.72f else 0.30f))
                             )
-                            Text(
-                                text = when (callPhase) {
-                                    "incoming" -> if (isCell) lx("Incoming SIM Call", "ইনকামিং SIM কল") else lx("Incoming SIP Call", "ইনকামিং SIP কল")
-                                    "hold" -> lx("On Hold", "হোল্ডে আছে")
-                                    "connecting" -> rawState.ifBlank { lx("Connecting…", "সংযুক্ত হচ্ছে…") }
-                                    else -> "${lx("Connected", "কল রিসিভ")} · $durationText"
-                                },
-                                color = if (callPhase == "active") green else textPrimary,
-                                fontSize = 13.5.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                fontFamily = if (callPhase == "active") FontFamily.Monospace else FontFamily.Default
-                            )
-                        }
-                    }
-
-                    if (activity.recording) {
-                        Surface(
-                            shape = RoundedCornerShape(999.dp),
-                            color = red.copy(alpha = 0.18f)
-                        ) {
-                            Row(
-                                Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(6.dp)
-                            ) {
-                                Box(
-                                    Modifier
-                                        .size(6.dp)
-                                        .graphicsLayer { alpha = blinkAlpha }
-                                        .clip(CircleShape)
-                                        .background(red)
-                                )
-                                Text(recTimerText, color = red, fontSize = 11.sp, fontWeight = FontWeight.Bold, fontFamily = FontFamily.Monospace)
-                            }
-                        }
-                    }
-
-                    if (sipCalls.size > 1) {
-                        Surface(
-                            shape = RoundedCornerShape(999.dp),
-                            color = accent.copy(alpha = 0.18f)
-                        ) {
-                            Text(
-                                text = "+ Line ${sipCalls.size}",
-                                color = accent,
-                                fontSize = 11.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
-                            )
-                        }
-                    }
-                }
-
-                /* Middle Animated Vertical Bars (Color changes dynamically based on network) */
-                Canvas(
-                    Modifier
-                        .fillMaxWidth()
-                        .height(54.dp)
-                        .padding(top = 18.dp, start = 6.dp, end = 6.dp)
-                ) {
-                    val barCount = 29
-                    val totalW = size.width
-                    val totalH = size.height
-                    val slotW = totalW / barCount
-                    val barW = (slotW * 0.46f).coerceIn(3.dp.toPx(), 6.dp.toPx())
-                    val isIdle = activity.muted || hold
-                    val ampFactor = when {
-                        isIdle -> 0.12f
-                        callPhase == "connecting" -> 0.42f
-                        callPhase == "incoming" -> 0.68f
-                        else -> 0.94f
-                    }
-                    for (i in 0 until barCount) {
-                        val norm = i.toFloat() / (barCount - 1)
-                        val env = sin(norm * PI).toFloat()
-                        val w1 = (sin(wavePhase * 1.0f + i * 0.46f) + 1f) * 0.5f
-                        val w2 = (sin(wavePhase * 1.6f - i * 0.31f) + 1f) * 0.5f
-                        val combined = (0.62f * w1 + 0.38f * w2)
-                        val barH = (totalH * (0.14f + 0.86f * combined * env * ampFactor)).coerceAtLeast(4.dp.toPx())
-                        val x = i * slotW + (slotW - barW) / 2f
-                        val y = (totalH - barH) / 2f
-                        drawRoundRect(
-                            brush = Brush.verticalGradient(
-                                colors = listOf(netBarSecondary, netBarPrimary),
-                                startY = y,
-                                endY = y + barH
-                            ),
-                            topLeft = Offset(x, y),
-                            size = Size(barW, barH),
-                            cornerRadius = CornerRadius(barW / 2f, barW / 2f),
-                            alpha = if (isIdle) 0.42f else (0.55f + 0.45f * env)
-                        )
-                    }
-                }
-
-                /* Multi-call Swap / Merge strip */
-                if (sipCalls.size > 1) {
-                    Row(
-                        Modifier.fillMaxWidth().padding(top = 12.dp),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        Surface(
-                            onClick = { activity.swapSipCalls() },
-                            shape = RoundedCornerShape(999.dp),
-                            color = btnBg,
-                            modifier = Modifier.weight(1f)
-                        ) {
-                            Text("Swap", color = textPrimary, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(vertical = 8.dp), textAlign = androidx.compose.ui.text.style.TextAlign.Center)
-                        }
-                        Surface(
-                            onClick = { activity.mergeSipCalls() },
-                            shape = RoundedCornerShape(999.dp),
-                            color = green,
-                            modifier = Modifier.weight(1f)
-                        ) {
-                            Text("Merge", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(vertical = 8.dp), textAlign = androidx.compose.ui.text.style.TextAlign.Center)
-                        }
-                    }
-                }
-
-                /* Call Waiting banner */
-                if (!isCell && activity.callWaiting) {
-                    Surface(
-                        shape = RoundedCornerShape(18.dp),
-                        color = panelBg,
-                        border = BorderStroke(1.dp, green.copy(alpha = 0.35f)),
-                        modifier = Modifier.fillMaxWidth().padding(top = 12.dp)
-                    ) {
-                        Column(Modifier.padding(12.dp)) {
-                            Text("CALL WAITING · ${activity.waitingName.ifBlank { activity.waitingNumber }}", fontSize = 11.sp, fontWeight = FontWeight.Bold, color = green)
-                            Row(Modifier.fillMaxWidth().padding(top = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                Button(
-                                    onClick = { hold = true; activity.answerWaitingCall() },
-                                    modifier = Modifier.weight(1f),
-                                    colors = ButtonDefaults.buttonColors(containerColor = green)
-                                ) { Text("Answer & hold", fontSize = 12.sp, color = Color.White) }
-                                OutlinedButton(onClick = { activity.declineWaitingCall() }, modifier = Modifier.weight(1f)) {
-                                    Text("Decline", fontSize = 12.sp, color = textPrimary)
-                                }
-                            }
                         }
                     }
                 }
             }
 
-            /* Seamless Bottom Area */
-            Column(
-                Modifier
+            /* Collapsible Floating Glass Control Dock */
+            Surface(
+                shape = RoundedCornerShape(topStart = 32.dp, topEnd = 32.dp),
+                color = dockBg,
+                border = BorderStroke(1.dp, outline),
+                shadowElevation = 16.dp,
+                modifier = Modifier
                     .fillMaxWidth()
-                    .padding(start = 18.dp, end = 18.dp, top = 4.dp, bottom = 26.dp),
-                verticalArrangement = Arrangement.spacedBy(20.dp)
+                    .animateContentSize(tween(320, easing = FastOutSlowInEasing))
             ) {
-                if (incoming) {
-                    /* Incoming Call Dock: Quick Reply Chips + Decline/Accept Pills */
-                    val quickReplies = listOf("I'll call you back", "In a meeting", "Message")
-                    Row(
-                        Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally)
-                    ) {
-                        quickReplies.forEach { reply ->
-                            Surface(
-                                onClick = {
-                                    if (reply == "Message") {
-                                        showQuickReject = true
-                                    } else {
-                                        try {
-                                            if (ContextCompat.checkSelfPermission(activity, Manifest.permission.SEND_SMS) == PackageManager.PERMISSION_GRANTED && number.any { it.isDigit() }) {
-                                                val sms = if (Build.VERSION.SDK_INT >= 31) activity.getSystemService(SmsManager::class.java) else SmsManager.getDefault()
-                                                sms?.sendTextMessage(number.trim(), null, reply, null, null)
-                                                Toast.makeText(activity, lx("Message sent", "মেসেজ পাঠানো হয়েছে"), Toast.LENGTH_SHORT).show()
-                                            } else {
-                                                activity.openSmsWithText(number, reply)
-                                            }
-                                        } catch (_: Exception) {
-                                            activity.openSmsWithText(number, reply)
-                                        }
-                                        onDecline()
-                                    }
-                                },
-                                shape = RoundedCornerShape(999.dp),
-                                color = btnBg
+                Column(
+                    Modifier
+                        .fillMaxWidth()
+                        .padding(start = 20.dp, end = 20.dp, top = 8.dp, bottom = 22.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally
+                ) {
+                    if (incoming) {
+                        /* Incoming Call Action Bar */
+                        Surface(
+                            onClick = { showQuickReject = true },
+                            shape = RoundedCornerShape(999.dp),
+                            color = surfaceBtn,
+                            border = BorderStroke(1.dp, outlineStrong)
+                        ) {
+                            Row(
+                                Modifier.padding(horizontal = 14.dp, vertical = 7.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
                             ) {
-                                Text(reply, color = textPrimary, fontSize = 11.5.sp, fontWeight = FontWeight.Medium, modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp))
+                                Icon(Icons.AutoMirrored.Filled.Message, null, tint = textPrimary, modifier = Modifier.size(14.dp))
+                                Text(lx("Reply with SMS", "SMS দিয়ে উত্তর দিন"), color = textPrimary, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
                             }
                         }
-                    }
-                    Row(
-                        Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(18.dp, Alignment.CenterHorizontally)
-                    ) {
-                        Box(
-                            Modifier
-                                .weight(1f)
-                                .height(54.dp)
-                                .clip(RoundedCornerShape(999.dp))
-                                .background(Brush.linearGradient(listOf(red, redDark)))
-                                .clickable { onDecline() },
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                Icon(Icons.Filled.CallEnd, "Decline", tint = Color.White, modifier = Modifier.size(20.dp))
-                                Text("Decline", color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
-                            }
-                        }
-                        Box(
-                            Modifier
-                                .weight(1f)
-                                .height(54.dp)
-                                .clip(RoundedCornerShape(999.dp))
-                                .background(Brush.linearGradient(listOf(green, Color(0xFF059669))))
-                                .clickable { onAnswer() },
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                Icon(Icons.Filled.Call, "Accept", tint = Color.White, modifier = Modifier.size(19.dp))
-                                Text("Accept", color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
-                            }
-                        }
-                    }
-                } else {
-                    /* Boxless, Borderless Floating Action Controls OR In-Place Sub-Panel */
-                    if (subView == null) {
-                        Column(Modifier.fillMaxWidth()) {
-                            /* Row 1: Mute, Hold, Record, More */
-                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly) {
-                                AuroraControlBtn(
-                                    icon = if (activity.muted) Icons.Filled.MicOff else Icons.Filled.Mic,
-                                    label = if (activity.muted) "Muted" else "Mute",
-                                    circleBg = if (activity.muted) muteOnBg else btnBg,
-                                    iconTint = if (activity.muted) muteOnIcon else btnIcon,
-                                    labelColor = if (activity.muted) muteOnLbl else labelColor,
-                                    boldLabel = activity.muted,
-                                    modifier = Modifier.weight(1f)
-                                ) {
-                                    val next = !activity.muted
-                                    activity.toggleMute(next)
-                                    toastMsg = if (next) "Microphone muted" else "Microphone active"
-                                }
-                                AuroraControlBtn(
-                                    icon = Icons.Filled.Pause,
-                                    label = if (hold) "Resume" else "Hold",
-                                    circleBg = if (hold) amber.copy(alpha = 0.18f) else btnBg,
-                                    iconTint = if (hold) amber else btnIcon,
-                                    labelColor = if (hold) amber else labelColor,
-                                    boldLabel = hold,
-                                    modifier = Modifier.weight(1f)
-                                ) {
-                                    hold = !hold
-                                    activity.toggleHold(hold)
-                                    toastMsg = if (hold) "Call on hold" else "Call resumed"
-                                }
-                                AuroraControlBtn(
-                                    icon = Icons.Filled.FiberManualRecord,
-                                    label = "Record",
-                                    circleBg = if (activity.recording) red.copy(alpha = 0.18f) else btnBg,
-                                    iconTint = if (activity.recording) red else btnIcon,
-                                    labelColor = if (activity.recording) red else labelColor,
-                                    boldLabel = activity.recording,
-                                    showDot = activity.recording,
-                                    dotAlpha = blinkAlpha,
-                                    modifier = Modifier.weight(1f)
-                                ) {
-                                    if (!isCell) {
-                                        val wasRec = activity.recording
-                                        activity.toggleCallRecording()
-                                        if (!wasRec && activity.recording) toastMsg = lx("Recording started", "রেকর্ডিং শুরু হয়েছে")
-                                        else if (wasRec && !activity.recording) toastMsg = lx("Recording saved", "রেকর্ডিং সংরক্ষিত হয়েছে")
-                                    } else {
-                                        toastMsg = lx("Recording is available for SIP calls", "রেকর্ডিং শুধু SIP কলে কাজ করে")
-                                    }
-                                }
-                                AuroraControlBtn(
-                                    icon = Icons.Filled.KeyboardArrowDown,
-                                    label = if (moreOpen) "Less" else "More",
-                                    circleBg = btnBg,
-                                    iconTint = btnIcon,
-                                    labelColor = labelColor,
-                                    iconRotation = if (moreOpen) 180f else 0f,
-                                    modifier = Modifier.weight(1f)
-                                ) { moreOpen = !moreOpen }
-                            }
 
-                            /* Row 2: Smoothly expands directly underneath — no box */
-                            AnimatedVisibility(
-                                visible = moreOpen,
-                                enter = expandVertically() + fadeIn(),
-                                exit = shrinkVertically() + fadeOut()
+                        Spacer(Modifier.height(14.dp))
+
+                        Row(
+                            Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(14.dp)
+                        ) {
+                            Box(
+                                Modifier
+                                    .weight(1f)
+                                    .height(60.dp)
+                                    .shadow(12.dp, RoundedCornerShape(22.dp), ambientColor = red.copy(alpha = 0.34f), spotColor = red.copy(alpha = 0.34f))
+                                    .clip(RoundedCornerShape(22.dp))
+                                    .background(Brush.linearGradient(listOf(red, redDark)))
+                                    .clickable { onDecline() },
+                                contentAlignment = Alignment.Center
                             ) {
-                                Column(Modifier.fillMaxWidth().padding(top = 16.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
-                                    Row(
-                                        Modifier.fillMaxWidth(),
-                                        horizontalArrangement = Arrangement.SpaceEvenly
-                                    ) {
-                                        AuroraControlBtn(
-                                            icon = Icons.Filled.SwapHoriz,
-                                            label = "Transfer",
-                                            circleBg = btnBg,
-                                            iconTint = btnIcon,
-                                            labelColor = labelColor,
-                                            modifier = Modifier.weight(1f)
-                                        ) {
-                                            if (!isCell) subView = "transfer" else toastMsg = "Transfer is for SIP calls"
-                                        }
-                                        AuroraControlBtn(
-                                            icon = Icons.Filled.PersonAdd,
-                                            label = "Add call",
-                                            circleBg = if (sipCalls.size > 1) accent else btnBg,
-                                            iconTint = if (sipCalls.size > 1) Color.White else btnIcon,
-                                            labelColor = if (sipCalls.size > 1) accent else labelColor,
-                                            boldLabel = sipCalls.size > 1,
-                                            modifier = Modifier.weight(1f)
-                                        ) {
-                                            if (!isCell) subView = "addCall" else toastMsg = "Add call is for SIP calls"
-                                        }
-                                        AuroraControlBtn(
-                                            icon = Icons.Filled.Headset,
-                                            label = "Audio",
-                                            circleBg = btnBg,
-                                            iconTint = btnIcon,
-                                            labelColor = labelColor,
-                                            modifier = Modifier.weight(1f)
-                                        ) { subView = "audio" }
-                                        AuroraControlBtn(
-                                            icon = Icons.Filled.EditNote,
-                                            label = "Note",
-                                            circleBg = if (noteText.isNotBlank()) accent else btnBg,
-                                            iconTint = if (noteText.isNotBlank()) Color.White else btnIcon,
-                                            labelColor = if (noteText.isNotBlank()) accent else labelColor,
-                                            boldLabel = noteText.isNotBlank(),
-                                            modifier = Modifier.weight(1f)
-                                        ) { subView = "note" }
-                                    }
-                                    Row(
-                                        Modifier.fillMaxWidth(),
-                                        horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally)
-                                    ) {
-                                        if (!isCell) {
-                                            Surface(
-                                                onClick = {
-                                                    if (ContextCompat.checkSelfPermission(activity, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) {
-                                                        activity.toggleVideoCall()
-                                                    } else {
-                                                        camPermLauncher.launch(Manifest.permission.CAMERA)
-                                                    }
-                                                },
-                                                shape = RoundedCornerShape(999.dp),
-                                                color = if (activity.videoActive) accent.copy(alpha = 0.22f) else btnBg
-                                            ) {
-                                                Row(Modifier.padding(horizontal = 12.dp, vertical = 7.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
-                                                    Icon(if (activity.videoActive) Icons.Filled.VideocamOff else Icons.Filled.Videocam, null, tint = if (activity.videoActive) accent else textPrimary, modifier = Modifier.size(15.dp))
-                                                    Text(if (activity.videoActive) lx("Video off", "ভিডিও বন্ধ") else lx("Video", "ভিডিও"), color = if (activity.videoActive) accent else textPrimary, fontSize = 11.5.sp, fontWeight = FontWeight.Medium)
-                                                }
-                                            }
-                                        }
-                                        Surface(
-                                            onClick = { showInCallNote = true },
-                                            shape = RoundedCornerShape(999.dp),
-                                            color = btnBg
-                                        ) {
-                                            Row(Modifier.padding(horizontal = 12.dp, vertical = 7.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
-                                                Icon(Icons.Filled.Notes, null, tint = textPrimary, modifier = Modifier.size(15.dp))
-                                                Text(lx("All notes", "সব নোট"), color = textPrimary, fontSize = 11.5.sp, fontWeight = FontWeight.Medium)
-                                            }
-                                        }
-                                        Surface(
-                                            onClick = {
-                                                try {
-                                                    val share = Intent(Intent.ACTION_SEND).apply { type = "text/plain"; putExtra(Intent.EXTRA_TEXT, number) }
-                                                    activity.startActivity(Intent.createChooser(share, lx("Share number", "নম্বর শেয়ার করুন")))
-                                                } catch (_: Exception) { }
-                                            },
-                                            shape = RoundedCornerShape(999.dp),
-                                            color = btnBg
-                                        ) {
-                                            Row(Modifier.padding(horizontal = 12.dp, vertical = 7.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
-                                                Icon(Icons.Filled.Share, null, tint = textPrimary, modifier = Modifier.size(15.dp))
-                                                Text(lx("Share", "শেয়ার"), color = textPrimary, fontSize = 11.5.sp, fontWeight = FontWeight.Medium)
-                                            }
-                                        }
-                                    }
+                                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    Icon(Icons.Filled.CallEnd, lx("Decline", "প্রত্যাখ্যান"), tint = Color.White, modifier = Modifier.size(20.dp))
+                                    Text(lx("Decline", "প্রত্যাখ্যান"), color = Color.White, fontSize = 15.sp, fontWeight = FontWeight.Bold)
+                                }
+                            }
+                            Box(
+                                Modifier
+                                    .weight(1f)
+                                    .height(60.dp)
+                                    .shadow(16.dp, RoundedCornerShape(22.dp), ambientColor = green.copy(alpha = acceptGlowAlpha), spotColor = green.copy(alpha = acceptGlowAlpha))
+                                    .clip(RoundedCornerShape(22.dp))
+                                    .background(Brush.linearGradient(listOf(green, greenDark)))
+                                    .clickable { onAnswer() },
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    Icon(Icons.Filled.Call, lx("Accept", "গ্রহণ করুন"), tint = Color.White, modifier = Modifier.size(19.dp))
+                                    Text(lx("Accept", "গ্রহণ করুন"), color = Color.White, fontSize = 15.sp, fontWeight = FontWeight.Bold)
                                 }
                             }
                         }
                     } else {
-                        /* Whisper-Frosted In-Place Morphing Sub-Panel */
-                        Surface(
-                            shape = RoundedCornerShape(24.dp),
-                            color = panelBg,
-                            border = BorderStroke(1.dp, pillBorder),
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
-                                    Text(
-                                        text = when (subView) {
-                                            "keypad" -> "Keypad"
-                                            "transfer" -> "Transfer Call"
-                                            "addCall" -> "Add Call"
-                                            "audio" -> "Audio Output"
-                                            else -> "Quick Call Note"
-                                        },
-                                        color = textPrimary,
-                                        fontSize = 13.sp,
-                                        fontWeight = FontWeight.SemiBold
-                                    )
-                                    Box(
-                                        Modifier.size(28.dp).clip(CircleShape).background(btnBg).clickable { subView = null },
-                                        contentAlignment = Alignment.Center
-                                    ) {
-                                        Icon(Icons.Filled.Close, "Close", tint = textPrimary, modifier = Modifier.size(15.dp))
+                        /* Handle / Chevron Pill (tap or swipe up/down) */
+                        Column(
+                            Modifier
+                                .fillMaxWidth()
+                                .pointerInput(expanded) {
+                                    detectVerticalDragGestures { _, dragAmount ->
+                                        if (dragAmount < -18f) expanded = true
+                                        else if (dragAmount > 18f) { expanded = false; subPanel = null }
                                     }
                                 }
+                                .clickable(
+                                    interactionSource = remember { MutableInteractionSource() },
+                                    indication = null
+                                ) {
+                                    expanded = !expanded
+                                    if (!expanded) subPanel = null
+                                }
+                                .padding(top = 4.dp, bottom = 10.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Box(
+                                Modifier
+                                    .width(38.dp)
+                                    .height(4.dp)
+                                    .clip(RoundedCornerShape(999.dp))
+                                    .background(outlineStrong)
+                            )
+                            Icon(
+                                Icons.Filled.KeyboardArrowUp,
+                                contentDescription = if (expanded) lx("Collapse", "বন্ধ করুন") else lx("Expand", "খুলুন"),
+                                tint = textVar,
+                                modifier = Modifier
+                                    .size(18.dp)
+                                    .graphicsLayer { rotationZ = chevronRot }
+                            )
+                        }
 
-                                when (subView) {
-                                    "keypad" -> {
+                        /* Expandable Drawer Area */
+                        AnimatedVisibility(
+                            visible = expanded,
+                            enter = expandVertically(tween(340, easing = FastOutSlowInEasing)) + fadeIn(tween(260)),
+                            exit = shrinkVertically(tween(280, easing = FastOutSlowInEasing)) + fadeOut(tween(200))
+                        ) {
+                            Column(Modifier.fillMaxWidth().padding(bottom = 18.dp)) {
+                                if (subPanel == null) {
+                                    /* 4x2 Action Grid (exact Sonic Glass layout) */
+                                    val routeShort = when (activity.prefsRouteChoice()) {
+                                        "speaker" -> lx("Speaker", "স্পিকার")
+                                        "bluetooth" -> lx("Bluetooth", "ব্লুটুথ")
+                                        "usb" -> "USB-C"
+                                        "wired" -> lx("Wired", "হেডসেট")
+                                        "earpiece" -> lx("Earpiece", "ইয়ারপিস")
+                                        else -> if (activity.headsetConnected()) lx("Headset", "হেডসেট") else lx("Audio", "অডিও")
+                                    }
+                                    Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(14.dp)) {
+                                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly) {
+                                            SonicControlBtn(
+                                                icon = Icons.Filled.SwapHoriz,
+                                                label = lx("Transfer", "ট্রান্সফার"),
+                                                boxBg = surfaceBtn,
+                                                border = outline,
+                                                iconTint = textPrimary,
+                                                labelColor = textVar,
+                                                modifier = Modifier.weight(1f)
+                                            ) {
+                                                if (!isCell) subPanel = "transfer" else toastMsg = lx("Transfer is for SIP calls", "ট্রান্সফার শুধু SIP কলের জন্য")
+                                            }
+                                            SonicControlBtn(
+                                                icon = Icons.Filled.PersonAdd,
+                                                label = lx("Add call", "কল যোগ"),
+                                                boxBg = if (sipCalls.size > 1) accent else surfaceBtn,
+                                                border = if (sipCalls.size > 1) accent else outline,
+                                                iconTint = if (sipCalls.size > 1) Color.White else textPrimary,
+                                                labelColor = if (sipCalls.size > 1) accent else textVar,
+                                                modifier = Modifier.weight(1f)
+                                            ) {
+                                                if (!isCell) subPanel = "addCall" else toastMsg = lx("Add call is for SIP calls", "দ্বিতীয় কল শুধু SIP কলে")
+                                            }
+                                            SonicControlBtn(
+                                                icon = Icons.Filled.Dialpad,
+                                                label = lx("Keypad", "কীপ্যাড"),
+                                                boxBg = surfaceBtn,
+                                                border = outline,
+                                                iconTint = textPrimary,
+                                                labelColor = textVar,
+                                                modifier = Modifier.weight(1f)
+                                            ) { subPanel = "keypad" }
+                                            SonicControlBtn(
+                                                icon = Icons.Filled.Pause,
+                                                label = lx("Hold", "হোল্ড"),
+                                                boxBg = if (hold) amber else surfaceBtn,
+                                                border = if (hold) amber else outline,
+                                                iconTint = if (hold) Color.White else textPrimary,
+                                                labelColor = if (hold) amber else textVar,
+                                                modifier = Modifier.weight(1f)
+                                            ) {
+                                                hold = !hold
+                                                activity.toggleHold(hold)
+                                                toastMsg = if (hold) lx("Call placed on hold", "কল হোল্ড করা হয়েছে") else lx("Call resumed", "কল পুনরায় চালু হয়েছে")
+                                            }
+                                        }
+                                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly) {
+                                            SonicControlBtn(
+                                                icon = Icons.Filled.FiberManualRecord,
+                                                label = lx("Record", "রেকর্ড"),
+                                                boxBg = if (activity.recording) red else surfaceBtn,
+                                                border = if (activity.recording) red else outline,
+                                                iconTint = if (activity.recording) Color.White else textPrimary,
+                                                labelColor = if (activity.recording) red else textVar,
+                                                modifier = Modifier.weight(1f)
+                                            ) {
+                                                if (!isCell) {
+                                                    val wasRec = activity.recording
+                                                    activity.toggleCallRecording()
+                                                    if (!wasRec && activity.recording) toastMsg = lx("Recording started", "কল রেকর্ডিং শুরু হয়েছে")
+                                                    else if (wasRec && !activity.recording) toastMsg = lx("Recording saved", "রেকর্ডিং সেভ করা হয়েছে")
+                                                } else {
+                                                    toastMsg = lx("Recording is available for SIP calls", "রেকর্ডিং শুধু SIP কলে কাজ করে")
+                                                }
+                                            }
+                                            SonicControlBtn(
+                                                icon = if (activity.videoActive) Icons.Filled.Videocam else Icons.Filled.VideocamOff,
+                                                label = lx("Video", "ভিডিও"),
+                                                boxBg = if (activity.videoActive) accent else surfaceBtn,
+                                                border = if (activity.videoActive) accent else outline,
+                                                iconTint = if (activity.videoActive) Color.White else textPrimary,
+                                                labelColor = if (activity.videoActive) accent else textVar,
+                                                modifier = Modifier.weight(1f)
+                                            ) {
+                                                if (isCell) {
+                                                    toastMsg = lx("Video toggle is for SIP calls", "ভিডিও শুধু SIP কলে কাজ করে")
+                                                } else if (ContextCompat.checkSelfPermission(activity, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) {
+                                                    activity.toggleVideoCall()
+                                                    toastMsg = if (activity.videoActive) lx("HD Video enabled", "HD ভিডিও চালু হয়েছে") else lx("Video turned off", "ভিডিও বন্ধ করা হয়েছে")
+                                                } else {
+                                                    camPermLauncher.launch(Manifest.permission.CAMERA)
+                                                }
+                                            }
+                                            SonicControlBtn(
+                                                icon = Icons.Filled.EditNote,
+                                                label = lx("Note", "নোট"),
+                                                boxBg = if (noteText.isNotBlank()) accent else surfaceBtn,
+                                                border = if (noteText.isNotBlank()) accent else outline,
+                                                iconTint = if (noteText.isNotBlank()) Color.White else textPrimary,
+                                                labelColor = if (noteText.isNotBlank()) accent else textVar,
+                                                modifier = Modifier.weight(1f)
+                                            ) { subPanel = "note" }
+                                            val audioNonDefault = activity.prefsRouteChoice() != "auto"
+                                            SonicControlBtn(
+                                                icon = Icons.Filled.Headset,
+                                                label = routeShort,
+                                                boxBg = if (audioNonDefault) accent else surfaceBtn,
+                                                border = if (audioNonDefault) accent else outline,
+                                                iconTint = if (audioNonDefault) Color.White else textPrimary,
+                                                labelColor = if (audioNonDefault) accent else textVar,
+                                                modifier = Modifier.weight(1f)
+                                            ) { subPanel = "audio" }
+                                        }
+                                    }
+                                } else {
+                                    /* In-Place Sub-Panels inside Glass Dock */
+                                    Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                                         Row(
-                                            Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(btnBg).padding(horizontal = 10.dp, vertical = 7.dp),
-                                            verticalAlignment = Alignment.CenterVertically
+                                            Modifier.fillMaxWidth(),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.SpaceBetween
                                         ) {
                                             Text(
-                                                text = dtmfSent.ifBlank { "Tap digits to send DTMF" },
-                                                color = if (dtmfSent.isBlank()) textMuted else textPrimary,
-                                                fontSize = if (dtmfSent.isBlank()) 12.sp else 17.sp,
-                                                fontWeight = FontWeight.SemiBold,
-                                                fontFamily = FontFamily.Monospace,
-                                                modifier = Modifier.weight(1f),
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis,
-                                                textAlign = androidx.compose.ui.text.style.TextAlign.Center
+                                                text = when (subPanel) {
+                                                    "keypad" -> lx("In-Call Keypad", "ইন-কল কীপ্যাড")
+                                                    "transfer" -> lx("Transfer Call", "কল ট্রান্সফার")
+                                                    "addCall" -> lx("Add Call", "কল যোগ করুন")
+                                                    "audio" -> lx("Audio Output", "অডিও আউটপুট")
+                                                    else -> lx("Quick Call Note", "দ্রুত কল নোট")
+                                                },
+                                                color = textPrimary,
+                                                fontSize = 13.sp,
+                                                fontWeight = FontWeight.Bold
                                             )
-                                            if (dtmfSent.isNotEmpty()) {
-                                                Icon(
-                                                    Icons.Filled.Backspace, "Clear", tint = textMuted,
-                                                    modifier = Modifier.size(18.dp).clickable { dtmfSent = dtmfSent.dropLast(1) }
+                                            Surface(
+                                                onClick = { subPanel = null },
+                                                shape = RoundedCornerShape(999.dp),
+                                                color = surfaceBtn
+                                            ) {
+                                                Text(
+                                                    text = if (subPanel == "keypad") lx("Done", "সম্পন্ন") else lx("Back", "ফিরুন"),
+                                                    color = textVar,
+                                                    fontSize = 11.sp,
+                                                    fontWeight = FontWeight.SemiBold,
+                                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
                                                 )
                                             }
                                         }
-                                        val keys = listOf("1","2","3","4","5","6","7","8","9","*","0","#")
-                                        keys.chunked(3).forEach { row ->
-                                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                                row.forEach { k ->
-                                                    Box(
-                                                        Modifier
-                                                            .weight(1f)
-                                                            .height(40.dp)
-                                                            .clip(RoundedCornerShape(12.dp))
-                                                            .background(btnBg)
-                                                            .clickable {
-                                                                tone.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                                                activity.sendDtmf(k[0])
-                                                                dtmfSent = (dtmfSent + k).takeLast(24)
-                                                            },
-                                                        contentAlignment = Alignment.Center
-                                                    ) {
-                                                        Text(k, color = textPrimary, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
-                                                    }
-                                                }
-                                            }
-                                        }
-                                    }
-                                    "transfer" -> {
-                                        Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(11.dp)).background(btnBg).padding(3.dp), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                                            listOf("blind" to "Blind", "attended" to "Attended").forEach { (id, lbl) ->
-                                                val sel = transferMode == id
-                                                Box(
-                                                    Modifier.weight(1f).clip(RoundedCornerShape(8.dp))
-                                                        .background(if (sel) accent else Color.Transparent)
-                                                        .clickable { transferMode = id }
-                                                        .padding(vertical = 6.dp),
-                                                    contentAlignment = Alignment.Center
+
+                                        when (subPanel) {
+                                            "keypad" -> {
+                                                Row(
+                                                    Modifier
+                                                        .fillMaxWidth()
+                                                        .heightIn(min = 32.dp),
+                                                    verticalAlignment = Alignment.CenterVertically,
+                                                    horizontalArrangement = Arrangement.Center
                                                 ) {
-                                                    Text(lbl, color = if (sel) Color.White else textMuted, fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold)
+                                                    Text(
+                                                        text = dtmfSent.ifBlank { lx("Tap digits to send DTMF", "DTMF পাঠাতে চাপুন") },
+                                                        color = if (dtmfSent.isBlank()) textVar else textPrimary,
+                                                        fontSize = if (dtmfSent.isBlank()) 12.sp else 21.sp,
+                                                        fontWeight = FontWeight.Bold,
+                                                        letterSpacing = if (dtmfSent.isBlank()) 0.sp else 2.sp,
+                                                        maxLines = 1,
+                                                        overflow = TextOverflow.Ellipsis,
+                                                        modifier = Modifier.weight(1f),
+                                                        textAlign = TextAlign.Center
+                                                    )
+                                                    if (dtmfSent.isNotEmpty()) {
+                                                        Icon(
+                                                            Icons.Filled.Backspace,
+                                                            lx("Clear", "মুছুন"),
+                                                            tint = textVar,
+                                                            modifier = Modifier.size(18.dp).clickable { dtmfSent = dtmfSent.dropLast(1) }
+                                                        )
+                                                    }
                                                 }
-                                            }
-                                        }
-                                        val quick = remember { activity.recentNumbers(4) }
-                                        if (quick.isNotEmpty()) {
-                                            Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                                quick.forEach { (lbl, num) ->
-                                                    Surface(onClick = { transferNumber = num }, shape = RoundedCornerShape(999.dp), color = btnBg) {
-                                                        Text(lbl, color = textPrimary, fontSize = 11.sp, fontWeight = FontWeight.Medium, modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp))
+                                                val keys = listOf("1","2","3","4","5","6","7","8","9","*","0","#")
+                                                keys.chunked(3).forEach { row ->
+                                                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                                        row.forEach { k ->
+                                                            Box(
+                                                                Modifier
+                                                                    .weight(1f)
+                                                                    .height(44.dp)
+                                                                    .clip(RoundedCornerShape(14.dp))
+                                                                    .background(surfaceBtn)
+                                                                    .border(1.dp, outline, RoundedCornerShape(14.dp))
+                                                                    .clickable {
+                                                                        tone.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                                        activity.sendDtmf(k[0])
+                                                                        dtmfSent = (dtmfSent + k).takeLast(24)
+                                                                    },
+                                                                contentAlignment = Alignment.Center
+                                                            ) {
+                                                                Text(k, color = textPrimary, fontSize = 18.sp, fontWeight = FontWeight.SemiBold)
+                                                            }
+                                                        }
                                                     }
                                                 }
                                             }
-                                        }
-                                        OutlinedTextField(
-                                            value = transferNumber,
-                                            onValueChange = { transferNumber = it },
-                                            singleLine = true,
-                                            placeholder = { Text("Extension or SIP number...", fontSize = 12.5.sp) },
-                                            shape = RoundedCornerShape(12.dp),
-                                            modifier = Modifier.fillMaxWidth()
-                                        )
-                                        Button(
-                                            onClick = {
-                                                val ok = if (transferMode == "attended") activity.attendedTransfer() else activity.blindTransfer(transferNumber)
-                                                if (ok) {
-                                                    toastMsg = "Transferring call…"
-                                                    transferNumber = ""
-                                                    subView = null
+                                            "transfer" -> {
+                                                Row(
+                                                    Modifier
+                                                        .fillMaxWidth()
+                                                        .clip(RoundedCornerShape(12.dp))
+                                                        .background(surfaceVar)
+                                                        .padding(3.dp),
+                                                    horizontalArrangement = Arrangement.spacedBy(3.dp)
+                                                ) {
+                                                    listOf("blind" to lx("Blind", "ব্লাইন্ড"), "attended" to lx("Attended", "অ্যাটেন্ডেড")).forEach { (id, lbl) ->
+                                                        val sel = transferMode == id
+                                                        Box(
+                                                            Modifier
+                                                                .weight(1f)
+                                                                .clip(RoundedCornerShape(9.dp))
+                                                                .background(if (sel) surfaceSolid else Color.Transparent)
+                                                                .clickable { transferMode = id }
+                                                                .padding(vertical = 6.dp),
+                                                            contentAlignment = Alignment.Center
+                                                        ) {
+                                                            Text(lbl, color = if (sel) textPrimary else textVar, fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold)
+                                                        }
+                                                    }
                                                 }
-                                            },
-                                            colors = ButtonDefaults.buttonColors(containerColor = accent),
-                                            shape = RoundedCornerShape(12.dp),
-                                            modifier = Modifier.fillMaxWidth().height(40.dp)
-                                        ) { Text("Transfer Now", color = Color.White, fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold) }
-                                    }
-                                    "addCall" -> {
-                                        OutlinedTextField(
-                                            value = addNumber,
-                                            onValueChange = { addNumber = it.filter { c -> c.isDigit() || c == '+' || c == '*' || c == '#' } },
-                                            singleLine = true,
-                                            placeholder = { Text("Number or SIP address...", fontSize = 12.5.sp) },
-                                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Phone),
-                                            shape = RoundedCornerShape(12.dp),
-                                            modifier = Modifier.fillMaxWidth()
-                                        )
-                                        Button(
-                                            onClick = {
-                                                if (activity.addSipCall(addNumber)) {
-                                                    addNumber = ""
-                                                    subView = null
-                                                    toastMsg = "2nd line dialing…"
+                                                val quick = remember { activity.recentNumbers(4) }
+                                                if (quick.isNotEmpty()) {
+                                                    Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                                        quick.forEach { (lbl, num) ->
+                                                            Surface(onClick = { transferNumber = num }, shape = RoundedCornerShape(999.dp), color = surfaceBtn) {
+                                                                Text(lbl, color = textPrimary, fontSize = 11.sp, fontWeight = FontWeight.Medium, modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp))
+                                                            }
+                                                        }
+                                                    }
                                                 }
-                                            },
-                                            colors = ButtonDefaults.buttonColors(containerColor = accent),
-                                            shape = RoundedCornerShape(12.dp),
-                                            modifier = Modifier.fillMaxWidth().height(40.dp)
-                                        ) { Text("Call 2nd Line", color = Color.White, fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold) }
-                                    }
-                                    "audio" -> {
-                                        val selected = remember(subView) { activity.prefsRouteChoice() }
-                                        activity.audioRouteOptions().forEach { (id, lbl) ->
-                                            val sel = selected == id
-                                            Surface(
-                                                onClick = {
-                                                    activity.setCallRoute(id)
-                                                    if (!isCell) activity.restartCallAudio()
-                                                    toastMsg = "Audio: $lbl"
-                                                    subView = null
-                                                },
-                                                shape = RoundedCornerShape(12.dp),
-                                                color = if (sel) accent.copy(alpha = 0.18f) else btnBg,
-                                                modifier = Modifier.fillMaxWidth()
-                                            ) {
-                                                Row(Modifier.padding(horizontal = 12.dp, vertical = 9.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
-                                                    Text(lbl, color = if (sel) accent else textPrimary, fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold)
-                                                    if (sel) Icon(Icons.Filled.Check, null, tint = accent, modifier = Modifier.size(16.dp))
+                                                OutlinedTextField(
+                                                    value = transferNumber,
+                                                    onValueChange = { transferNumber = it },
+                                                    singleLine = true,
+                                                    placeholder = { Text(lx("Extension or number (e.g. 1002)", "এক্সটেনশন বা নম্বর লিখুন"), fontSize = 12.5.sp) },
+                                                    shape = RoundedCornerShape(14.dp),
+                                                    modifier = Modifier.fillMaxWidth()
+                                                )
+                                                Button(
+                                                    onClick = {
+                                                        val ok = if (transferMode == "attended") activity.attendedTransfer() else activity.blindTransfer(transferNumber)
+                                                        if (ok) {
+                                                            toastMsg = lx("Transferring call…", "কল ট্রান্সফার হচ্ছে…")
+                                                            transferNumber = ""
+                                                            subPanel = null
+                                                        }
+                                                    },
+                                                    colors = ButtonDefaults.buttonColors(containerColor = accent),
+                                                    shape = RoundedCornerShape(14.dp),
+                                                    modifier = Modifier.fillMaxWidth().height(42.dp)
+                                                ) { Text(lx("Transfer Now", "ট্রান্সফার করুন"), color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.Bold) }
+                                            }
+                                            "addCall" -> {
+                                                OutlinedTextField(
+                                                    value = addNumber,
+                                                    onValueChange = { addNumber = it.filter { c -> c.isDigit() || c == '+' || c == '*' || c == '#' } },
+                                                    singleLine = true,
+                                                    placeholder = { Text(lx("Number or SIP address…", "নম্বর বা SIP ঠিকানা…"), fontSize = 12.5.sp) },
+                                                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Phone),
+                                                    shape = RoundedCornerShape(14.dp),
+                                                    modifier = Modifier.fillMaxWidth()
+                                                )
+                                                Button(
+                                                    onClick = {
+                                                        if (activity.addSipCall(addNumber)) {
+                                                            addNumber = ""
+                                                            subPanel = null
+                                                            toastMsg = lx("2nd line dialing…", "২য় লাইন ডায়াল হচ্ছে…")
+                                                        }
+                                                    },
+                                                    colors = ButtonDefaults.buttonColors(containerColor = accent),
+                                                    shape = RoundedCornerShape(14.dp),
+                                                    modifier = Modifier.fillMaxWidth().height(42.dp)
+                                                ) { Text(lx("Call 2nd Line", "২য় লাইন কল করুন"), color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.Bold) }
+                                            }
+                                            "audio" -> {
+                                                val selected = remember(subPanel) { activity.prefsRouteChoice() }
+                                                activity.audioRouteOptions().forEach { (id, lbl) ->
+                                                    val sel = selected == id
+                                                    Surface(
+                                                        onClick = {
+                                                            activity.setCallRoute(id)
+                                                            if (!isCell) activity.restartCallAudio()
+                                                            toastMsg = "${lx("Audio output", "অডিও আউটপুট")}: $lbl"
+                                                            subPanel = null
+                                                        },
+                                                        shape = RoundedCornerShape(14.dp),
+                                                        color = if (sel) accentSoft else surfaceBtn,
+                                                        border = BorderStroke(1.dp, if (sel) accentBorder else outline),
+                                                        modifier = Modifier.fillMaxWidth()
+                                                    ) {
+                                                        Row(Modifier.padding(horizontal = 12.dp, vertical = 9.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
+                                                            Text(lbl, color = if (sel) accent else textPrimary, fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold)
+                                                            if (sel) Icon(Icons.Filled.Check, null, tint = accent, modifier = Modifier.size(16.dp))
+                                                        }
+                                                    }
+                                                }
+                                                if (!isCell) {
+                                                    OutlinedButton(
+                                                        onClick = {
+                                                            activity.restartCallAudio()
+                                                            toastMsg = lx("Restarting call audio…", "কল অডিও রিস্টার্ট হচ্ছে…")
+                                                            subPanel = null
+                                                        },
+                                                        shape = RoundedCornerShape(14.dp),
+                                                        modifier = Modifier.fillMaxWidth()
+                                                    ) {
+                                                        Text(lx("Restart call audio", "কল অডিও রিস্টার্ট করুন"), fontSize = 12.sp, color = textPrimary)
+                                                    }
+                                                }
+                                                if (SipEngine.bluetoothConnected() && !SipEngine.bluetoothCallAudioReady()) {
+                                                    Text(
+                                                        lx("This headset is paired for music only (A2DP). For call audio it must support Hands-Free (HFP).", "এই হেডসেটটি শুধু মিউজিক (A2DP)-এর জন্য পেয়ার করা। কলের অডিওর জন্য Hands-Free (HFP) চালু করুন।"),
+                                                        fontSize = 11.sp, color = textVar
+                                                    )
+                                                }
+                                            }
+                                            "note" -> {
+                                                OutlinedTextField(
+                                                    value = noteText,
+                                                    onValueChange = { noteText = it },
+                                                    minLines = 3,
+                                                    maxLines = 4,
+                                                    placeholder = { Text(lx("Type important details from this call...", "এই কলের গুরুত্বপূর্ণ তথ্য লিখুন..."), fontSize = 12.5.sp) },
+                                                    shape = RoundedCornerShape(14.dp),
+                                                    modifier = Modifier.fillMaxWidth()
+                                                )
+                                                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                                    OutlinedButton(
+                                                        onClick = { showInCallNote = true },
+                                                        shape = RoundedCornerShape(14.dp),
+                                                        modifier = Modifier.height(42.dp)
+                                                    ) {
+                                                        Text(lx("All notes", "সব নোট"), fontSize = 12.sp, color = textPrimary)
+                                                    }
+                                                    Button(
+                                                        onClick = {
+                                                            val clean = noteText.trim()
+                                                            if (number.isNotBlank()) {
+                                                                context.getSharedPreferences("callerx", Context.MODE_PRIVATE).edit().putString("callnote:$number", clean).apply()
+                                                                if (clean.isNotBlank()) CallNotesStore.add(context, number, name, clean)
+                                                            }
+                                                            toastMsg = if (clean.isNotBlank()) lx("Call note saved to contact", "কল নোট সেভ হয়েছে") else lx("Type a note first", "আগে কিছু লিখুন")
+                                                            if (clean.isNotBlank()) subPanel = null
+                                                        },
+                                                        colors = ButtonDefaults.buttonColors(containerColor = accent),
+                                                        shape = RoundedCornerShape(14.dp),
+                                                        modifier = Modifier.weight(1f).height(42.dp)
+                                                    ) { Text(lx("Save Note", "নোট সেভ করুন"), color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.Bold) }
                                                 }
                                             }
                                         }
-                                        if (!isCell) {
-                                            OutlinedButton(
-                                                onClick = {
-                                                    activity.restartCallAudio()
-                                                    toastMsg = lx("Restarting call audio…", "কল অডিও পুনরায় চালু হচ্ছে…")
-                                                    subView = null
-                                                },
-                                                shape = RoundedCornerShape(12.dp),
-                                                modifier = Modifier.fillMaxWidth()
-                                            ) {
-                                                Text(lx("Restart call audio", "কল অডিও রিস্টার্ট করুন"), fontSize = 12.sp, color = textPrimary)
-                                            }
-                                        }
-                                        if (SipEngine.bluetoothConnected() && !SipEngine.bluetoothCallAudioReady()) {
-                                            Text(
-                                                lx("This headset is paired for music only (A2DP). For call audio it must support Hands-Free (HFP).", "এই হেডসেটটি শুধু মিউজিক (A2DP)-এর জন্য পেয়ার করা। কলের অডিওর জন্য Hands-Free (HFP) চালু করুন।"),
-                                                fontSize = 11.sp, color = textMuted
-                                            )
-                                        }
-                                    }
-                                    "note" -> {
-                                        OutlinedTextField(
-                                            value = noteText,
-                                            onValueChange = { noteText = it },
-                                            minLines = 2,
-                                            maxLines = 4,
-                                            placeholder = { Text(lx("Write a quick note for this call...", "এই কলের জন্য একটি সংক্ষিপ্ত নোট লিখুন..."), fontSize = 12.5.sp) },
-                                            shape = RoundedCornerShape(12.dp),
-                                            modifier = Modifier.fillMaxWidth()
-                                        )
-                                        Button(
-                                            onClick = {
-                                                val clean = noteText.trim()
-                                                if (number.isNotBlank()) {
-                                                    context.getSharedPreferences("callerx", Context.MODE_PRIVATE).edit().putString("callnote:$number", clean).apply()
-                                                    if (clean.isNotBlank()) CallNotesStore.add(context, number, name, clean)
-                                                }
-                                                toastMsg = if (clean.isNotBlank()) lx("Call note saved", "কল নোট সংরক্ষিত হয়েছে") else lx("Call note cleared", "কল নোট মুছে ফেলা হয়েছে")
-                                                subView = null
-                                            },
-                                            colors = ButtonDefaults.buttonColors(containerColor = accent),
-                                            shape = RoundedCornerShape(12.dp),
-                                            modifier = Modifier.fillMaxWidth().height(40.dp)
-                                        ) { Text(lx("Save Note", "নোট সংরক্ষণ করুন"), color = Color.White, fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold) }
                                     }
                                 }
                             }
                         }
-                    }
 
-                    /* Bottom Primary Dock: Keypad, End Call Pill, Speaker */
-                    Row(
-                        Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(28.dp, Alignment.CenterHorizontally),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        val kpOpen = subView == "keypad"
-                        Box(
-                            Modifier
-                                .size(50.dp)
-                                .clip(CircleShape)
-                                .background(if (kpOpen) accent else btnBg)
-                                .clickable { subView = if (kpOpen) null else "keypad" },
-                            contentAlignment = Alignment.Center
+                        /* Primary Always-Visible Bottom Bar */
+                        Row(
+                            Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Icon(Icons.Filled.Dialpad, "Keypad", tint = if (kpOpen) Color.White else btnIcon, modifier = Modifier.size(21.dp))
-                        }
+                            Box(
+                                Modifier
+                                    .weight(1f)
+                                    .widthIn(max = 168.dp)
+                                    .height(60.dp)
+                                    .shadow(12.dp, RoundedCornerShape(22.dp), ambientColor = red.copy(alpha = 0.36f), spotColor = red.copy(alpha = 0.36f))
+                                    .clip(RoundedCornerShape(22.dp))
+                                    .background(Brush.linearGradient(listOf(red, redDark)))
+                                    .clickable { onEnd() },
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    Icon(Icons.Filled.CallEnd, lx("End", "কাটুন"), tint = Color.White, modifier = Modifier.size(22.dp))
+                                    Text(lx("End", "কাটুন"), color = Color.White, fontSize = 15.sp, fontWeight = FontWeight.Bold)
+                                }
+                            }
 
-                        Box(
-                            Modifier
-                                .width(76.dp)
-                                .height(54.dp)
-                                .clip(RoundedCornerShape(999.dp))
-                                .background(Brush.linearGradient(listOf(red, redDark)))
-                                .clickable { onEnd() },
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Icon(Icons.Filled.CallEnd, "End Call", tint = Color.White, modifier = Modifier.size(24.dp))
-                        }
+                            Spacer(Modifier.width(12.dp))
 
-                        Box(
-                            Modifier
-                                .size(50.dp)
-                                .clip(CircleShape)
-                                .background(if (activity.speaker) accent else btnBg)
-                                .clickable {
-                                    val next = !activity.speaker
-                                    activity.setSpeakerOn(next)
-                                    toastMsg = if (next) "Speakerphone on" else "Earpiece active"
-                                },
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Icon(Icons.Filled.VolumeUp, "Speaker", tint = if (activity.speaker) Color.White else btnIcon, modifier = Modifier.size(21.dp))
+                            Row(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
+                                /* Mute 60dp round button */
+                                Box(
+                                    Modifier
+                                        .size(60.dp)
+                                        .clip(CircleShape)
+                                        .background(if (activity.muted) textPrimary else surfaceBtn)
+                                        .border(1.dp, if (activity.muted) textPrimary else outline, CircleShape)
+                                        .clickable {
+                                            val next = !activity.muted
+                                            activity.toggleMute(next)
+                                            toastMsg = if (next) lx("Microphone muted", "মাইক্রোফোন মিউট করা হয়েছে") else lx("Microphone unmuted", "মাইক্রোফোন আনমিউট করা হয়েছে")
+                                        },
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Icon(
+                                        if (activity.muted) Icons.Filled.MicOff else Icons.Filled.Mic,
+                                        contentDescription = lx("Mute", "মিউট"),
+                                        tint = if (activity.muted) bg else textPrimary,
+                                        modifier = Modifier.size(22.dp)
+                                    )
+                                }
+
+                                /* Speaker 60dp round button */
+                                Box(
+                                    Modifier
+                                        .size(60.dp)
+                                        .clip(CircleShape)
+                                        .background(if (activity.speaker) accent else surfaceBtn)
+                                        .border(1.dp, if (activity.speaker) accent else outline, CircleShape)
+                                        .clickable {
+                                            val next = !activity.speaker
+                                            activity.setSpeakerOn(next)
+                                            toastMsg = if (next) lx("Speakerphone on", "স্পিকার চালু হয়েছে") else lx("Earpiece active", "ইয়ারপিস চালু হয়েছে")
+                                        },
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Icon(
+                                        Icons.Filled.VolumeUp,
+                                        contentDescription = lx("Speaker", "স্পিকার"),
+                                        tint = if (activity.speaker) Color.White else textPrimary,
+                                        modifier = Modifier.size(22.dp)
+                                    )
+                                }
+                            }
                         }
                     }
                 }
             }
         }
 
-        /* Floating Live Telemetry Popover (100% Real Data, No Demo) */
-        if (telemetryOpen) {
+        /* Floating Live Telemetry Popover */
+        AnimatedVisibility(
+            visible = telemetryOpen,
+            enter = fadeIn(tween(200)) + expandVertically(tween(220)),
+            exit = fadeOut(tween(160)) + shrinkVertically(tween(180)),
+            modifier = Modifier
+                .statusBarsPadding()
+                .padding(top = 60.dp, start = 18.dp, end = 18.dp)
+                .widthIn(max = 340.dp)
+                .align(Alignment.TopCenter)
+        ) {
             Surface(
                 shape = RoundedCornerShape(20.dp),
-                color = popoverBg,
-                border = BorderStroke(1.dp, pillBorder),
-                shadowElevation = 12.dp,
-                modifier = Modifier
-                    .statusBarsPadding()
-                    .padding(top = 56.dp, start = 18.dp)
-                    .width(268.dp)
-                    .align(Alignment.TopStart)
+                color = surfaceSolid.copy(alpha = 0.94f),
+                border = BorderStroke(1.dp, outlineStrong),
+                shadowElevation = 14.dp,
+                modifier = Modifier.fillMaxWidth()
             ) {
-                Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(9.dp)) {
+                Column(Modifier.padding(14.dp)) {
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                        Text("Live Telemetry", color = textPrimary, fontSize = 12.sp, fontWeight = FontWeight.Bold)
-                        Text(sourceBadge.uppercase(), color = green, fontSize = 10.5.sp, fontWeight = FontWeight.Bold)
+                        Text(lx("Live Call Telemetry", "লাইভ কল টেলিমেট্রি"), color = textPrimary, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                        Text(srtpLabel.uppercase(), color = green, fontSize = 10.5.sp, fontWeight = FontWeight.Bold)
                     }
-                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(7.dp)) {
-                        TelemetryStatBox("Network", netLabel, btnBg, textMuted, textPrimary, Modifier.weight(1f))
-                        TelemetryStatBox("Line", sourceBadge, btnBg, textMuted, textPrimary, Modifier.weight(1f))
-                    }
-                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(7.dp)) {
-                        val qualText = if (quality >= 0f) String.format("%.1f · %s", quality, qLabel.ifBlank { "OK" }) else qLabel.ifBlank { "Active" }
-                        TelemetryStatBox("Quality", qualText, btnBg, textMuted, netBarPrimary, Modifier.weight(1f))
-                        TelemetryStatBox("Audio", activity.callRouteLabel(), btnBg, textMuted, textPrimary, Modifier.weight(1f))
+                    Row(Modifier.fillMaxWidth().padding(top = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        val latText = if (rttMs >= 0) "$rttMs ms" else "--"
+                        val codecText = if (isCell) "EVS HD" else activity.callRouteLabel().substringBefore(" ")
+                        val qualText = if (quality >= 0f) String.format(java.util.Locale.US, "MOS %.1f", quality) else qLabel.ifBlank { lx("Active", "সক্রিয়") }
+                        SonicTelemetryCell(lx("Latency", "ল্যাটেন্সি"), latText, surfaceVar, textVar, textPrimary, Modifier.weight(1f))
+                        SonicTelemetryCell(lx("Audio", "অডিও"), codecText, surfaceVar, textVar, textPrimary, Modifier.weight(1f))
+                        SonicTelemetryCell(lx("Quality", "মান"), qualText, surfaceVar, textVar, textPrimary, Modifier.weight(1f))
                     }
                 }
             }
         }
 
         /* Subtle Floating Toast */
-        if (toastMsg.isNotBlank()) {
+        AnimatedVisibility(
+            visible = toastMsg.isNotBlank(),
+            enter = fadeIn(tween(200)),
+            exit = fadeOut(tween(200)),
+            modifier = Modifier
+                .statusBarsPadding()
+                .padding(top = 92.dp, start = 20.dp, end = 20.dp)
+                .align(Alignment.TopCenter)
+        ) {
             Surface(
                 shape = RoundedCornerShape(999.dp),
-                color = popoverBg,
-                border = BorderStroke(1.dp, pillBorder),
-                shadowElevation = 8.dp,
-                modifier = Modifier
-                    .statusBarsPadding()
-                    .padding(top = 62.dp)
-                    .align(Alignment.TopCenter)
+                color = if (dark) Color(0xFFF8FAFC) else Color(0xFF0F172A),
+                shadowElevation = 10.dp
             ) {
                 Text(
                     text = toastMsg,
-                    color = textPrimary,
-                    fontSize = 11.5.sp,
+                    color = if (dark) Color(0xFF0F172A) else Color.White,
+                    fontSize = 12.sp,
                     fontWeight = FontWeight.SemiBold,
-                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 7.dp)
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)
                 )
             }
         }
+
         if (showQuickReject) {
             QuickSmsReplyDialog(
                 number = number,
@@ -7386,7 +7608,13 @@ private fun NativeCallScreen(activity: MainActivity, dark: Boolean, onTheme: (Bo
             CallNoteDialog(
                 number = number,
                 name = name,
-                onDismiss = { showInCallNote = false }
+                onDismiss = {
+                    showInCallNote = false
+                    if (number.isNotBlank()) {
+                        val latest = CallNotesStore.latestText(context, number)
+                        if (latest.isNotBlank()) noteText = latest
+                    }
+                }
             )
         }
         if (!incoming && !isCell && activity.videoActive) {
@@ -7412,6 +7640,7 @@ private fun NativeCallScreen(activity: MainActivity, dark: Boolean, onTheme: (Bo
                 Surface(
                     shape = RoundedCornerShape(16.dp),
                     color = Color(0xFF111827),
+                    border = BorderStroke(2.dp, accent),
                     shadowElevation = 6.dp,
                     modifier = Modifier
                         .align(Alignment.TopEnd)
@@ -7465,16 +7694,13 @@ private fun NativeCallScreen(activity: MainActivity, dark: Boolean, onTheme: (Bo
 }
 
 @Composable
-private fun AuroraControlBtn(
+private fun SonicControlBtn(
     icon: ImageVector,
     label: String,
-    circleBg: Color,
+    boxBg: Color,
+    border: Color,
     iconTint: Color,
     labelColor: Color,
-    boldLabel: Boolean = false,
-    showDot: Boolean = false,
-    dotAlpha: Float = 1f,
-    iconRotation: Float = 0f,
     modifier: Modifier = Modifier,
     onClick: () -> Unit
 ) {
@@ -7488,39 +7714,28 @@ private fun AuroraControlBtn(
         verticalArrangement = Arrangement.spacedBy(7.dp)
     ) {
         Box(
-            Modifier.size(48.dp).clip(CircleShape).background(circleBg),
+            Modifier
+                .size(54.dp)
+                .clip(RoundedCornerShape(20.dp))
+                .background(boxBg)
+                .border(1.dp, border, RoundedCornerShape(20.dp)),
             contentAlignment = Alignment.Center
         ) {
-            Icon(
-                icon,
-                contentDescription = label,
-                tint = iconTint,
-                modifier = Modifier.size(20.dp).graphicsLayer { rotationZ = iconRotation }
-            )
-            if (showDot) {
-                Box(
-                    Modifier
-                        .align(Alignment.TopEnd)
-                        .padding(top = 8.dp, end = 8.dp)
-                        .size(6.dp)
-                        .graphicsLayer { alpha = dotAlpha }
-                        .clip(CircleShape)
-                        .background(Color(0xFFEF4444))
-                )
-            }
+            Icon(icon, contentDescription = label, tint = iconTint, modifier = Modifier.size(21.dp))
         }
         Text(
             text = label,
             color = labelColor,
-            fontSize = 11.5.sp,
-            fontWeight = if (boldLabel) FontWeight.SemiBold else FontWeight.Medium,
-            maxLines = 1
+            fontSize = 11.sp,
+            fontWeight = FontWeight.SemiBold,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
         )
     }
 }
 
 @Composable
-private fun TelemetryStatBox(
+private fun SonicTelemetryCell(
     label: String,
     value: String,
     bg: Color,
@@ -7529,10 +7744,14 @@ private fun TelemetryStatBox(
     modifier: Modifier = Modifier
 ) {
     Column(
-        modifier.clip(RoundedCornerShape(12.dp)).background(bg).padding(horizontal = 9.dp, vertical = 7.dp)
+        modifier
+            .clip(RoundedCornerShape(12.dp))
+            .background(bg)
+            .padding(horizontal = 8.dp, vertical = 7.dp),
+        horizontalAlignment = Alignment.CenterHorizontally
     ) {
         Text(label.uppercase(), color = lblColor, fontSize = 9.5.sp, fontWeight = FontWeight.SemiBold, letterSpacing = 0.3.sp)
-        Text(value, color = valColor, fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold, fontFamily = FontFamily.Monospace, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 2.dp))
+        Text(value, color = valColor, fontSize = 12.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 2.dp))
     }
 }
 
