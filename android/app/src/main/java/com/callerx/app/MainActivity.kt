@@ -2294,9 +2294,27 @@ class SipKeepAliveService : android.app.Service() {
                 .setContentText("Keeping your SIP line online for calls")
                 .setOngoing(true)
                 .build()
-            if (Build.VERSION.SDK_INT >= 34) startForeground(4712, notif, android.content.pm.ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE or android.content.pm.ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE)
-            else if (Build.VERSION.SDK_INT >= 29) startForeground(4712, notif, android.content.pm.ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE)
-            else startForeground(4712, notif)
+            val hasMic = ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+            try {
+                if (Build.VERSION.SDK_INT >= 34) {
+                    val fgsType = if (hasMic) {
+                        android.content.pm.ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE or android.content.pm.ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE
+                    } else {
+                        android.content.pm.ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE
+                    }
+                    startForeground(4712, notif, fgsType)
+                } else if (Build.VERSION.SDK_INT >= 29) {
+                    if (hasMic) startForeground(4712, notif, android.content.pm.ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE)
+                    else startForeground(4712, notif)
+                } else {
+                    startForeground(4712, notif)
+                }
+            } catch (_: SecurityException) {
+                try {
+                    if (Build.VERSION.SDK_INT >= 34) startForeground(4712, notif, android.content.pm.ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE)
+                    else startForeground(4712, notif)
+                } catch (_: Exception) { }
+            }
         } catch (_: Exception) { }
         try { SipEngine.ensureStarted(this) } catch (_: Exception) { }
         return START_STICKY
@@ -2542,7 +2560,11 @@ class MainActivity : FragmentActivity() {
     }
     private val runtimePermissionLauncher = registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { results ->
         val denied = results.filterValues { !it }.keys
-        if (denied.isNotEmpty()) errorMessage = "Some permissions were declined. You can enable them later in Android Settings."
+        if (denied.isNotEmpty()) errorMessage = lx("Some permissions were declined. You can enable them later in Android Settings.", "কিছু অনুমতি দেওয়া হয়নি। পরে ফোনের সেটিংস থেকে চালু করতে পারবেন।")
+        if (results[Manifest.permission.RECORD_AUDIO] == true) {
+            startKeepAliveService()
+        }
+        resumeTick++
         refreshData()
     }
     private val defaultDialerLauncher = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) {
@@ -3067,13 +3089,26 @@ class MainActivity : FragmentActivity() {
         resumeTick++
     }
 
-    fun requestStartupPermissions() {
-        val permissions = mutableListOf(Manifest.permission.CALL_PHONE, Manifest.permission.READ_PHONE_STATE,
-            Manifest.permission.READ_CALL_LOG, Manifest.permission.READ_CONTACTS, Manifest.permission.READ_SMS, Manifest.permission.RECORD_AUDIO)
+    fun missingStartupPermissions(): List<String> {
+        val permissions = mutableListOf(
+            Manifest.permission.CALL_PHONE,
+            Manifest.permission.READ_PHONE_STATE,
+            Manifest.permission.READ_CALL_LOG,
+            Manifest.permission.WRITE_CALL_LOG,
+            Manifest.permission.READ_CONTACTS,
+            Manifest.permission.READ_SMS,
+            Manifest.permission.RECORD_AUDIO
+        )
         if (Build.VERSION.SDK_INT >= 33) permissions += Manifest.permission.POST_NOTIFICATIONS
         if (Build.VERSION.SDK_INT >= 31) permissions += Manifest.permission.BLUETOOTH_CONNECT
-        val missing = permissions.filter { ContextCompat.checkSelfPermission(this, it) != PackageManager.PERMISSION_GRANTED }
-        if (missing.isNotEmpty()) runtimePermissionLauncher.launch(missing.toTypedArray())
+        return permissions.filter { ContextCompat.checkSelfPermission(this, it) != PackageManager.PERMISSION_GRANTED }
+    }
+
+    fun requestStartupPermissions() {
+        val missing = missingStartupPermissions()
+        if (missing.isNotEmpty()) {
+            try { runtimePermissionLauncher.launch(missing.toTypedArray()) } catch (_: Exception) { }
+        }
     }
 
     /* Clear the system call history (Google-Dialer style "Clear history"). */
@@ -3929,6 +3964,7 @@ private fun CallerXApp(activity: MainActivity) {
     var sheetDefault by remember { mutableStateOf(false) }
     var showError by remember { mutableStateOf(false) }
     var showWelcome by remember { mutableStateOf(false) }
+    var startupPermRequested by rememberSaveable { mutableStateOf(false) }
     var sipFormIndex by remember { mutableIntStateOf(-2) }
     var showRouteDialog by remember { mutableStateOf(false) }
     var showDialerDialog by remember { mutableStateOf(false) }
@@ -3994,7 +4030,15 @@ private fun CallerXApp(activity: MainActivity) {
     LaunchedEffect(activity.resumeTick) {
         dark = prefs.getBoolean("dark", false)
         accent = prefs.getInt("accent", 0)
-        showWelcome = !prefs.getBoolean("permission-intro-seen", false)
+        val missingPerms = activity.missingStartupPermissions()
+        if (missingPerms.isNotEmpty() && !startupPermRequested) {
+            startupPermRequested = true
+            if (!prefs.getBoolean("permission-intro-seen", false)) {
+                showWelcome = true
+            } else {
+                activity.requestStartupPermissions()
+            }
+        }
     }
     LaunchedEffect(activity.dialIntentNumber) { if (activity.dialIntentNumber.isNotBlank()) { number = activity.dialIntentNumber; screen = "dialer"; activity.dialIntentNumber = "" } }
     /* Home-screen widget / Quick Settings tile / Callback reminder taps. */
@@ -4033,6 +4077,12 @@ private fun CallerXApp(activity: MainActivity) {
     }
     /* Auto-refresh active SIP account's portal balance silently on launch/account change if stale (>5 min). */
     LaunchedEffect(activity.accountsTick) {
+        if (prefs.getInt("portal:parser_ver", 1) < 2) {
+            val ed = prefs.edit().putInt("portal:parser_ver", 2)
+            prefs.all.keys.filter { it.startsWith("portal:bal:") }.forEach { ed.remove(it) }
+            ed.apply()
+            SipPortalStore.version++
+        }
         delay(1200)
         activity.refreshSipBalance(force = false)
     }
@@ -4622,10 +4672,10 @@ private fun CallerXApp(activity: MainActivity) {
         if (showError && activity.errorMessage.isNotBlank()) AlertDialog(onDismissRequest = { showError = false; activity.errorMessage = "" }, title = { Text("CallerX") }, text = { Text(activity.errorMessage) }, confirmButton = { TextButton(onClick = { showError = false; activity.errorMessage = "" }) { Text("OK") } })
         if (showWelcome) AlertDialog(
             onDismissRequest = { showWelcome = false; prefs.edit().putBoolean("permission-intro-seen", true).apply() },
-            title = { Text("Allow CallerX permissions") },
-            text = { Text("Phone access lets CallerX start SIM calls, call-log and contacts access enables device data, and microphone access enables SIP audio. Android will ask you separately for each permission.") },
-            confirmButton = { TextButton(onClick = { showWelcome = false; prefs.edit().putBoolean("permission-intro-seen", true).apply(); activity.requestStartupPermissions() }) { Text("Continue") } },
-            dismissButton = { TextButton(onClick = { showWelcome = false; prefs.edit().putBoolean("permission-intro-seen", true).apply() }) { Text("Not now") } }
+            title = { Text(lx("Allow CallerX permissions", "CallerX অনুমতি দিন")) },
+            text = { Text(lx("Phone, call log, contacts, SMS, microphone, and notification permissions let CallerX show your call history, messages, and make SIP/SIM calls. Android will ask you to allow each permission.", "কল, কল লগ, কন্টাক্ট, SMS, মাইক্রোফোন ও নোটিফিকেশন অনুমতি দিলে CallerX সঠিকভাবে কল ও মেসেজ দেখাতে এবং SIP/SIM কল করতে পারবে।")) },
+            confirmButton = { TextButton(onClick = { showWelcome = false; prefs.edit().putBoolean("permission-intro-seen", true).apply(); activity.requestStartupPermissions() }) { Text(lx("Continue", "চালিয়ে যান")) } },
+            dismissButton = { TextButton(onClick = { showWelcome = false; prefs.edit().putBoolean("permission-intro-seen", true).apply() }) { Text(lx("Not now", "এখন নয়")) } }
         )
 
         /* Update available: shown once per version, dismissible, with progress while downloading. */

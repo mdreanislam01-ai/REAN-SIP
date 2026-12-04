@@ -1050,24 +1050,56 @@ fun extractBalanceFromJson(rawJson: String, currencyHint: String = ""): String? 
     val currencyMatch = Regex("\"(?:currency|currency_symbol|currency_code|unit)\"\\s*:\\s*\"([^\"]{1,8})\"", RegexOption.IGNORE_CASE)
         .find(s)?.groupValues?.getOrNull(1)?.trim().orEmpty().ifBlank { currencyHint }
 
-    val keyRegex = Regex(
-        "\"(?:available_balance|current_balance|account_balance|remaining_balance|user_balance|wallet_balance|balance|credit|wallet|funds|money|amount)\"\\s*:\\s*(?:\"([^\"]{1,32})\"|(-?\\d+(?:\\.\\d+)?))",
+    // 1. Prioritize explicit account/wallet balance keys (never match generic "amount" from payment/CDR rows).
+    val primaryKeyRegex = Regex(
+        "\"(?:available_balance|current_balance|account_balance|remaining_balance|user_balance|wallet_balance|net_balance|balance|wallet)\"\\s*:\\s*(?:\"([^\"]{1,32})\"|(-?\\d+(?:\\.\\d+)?))",
         RegexOption.IGNORE_CASE
     )
-    val m = keyRegex.find(s) ?: return null
-    val value = m.groupValues[1].ifBlank { m.groupValues[2] }.trim()
-    if (value.isBlank()) return null
-    if (!Regex("-?\\d").containsMatchIn(value)) return null
-    return formatBalanceWithCurrency(value, currencyMatch)
+    primaryKeyRegex.find(s)?.let { m ->
+        val value = m.groupValues[1].ifBlank { m.groupValues[2] }.trim()
+        if (value.isNotBlank() && Regex("-?\\d").containsMatchIn(value)) {
+            return formatBalanceWithCurrency(value, currencyMatch)
+        }
+    }
+
+    // 2. Fallback to "credit"/"funds" only when payload is NOT a payment/transaction/CDR list.
+    val low = s.lowercase(Locale.US)
+    val looksLikeTxList = s.startsWith("[") ||
+        low.contains("\"sslcommerz\"") || low.contains("\"recharge\"") ||
+        low.contains("\"calldate\"") || low.contains("\"billsec\"") ||
+        low.contains("\"type\":\"credit\"") || low.contains("\"type\": \"credit\"")
+    if (!looksLikeTxList) {
+        val secondaryKeyRegex = Regex(
+            "\"(?:available_credit|remaining_credit|credit|funds)\"\\s*:\\s*(?:\"([^\"]{1,32})\"|(-?\\d+(?:\\.\\d+)?))",
+            RegexOption.IGNORE_CASE
+        )
+        secondaryKeyRegex.find(s)?.let { m ->
+            val value = m.groupValues[1].ifBlank { m.groupValues[2] }.trim()
+            if (value.isNotBlank() && Regex("-?\\d").containsMatchIn(value)) {
+                return formatBalanceWithCurrency(value, currencyMatch)
+            }
+        }
+    }
+    return null
 }
 
 fun extractBalanceFromText(text: String, currencyHint: String = ""): String? {
     if (text.isBlank()) return null
-    val normalized = text.replace('\u00A0', ' ').replace(Regex("[ \\t]+"), " ")
+    // Drop payment / recharge / CDR history lines (e.g. "04/12/2026 CREDIT ৳10.00 Online recharge via SSLCommerz")
+    // so a past recharge row is never mistaken for the current wallet balance.
+    val filteredLines = text.replace('\u00A0', ' ').lines().filterNot { line ->
+        val l = line.trim().lowercase(Locale.US)
+        l.contains("sslcommerz") ||
+            l.contains("online recharge") ||
+            l.contains("recharge bonus") ||
+            l.contains("from merchant") ||
+            Regex("\\b(credit|bonus|debit)\\b").containsMatchIn(l) && !l.contains("balance") && !l.contains("available credit") && !l.contains("remaining credit")
+    }
+    val normalized = filteredLines.joinToString("\n").replace(Regex("[ \\t]+"), " ")
 
-    // Pattern 1: Label followed closely (same line or next line) by currency + number or number + currency
+    // Pattern 1: Explicit balance / available credit label followed closely (same line or next line) by amount
     val p1 = Regex(
-        "(?:available\\s+balance|current\\s+balance|account\\s+balance|remaining\\s+balance|wallet\\s+balance|total\\s+balance|balance|credit|wallet|ব্যালেন্স)\\s*[:\\-–]?\\s*(?:\\n\\s*)?([৳$€£₹]?\\s*-?\\d[\\d,]*(?:\\.\\d{1,4})?(?:\\s*(?:BDT|USD|EUR|GBP|TK|INR|৳|\\$))?)",
+        "(?:available\\s+balance|current\\s+balance|account\\s+balance|remaining\\s+balance|wallet\\s+balance|total\\s+balance|available\\s+credit|remaining\\s+credit|balance|ব্যালেন্স)\\s*[:\\-–]?\\s*(?:\\n\\s*)?([৳$€£₹]?\\s*-?\\d[\\d,]*(?:\\.\\d{1,4})?(?:\\s*(?:BDT|USD|EUR|GBP|TK|INR|৳|\\$))?)",
         RegexOption.IGNORE_CASE
     )
     p1.findAll(normalized).forEach { match ->
@@ -1079,9 +1111,9 @@ fun extractBalanceFromText(text: String, currencyHint: String = ""): String? {
         }
     }
 
-    // Pattern 2: Currency symbol followed by number right before "balance" / "credit"
+    // Pattern 2: Currency symbol followed by number right before "balance" / "available"
     val p2 = Regex(
-        "([৳$€£₹]\\s*-?\\d[\\d,]*(?:\\.\\d{1,4})?)\\s*(?:balance|credit|available)",
+        "([৳$€£₹]\\s*-?\\d[\\d,]*(?:\\.\\d{1,4})?)\\s*(?:balance|available)",
         RegexOption.IGNORE_CASE
     )
     p2.find(normalized)?.let { m ->

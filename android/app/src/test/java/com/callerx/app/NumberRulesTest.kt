@@ -122,6 +122,9 @@ class NumberRulesTest {
 
         assertEquals("৳142.50", extractBalanceFromText("Dashboard\nAvailable Balance\n৳ 142.50\nLast Call 2026-12-02"))
         assertEquals("$12.40", extractBalanceFromText("Account Balance: $12.40"))
-        assertEquals("250 TK", extractBalanceFromText("Credit: 250 TK"))
+        assertEquals("250 TK", extractBalanceFromText("Available Credit: 250 TK"))
+        assertNull(extractBalanceFromText("Payments\n04/12/2026\nCREDIT\n৳10.00\nOnline recharge via SSLCommerz"))
+        assertNull(extractBalanceFromJson("""[{"type":"CREDIT","amount":10.00,"description":"Online recharge via SSLCommerz"}]""", "৳"))
+        assertEquals("৳3.45", extractBalanceFromText("Balance: ৳3.45\nPayments\n04/12/2026\nCREDIT\n৳10.00\nOnline recharge via SSLCommerz"))
     }
 }

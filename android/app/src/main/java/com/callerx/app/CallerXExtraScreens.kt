@@ -1527,13 +1527,23 @@ private fun buildPortalProbeScript(user: String, pass: String, autoLogin: Boolea
             try {
                 if (!window.__cxHooked) {
                     window.__cxHooked = true;
+                    window.__cxProbeCount = 0;
+                    var shouldForwardJson = function(url, txt) {
+                        if (!txt || txt.length > 65536) return false;
+                        var t = txt.trim();
+                        if (t[0] !== '{' && t[0] !== '[') return false;
+                        var u = (url || '').toLowerCase();
+                        if (/payment|recharge|cdr|history|invoice|transaction/.test(u) && !/balance/i.test(t)) return false;
+                        return true;
+                    };
                     var origFetch = window.fetch;
                     if (origFetch) {
-                        window.fetch = function() {
+                        window.fetch = function(input) {
+                            var reqUrl = (typeof input === 'string') ? input : (input && input.url) ? input.url : '';
                             return origFetch.apply(this, arguments).then(function(resp) {
                                 try {
                                     resp.clone().text().then(function(txt) {
-                                        if (txt && txt.length < 32768 && (txt.trim()[0] === '{' || txt.trim()[0] === '[')) {
+                                        if (shouldForwardJson(reqUrl, txt)) {
                                             if (window.CallerXBridge) window.CallerXBridge.onJsonPayload(txt);
                                         }
                                     }).catch(function(){});
@@ -1542,12 +1552,17 @@ private fun buildPortalProbeScript(user: String, pass: String, autoLogin: Boolea
                             });
                         };
                     }
+                    var origOpen = XMLHttpRequest.prototype.open;
+                    XMLHttpRequest.prototype.open = function(method, url) {
+                        this.__cxUrl = url || '';
+                        return origOpen.apply(this, arguments);
+                    };
                     var origSend = XMLHttpRequest.prototype.send;
                     XMLHttpRequest.prototype.send = function() {
                         this.addEventListener('load', function() {
                             try {
                                 var txt = this.responseText;
-                                if (txt && txt.length < 32768 && (txt.trim()[0] === '{' || txt.trim()[0] === '[')) {
+                                if (shouldForwardJson(this.__cxUrl, txt)) {
                                     if (window.CallerXBridge) window.CallerXBridge.onJsonPayload(txt);
                                 }
                             } catch(e){}
@@ -1555,6 +1570,7 @@ private fun buildPortalProbeScript(user: String, pass: String, autoLogin: Boolea
                         return origSend.apply(this, arguments);
                     };
                 }
+                window.__cxProbeCount = (window.__cxProbeCount || 0) + 1;
                 var uVal = $uQ;
                 var pVal = $pQ;
                 var pwdEl = document.querySelector('input[type="password"]');
@@ -1587,9 +1603,27 @@ private fun buildPortalProbeScript(user: String, pass: String, autoLogin: Boolea
                         }, 250);
                     }
                 }
-                var txt = (document.body && document.body.innerText) ? document.body.innerText : '';
+                var extraParts = [];
+                try {
+                    var nodes = document.querySelectorAll('nav, aside, header, .sidebar, [class*="balance" i], [id*="balance" i], [class*="wallet" i]');
+                    for (var i = 0; i < nodes.length && i < 20; i++) {
+                        var tc = (nodes[i].textContent || '').replace(/\s+/g, ' ').trim();
+                        if (tc && tc.length < 400) extraParts.push(tc);
+                    }
+                } catch(e){}
+                var bodyTxt = (document.body && document.body.innerText) ? document.body.innerText : '';
+                var combined = (extraParts.length ? (extraParts.join('\n') + '\n') : '') + bodyTxt;
                 if (window.CallerXBridge) {
-                    window.CallerXBridge.onTextSnapshot(txt.slice(0, 12000), hasPwd);
+                    window.CallerXBridge.onTextSnapshot(combined.slice(0, 14000), hasPwd);
+                }
+                if (!hasPwd && window.__cxProbeCount >= 3 && !window.__cxTriedDash) {
+                    window.__cxTriedDash = true;
+                    var links = Array.prototype.slice.call(document.querySelectorAll('a, button'));
+                    var dash = links.find(function(el) { return /^\s*dashboard\s*$/i.test(el.textContent || ''); });
+                    if (dash) dash.click();
+                    else if (/amarip\.net/i.test(location.hostname) && location.hash !== '#dashboard' && location.hash !== '#/dashboard') {
+                        location.hash = '#dashboard';
+                    }
                 }
             } catch(e) {}
         })();
