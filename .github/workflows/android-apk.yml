@@ -102,11 +102,24 @@ jobs:
       - name: Publish installable APK download
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: callerx-v1.5.42
-          name: CallerX Android APK v1.5.42
+          tag_name: callerx-v1.5.43
+          name: CallerX Android APK v1.5.43
           target_commitish: ${{ github.sha }}
           body: |
             Installable CallerX Android APK.
+
+            v1.5.43 — Bulletproof Dialpad Input & Double-Digit Fix:
+            - Fixed dialpad auto-entering / duplicating typed numbers (`01411` -> `0141101411...`)
+              and stabilized rapid double-digit entry (`11`, `00`, `22`, etc.):
+              * Removed long-press paste trigger from `NumberBar`'s number display box so stray
+                touches near row `1 2 3` can never paste clipboard contents onto your number.
+              * Changed `pasteNumber()` to replace rather than concatenate onto an existing number.
+              * Updated `numberRef` synchronously inside `append`/`deleteLast`/`clearAll`/`insertPlus`
+                and wrapped `onNumber` with `rememberUpdatedState`.
+              * Pre-indexed T9 & contact search pool once (`remember(contacts, recentCalls)`) so
+                rapid double-digit taps never stall the UI thread.
+              * Used plain `clickable` on dial keys without a configured speed dial and stable
+                per-key callbacks so keys never reallocate closures mid-tap.
 
             v1.5.42 — Smooth In-Call Dock & Steady Dialpad Fix:
             - Fixed Sonic Glass in-call dock shaking/jumping when expanding options:

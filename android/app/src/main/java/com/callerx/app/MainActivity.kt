@@ -9511,28 +9511,43 @@ private fun DialerScreen(
         if (granted) onVideoCall()
         else Toast.makeText(context, lx("Camera permission is needed for SIP video calls.", "ভিডিও কলের জন্য ক্যামেরা অনুমতি প্রয়োজন।"), Toast.LENGTH_SHORT).show()
     }
-    // gestures must always read the newest number, so keep it in a stable ref
+    // gestures must always read the newest number, so keep it in a stable ref updated synchronously
+    val latestOnNumber by rememberUpdatedState(onNumber)
     val numberRef = remember { mutableStateOf(number) }
     numberRef.value = number
     fun append(s2: String) {
-        if (numberRef.value.length < 22) onNumber(numberRef.value + s2)
+        val cur = numberRef.value
+        if (cur.length < 22) {
+            val next = cur + s2
+            numberRef.value = next
+            latestOnNumber(next)
+        }
     }
-    fun deleteLast() { val t = numberRef.value; if (t.isNotEmpty()) { haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove); onNumber(t.dropLast(1)) } }
+    fun deleteLast() {
+        val t = numberRef.value
+        if (t.isNotEmpty()) {
+            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+            val next = t.dropLast(1)
+            numberRef.value = next
+            latestOnNumber(next)
+        }
+    }
     fun clearAll() {
         if (numberRef.value.isNotEmpty()) {
             haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-            onNumber("")
+            numberRef.value = ""
+            latestOnNumber("")
             Toast.makeText(context, lx("Cleared", "মুছে ফেলা হয়েছে"), Toast.LENGTH_SHORT).show()
         }
     }
     fun pasteNumber() {
         val raw = try { clipboard.getText()?.text.orEmpty() } catch (_: Exception) { "" }
-        val clean = raw.filter { it.isDigit() || it == '+' || it == '*' || it == '#' }
+        val clean = raw.filter { it.isDigit() || it == '+' || it == '*' || it == '#' }.take(22)
         if (clean.isBlank()) Toast.makeText(context, lx("No phone number in the clipboard", "ক্লিপবোর্ডে কোনো নম্বর নেই"), Toast.LENGTH_SHORT).show()
         else {
             haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-            val next = if (numberRef.value.isEmpty()) clean.take(22) else (numberRef.value + clean).take(22)
-            onNumber(next)
+            numberRef.value = clean
+            latestOnNumber(clean)
             Toast.makeText(context, "${lx("Pasted", "পেস্ট হয়েছে")}: $clean", Toast.LENGTH_SHORT).show()
         }
     }
@@ -9552,14 +9567,19 @@ private fun DialerScreen(
             Toast.makeText(context, if (digit == "1") lx("No speed dial or voicemail number on 1 · set one in Settings", "১ নম্বরে স্পিড ডায়াল বা ভয়েসমেইল সেট নেই") else lx("No speed dial on $digit · set one from a recent call's ⋮ menu", "$digit নম্বরে স্পিড ডায়াল সেট করা নেই"), Toast.LENGTH_SHORT).show()
         } else {
             haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-            onNumber(num)
+            numberRef.value = num
+            latestOnNumber(num)
             if (selectedRoute != "Auto" && selectedRoute in availableRoutes) onCallWithRoute(selectedRoute) else onCall()
         }
     }
     fun insertPlus() {
         haptic.performHapticFeedback(HapticFeedbackType.LongPress)
         val t = numberRef.value
-        if (!t.startsWith("+")) onNumber("+" + t)
+        if (!t.startsWith("+")) {
+            val next = ("+" + t).take(22)
+            numberRef.value = next
+            latestOnNumber(next)
+        }
     }
     // DTMF tones like a real dialer (Google Dialer / Truecaller behaviour).
     // Settings → Audio can switch the keypad tones off for a silent dial pad.
@@ -9609,21 +9629,59 @@ private fun DialerScreen(
             .associate { (canonicalDigits(it.number).ifBlank { it.number }) to it.source }
     }
 
-    // Live T9 & number suggestions from real contacts + real recent calls
-    val suggestions = remember(contacts, recentCalls, number) {
-        if (number.isBlank()) emptyList()
+    // Pre-index contacts + recent calls once so per-keystroke T9 filtering never stalls the UI thread
+    val searchPool = remember(contacts, recentCalls) {
+        val out = mutableListOf<Triple<Person, String, List<String>>>()
+        val seen = mutableSetOf<String>()
+        fun add(p: Person) {
+            val k = canonicalDigits(p.number).ifBlank { p.number }
+            if (k.isNotBlank() && seen.add(k)) {
+                out.add(Triple(p, p.name.lowercase(), listOf(digitsOnly(p.number), k, toT9(p.name), nameInitials(p.name))))
+            }
+        }
+        contacts.forEach(::add)
+        recentCalls.forEach(::add)
+        out
+    }
+
+    // Live T9 & number suggestions from pre-indexed contacts + real recent calls
+    val suggestions = remember(searchPool, number) {
+        val q = number.trim()
+        if (q.isEmpty()) emptyList()
         else {
-            val pool = mutableListOf<Person>()
-            val seen = mutableSetOf<String>()
-            contacts.forEach { c ->
-                val k = canonicalDigits(c.number).ifBlank { c.number }
-                if (k.isNotBlank() && seen.add(k)) pool.add(c)
+            val lq = q.lowercase()
+            val qDigits = digitsOnly(q)
+            val qCanon = if (qDigits.isNotEmpty()) canonicalDigits(q) else ""
+            val qAllDigits = q.all { it.isDigit() }
+            val qHasLetters = q.any { it.isLetter() }
+            val qT9 = if (qHasLetters) toT9(q) else ""
+            val qLetters = if (qHasLetters) lq.filter { it.isLetter() } else ""
+            val words = lq.split(" ", ",", ";").filter { it.isNotBlank() }
+            val out = ArrayList<Person>(6)
+            for ((p, lowerName, meta) in searchPool) {
+                val digits = meta[0]
+                val canon = meta[1]
+                val nameT9 = meta[2]
+                val initials = meta[3]
+                val matched =
+                    lowerName.contains(lq) ||
+                    (words.size > 1 && words.all { lowerName.contains(it) }) ||
+                    (qDigits.isNotEmpty() && (
+                        digits.contains(qDigits) ||
+                        (qCanon.isNotEmpty() && canon.contains(qCanon)) ||
+                        (qCanon.length >= 4 && canon.endsWith(qCanon)) ||
+                        (qAllDigits && q.length >= 2 && nameT9.contains(qDigits))
+                    )) ||
+                    (qHasLetters && (
+                        (qT9.isNotEmpty() && digits.contains(qT9)) ||
+                        (qLetters.length > 1 && initials.contains(qLetters))
+                    ))
+                if (matched) {
+                    out.add(p)
+                    if (out.size >= 6) break
+                }
             }
-            recentCalls.forEach { rc ->
-                val k = canonicalDigits(rc.number).ifBlank { rc.number }
-                if (k.isNotBlank() && seen.add(k)) pool.add(rc)
-            }
-            pool.filter { matchesQuery(it.name, it.number, number) }.take(6)
+            out
         }
     }
     val matchName = suggestions.firstOrNull()?.name
@@ -9932,12 +9990,40 @@ private fun DialerScreen(
         )
 
         /* ---- Material 3 Tactile 3x4 Keypad ---- */
-        val keys = listOf(
-            "1" to "", "2" to "ABC", "3" to "DEF",
-            "4" to "GHI", "5" to "JKL", "6" to "MNO",
-            "7" to "PQRS", "8" to "TUV", "9" to "WXYZ",
-            "*" to "", "0" to "+", "#" to ""
-        )
+        val keys = remember {
+            listOf(
+                "1" to "", "2" to "ABC", "3" to "DEF",
+                "4" to "GHI", "5" to "JKL", "6" to "MNO",
+                "7" to "PQRS", "8" to "TUV", "9" to "WXYZ",
+                "*" to "", "0" to "+", "#" to ""
+            )
+        }
+        val configuredLongPressDigits = remember(contacts) {
+            buildSet {
+                add("0")
+                if (!speedPrefs.getString("setting:voicemail", "").isNullOrBlank()) add("1")
+                ('1'..'9').forEach { d ->
+                    if (!speedPrefs.getString("speed:$d", "").isNullOrBlank()) add(d.toString())
+                }
+            }
+        }
+        val handleDigitTap = remember {
+            { d: String ->
+                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                playTone(d)
+                append(d)
+            }
+        }
+        val handleDigitLongPress = remember {
+            { d: String ->
+                if (d == "0") {
+                    playTone(d)
+                    insertPlus()
+                } else {
+                    speedDial(d)
+                }
+            }
+        }
         Column(
             Modifier.fillMaxWidth().padding(start = 20.dp, end = 20.dp, bottom = 12.dp),
             verticalArrangement = Arrangement.spacedBy(9.dp)
@@ -9945,26 +10031,21 @@ private fun DialerScreen(
             keys.chunked(3).forEach { row ->
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                     row.forEach { (digit, letters) ->
-                        DialKey(
-                            digit = digit,
-                            letters = letters,
-                            keyBg = keyBg,
-                            accent = accent,
-                            dark = dark,
-                            textPrimary = textPrimary,
-                            textVar = textVar,
-                            modifier = Modifier.weight(1f),
-                            onTap = {
-                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                playTone(digit)
-                                append(digit)
-                            },
-                            onLongPress = when {
-                                digit == "0" -> ({ playTone(digit); insertPlus() })
-                                digit.length == 1 && digit[0] in '1'..'9' -> ({ speedDial(digit) })
-                                else -> null
-                            }
-                        )
+                        key(digit) {
+                            DialKey(
+                                digit = digit,
+                                letters = letters,
+                                keyBg = keyBg,
+                                accent = accent,
+                                dark = dark,
+                                textPrimary = textPrimary,
+                                textVar = textVar,
+                                modifier = Modifier.weight(1f),
+                                enableLongPress = digit in configuredLongPressDigits,
+                                onDigitTap = handleDigitTap,
+                                onDigitLongPress = handleDigitLongPress
+                            )
+                        }
                     }
                 }
             }
@@ -10126,7 +10207,6 @@ private fun highlightT9NameAnnotated(name: String, query: String, primary: Color
     }
 }
 
-@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun NumberBar(
     number: String,
@@ -10139,7 +10219,6 @@ private fun NumberBar(
     onClear: () -> Unit,
     onPaste: () -> Unit
 ) {
-    val interaction = remember { MutableInteractionSource() }
     Surface(
         shape = RoundedCornerShape(22.dp),
         color = surfaceColor,
@@ -10165,13 +10244,7 @@ private fun NumberBar(
             Box(
                 Modifier
                     .weight(1f)
-                    .heightIn(min = 38.dp)
-                    .combinedClickable(
-                        interactionSource = interaction,
-                        indication = null,
-                        onClick = { },
-                        onLongClick = { onPaste() }
-                    ),
+                    .heightIn(min = 38.dp),
                 contentAlignment = Alignment.Center
             ) {
                 Text(
@@ -10240,14 +10313,15 @@ private fun DialKey(
     textPrimary: Color,
     textVar: Color,
     modifier: Modifier = Modifier,
-    onTap: () -> Unit,
-    onLongPress: (() -> Unit)? = null
+    enableLongPress: Boolean = false,
+    onDigitTap: (String) -> Unit,
+    onDigitLongPress: (String) -> Unit
 ) {
     val interaction = remember { MutableInteractionSource() }
     val pressed by interaction.collectIsPressedAsState()
     val scale by animateFloatAsState(if (pressed) 0.93f else 1f, tween(80), label = "keyScale")
-    val latestTap by rememberUpdatedState(onTap)
-    val latestLongPress by rememberUpdatedState(onLongPress)
+    val latestTap by rememberUpdatedState(onDigitTap)
+    val latestLongPress by rememberUpdatedState(onDigitLongPress)
     val activeBg = if (pressed) {
         Color(
             red = keyBg.red + (accent.red - keyBg.red) * (if (dark) 0.24f else 0.14f),
@@ -10257,16 +10331,26 @@ private fun DialKey(
         )
     } else keyBg
 
+    val clickMod = if (enableLongPress) {
+        Modifier.combinedClickable(
+            interactionSource = interaction,
+            indication = LocalIndication.current,
+            onClick = { latestTap(digit) },
+            onLongClick = { latestLongPress(digit) }
+        )
+    } else {
+        Modifier.clickable(
+            interactionSource = interaction,
+            indication = LocalIndication.current,
+            onClick = { latestTap(digit) }
+        )
+    }
+
     Box(
         modifier = modifier
             .height(58.dp)
             .clip(RoundedCornerShape(29.dp))
-            .combinedClickable(
-                interactionSource = interaction,
-                indication = LocalIndication.current,
-                onClick = { latestTap() },
-                onLongClick = latestLongPress?.let { lp -> { lp() } }
-            )
+            .then(clickMod)
     ) {
         Surface(
             shape = RoundedCornerShape(29.dp),
