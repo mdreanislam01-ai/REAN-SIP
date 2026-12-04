@@ -566,7 +566,7 @@ object SipEngine {
             val ctx = context.applicationContext
             val soundsDir = prepareSounds(ctx)
             try {
-                val ls = LoggingService.instance()
+                val ls = Factory.instance().loggingService
                 ls.setLogLevel(LogLevel.Message)
                 ls.addListener(object : LoggingServiceListenerStub() {
                     override fun onLogMessageWritten(logService: LoggingService, domain: String, level: LogLevel, message: String) {
@@ -1516,7 +1516,6 @@ object SipEngine {
             val exts = BlfStore.all(ctx)
             val list = blfFriendList ?: c.createFriendList()?.also { fl ->
                 fl.displayName = "CallerX-BLF"
-                fl.isRlsEnabled = false
                 fl.addListener(object : FriendListListenerStub() {
                     override fun onPresenceReceived(friendList: FriendList, friends: Array<out Friend?>) {
                         mainHandler.post {
@@ -5366,7 +5365,7 @@ private fun MessagesTab(
     val sipVer = SipMessageStore.version
     val sipThreads = remember(sipVer, activity.resumeTick, query) {
         val all = SipMessageStore.threads(context)
-        if (query.isBlank()) all else all.filter { matchesQuery(it.peerName.ifBlank { it.peer }, it.peer, query) || it.text.contains(query.trim(), true) }
+        if (query.isBlank()) all else all.filter { matchesQuery(it.displayName.ifBlank { it.peer }, it.peer, query) || it.text.contains(query.trim(), true) }
     }
     val visibleSms = remember(messages, query) {
         if (query.isBlank()) messages
@@ -5396,7 +5395,7 @@ private fun MessagesTab(
             if ((mode == "All" || mode == "SIP") && sipThreads.isNotEmpty()) {
                 item { SectionTitle(lx("SIP CHAT (RFC 3428)", "SIP চ্যাট")) }
                 items(sipThreads, key = { "sipmsg-${it.peer}" }) { thread ->
-                    val peerLabel = thread.peerName.ifBlank { SipMessageStore.normalizePeer(thread.peer) }
+                    val peerLabel = thread.displayName.ifBlank { SipMessageStore.normalizePeer(thread.peer) }
                     val msgTint = avatarTint(peerLabel, MaterialTheme.colorScheme.primary)
                     Row(
                         Modifier.fillMaxWidth().clickable { onOpenSipChat(thread.peer, peerLabel) }.padding(horizontal = 16.dp, vertical = 12.dp),

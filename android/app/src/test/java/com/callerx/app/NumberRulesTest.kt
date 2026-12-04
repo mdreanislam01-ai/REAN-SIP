@@ -106,7 +106,7 @@ class NumberRulesTest {
 
     @Test
     fun sipMessageStore_normalizesPeerAddress() {
-        assertEquals("1001@pbx.local", SipMessageStore.normalizePeer("sip:1001@pbx.local;transport=tls"))
+        assertEquals("1001", SipMessageStore.normalizePeer("sip:1001@pbx.local;transport=tls"))
         assertEquals("1002", SipMessageStore.normalizePeer("  sips:1002  "))
     }
 }

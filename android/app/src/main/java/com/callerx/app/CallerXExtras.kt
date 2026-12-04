@@ -613,7 +613,7 @@ object SipMessageStore {
     var version by mutableStateOf(0)
 
     fun normalizePeer(raw: String): String {
-        val clean = raw.trim().removePrefix("sip:").removePrefix("sips:")
+        val clean = raw.trim().removePrefix("sip:").removePrefix("sips:").substringBefore(";")
         return clean.substringBefore("@").ifBlank { clean }
     }
 
@@ -835,6 +835,12 @@ object VoiceProfileConfig {
     fun setEchoCancel(context: Context, on: Boolean) {
         context.getSharedPreferences("callerx", Context.MODE_PRIVATE).edit().putBoolean("setting:echoCancel", on).apply()
     }
+
+    fun label(profile: String): String = when (profile) {
+        STANDARD -> lx("Standard Studio", "স্ট্যান্ডার্ড স্টুডিও")
+        LOW_DATA -> lx("Low-Data / Weak 3G", "লো-ডেটা / দুর্বল ৩জি")
+        else -> lx("Noise Clear", "নয়েজ ক্লিয়ার")
+    }
 }
 
 /* ---------- 14. Monthly Minute Budget & Call Cost Tracker ---------- */
@@ -904,18 +910,34 @@ fun computeBudgetSummary(recents: List<Person>, cfg: BudgetConfig, nowMs: Long =
 
 /* ---------- 15. Cloud / Backup Folder Sync for Notes & Recordings ---------- */
 object CloudSyncHelper {
-    fun isAutoSyncEnabled(context: Context): Boolean =
+    private fun folderUriString(context: Context): String {
+        val p = context.getSharedPreferences("callerx", Context.MODE_PRIVATE)
+        return (p.getString("backup:folder", null) ?: p.getString("backup:folderUri", "")).orEmpty()
+    }
+
+    fun autoSyncEnabled(context: Context): Boolean =
         context.getSharedPreferences("callerx", Context.MODE_PRIVATE).getBoolean("setting:autoSyncMedia", false)
 
-    fun setAutoSyncEnabled(context: Context, on: Boolean) {
+    fun isAutoSyncEnabled(context: Context): Boolean = autoSyncEnabled(context)
+
+    fun setAutoSync(context: Context, on: Boolean) {
         context.getSharedPreferences("callerx", Context.MODE_PRIVATE).edit().putBoolean("setting:autoSyncMedia", on).apply()
     }
 
-    fun hasBackupFolder(context: Context): Boolean =
-        !context.getSharedPreferences("callerx", Context.MODE_PRIVATE).getString("backup:folderUri", "").isNullOrBlank()
+    fun setAutoSyncEnabled(context: Context, on: Boolean) = setAutoSync(context, on)
+
+    fun hasBackupFolder(context: Context): Boolean = folderUriString(context).isNotBlank()
+
+    fun lastSyncLabel(context: Context): String {
+        val ms = context.getSharedPreferences("callerx", Context.MODE_PRIVATE).getLong("sync:lastMs", 0L)
+        if (!hasBackupFolder(context)) return lx("Pick an Automatic backup folder first", "প্রথমে অটো ব্যাকআপ ফোল্ডার নির্বাচন করুন")
+        if (ms <= 0L) return lx("Not synced yet · tap to sync notes & recordings", "এখনও সিঙ্ক হয়নি · সিঙ্ক করতে ট্যাপ করুন")
+        val fmt = SimpleDateFormat("dd MMM · HH:mm", Locale.getDefault())
+        return "${lx("Last synced", "সর্বশেষ সিঙ্ক")}: ${fmt.format(Date(ms))}"
+    }
 
     fun syncNotesNow(context: Context): Boolean {
-        val folderUri = context.getSharedPreferences("callerx", Context.MODE_PRIVATE).getString("backup:folderUri", "").orEmpty()
+        val folderUri = folderUriString(context)
         if (folderUri.isBlank()) return false
         return try {
             val tree = DocumentFile.fromTreeUri(context, Uri.parse(folderUri)) ?: return false
@@ -935,18 +957,39 @@ object CloudSyncHelper {
     }
 
     fun syncRecordingFile(context: Context, file: File): Boolean {
-        val folderUri = context.getSharedPreferences("callerx", Context.MODE_PRIVATE).getString("backup:folderUri", "").orEmpty()
+        val folderUri = folderUriString(context)
         if (folderUri.isBlank() || !file.exists()) return false
         return try {
             val tree = DocumentFile.fromTreeUri(context, Uri.parse(folderUri)) ?: return false
             val sub = tree.findFile("Recordings") ?: tree.createDirectory("Recordings") ?: tree
             if (sub.findFile(file.name) != null) return true
-            val out = sub.createFile("audio/wav", file.name) ?: return false
+            val mime = if (file.extension.equals("mkv", true)) "audio/x-matroska" else "audio/wav"
+            val out = sub.createFile(mime, file.name) ?: return false
             context.contentResolver.openOutputStream(out.uri)?.use { dest ->
                 file.inputStream().use { src -> src.copyTo(dest) }
             }
             true
         } catch (_: Exception) { false }
+    }
+
+    fun syncNow(context: Context): Pair<String, Boolean> {
+        if (!hasBackupFolder(context)) {
+            return lx("Pick an Automatic backup folder first (Backup & restore).", "প্রথমে ব্যাকআপ ও রিস্টোর থেকে ফোল্ডার নির্বাচন করুন।") to false
+        }
+        val notesOk = syncNotesNow(context)
+        val recDir = File(context.filesDir, "recordings")
+        var syncedCount = 0
+        if (recDir.exists()) {
+            recDir.listFiles()?.forEach { f ->
+                if (f.isFile && syncRecordingFile(context, f)) syncedCount++
+            }
+        }
+        if (notesOk || syncedCount > 0) {
+            context.getSharedPreferences("callerx", Context.MODE_PRIVATE).edit()
+                .putLong("sync:lastMs", System.currentTimeMillis()).apply()
+            return lx("Synced notes and $syncedCount recordings to backup folder.", "নোট ও $syncedCountটি রেকর্ডিং ব্যাকআপ ফোল্ডারে সিঙ্ক হয়েছে।") to true
+        }
+        return lx("Backup folder sync failed or folder is unreachable.", "ব্যাকআপ ফোল্ডারে সিঙ্ক ব্যর্থ হয়েছে।") to false
     }
 }
 
