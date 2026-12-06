@@ -102,11 +102,29 @@ jobs:
       - name: Publish installable APK download
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: callerx-v1.5.45
-          name: CallerX Android APK v1.5.45
+          tag_name: callerx-v1.5.46
+          name: CallerX Android APK v1.5.46
           target_commitish: ${{ github.sha }}
           body: |
             Installable CallerX Android APK.
+
+            v1.5.46 — Fully automatic audio and network handling:
+            - CallerX no longer touches the audio device at all in Automatic mode (only Bluetooth
+              is routed, where Android and liblinphone disagree most). Wired and USB-C headsets,
+              and the earpiece, are left to Android + liblinphone exactly like the Linphone app,
+              which fixes Type-C earphones that played the test tone but stayed silent on calls.
+            - The audio mode is re-asserted while a call runs, so ROMs that drop an app out of
+              MODE_IN_COMMUNICATION mid-call no longer lose the headset.
+            - Speaker off now always returns to the earpiece.
+            - Automatic transport: when an account fails to register, CallerX retries it on the
+              other transport (UDP ⇄ TCP) by itself — the account no longer stays offline when a
+              provider or a Wi-Fi network only allows one of them. The choice is re-negotiated
+              whenever the network changes.
+            - Automatic re-registration on every Wi-Fi/mobile-data change (unchanged), STUN preset,
+              and the SIP network screen now only needs to be opened if your provider gave you a
+              specific STUN server.
+            - Audio diagnostics now also show the live call: state, current output/input device and
+              the real RTP up/down bandwidth, so a silent call can be reported in one tap.
 
             v1.5.45 — Headset audio, mute, call log, Wi-Fi/abroad calls, live quality,
             working SIP recording and true multi-account support:
