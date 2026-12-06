@@ -1645,19 +1645,17 @@ object SipEngine {
                     else -> {
                         /* Automatic mode: wired/USB-C/earpiece are left to Android + liblinphone.
                            Only a Bluetooth headset that the SDK did not route gets a SCO push. */
-                        if (bluetoothConnected() &&
-                            am.communicationDevice?.type != AudioDeviceInfo.TYPE_BLUETOOTH_SCO) {
-                                try { am.startBluetoothSco() } catch (_: Exception) { }
-                                try { am.isBluetoothScoOn = true } catch (_: Exception) { }
-                                mainHandler.postDelayed({
-                                    try {
-                                        if (callActive) {
-                                            val bt = am.availableCommunicationDevices.firstOrNull { it.type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO }
-                                            if (bt != null) am.setCommunicationDevice(bt)
-                                        }
-                                    } catch (_: Exception) { }
-                                }, 700L)
-                            }
+                        if (bluetoothConnected() && am.communicationDevice?.type != AudioDeviceInfo.TYPE_BLUETOOTH_SCO) {
+                            try { am.startBluetoothSco() } catch (_: Exception) { }
+                            try { am.isBluetoothScoOn = true } catch (_: Exception) { }
+                            mainHandler.postDelayed({
+                                try {
+                                    if (callActive) {
+                                        val bt = am.availableCommunicationDevices.firstOrNull { it.type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO }
+                                        if (bt != null) am.setCommunicationDevice(bt)
+                                    }
+                                } catch (_: Exception) { }
+                            }, 700L)
                         }
                     }
                 }
