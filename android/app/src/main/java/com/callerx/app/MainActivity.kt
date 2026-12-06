@@ -571,6 +571,8 @@ object SipEngine {
     private var muteWanted = false
     /* Record file prepared before the call was created (the only reliable way in liblinphone). */
     private var preRecordPath = ""
+    /* True when Settings → Recording says this call should start recording by itself. */
+    private var recordAutoStart = false
     private var incomingCallAnswered = false
     private var missedReplyDone = true
     private var regFailCount = 0
@@ -809,6 +811,7 @@ object SipEngine {
                                    and in the notification, so several SIP lines stay distinguishable. */
                                 a?.activeCallSource = if (incomingAccountLabel.isNotBlank()) "SIP · $incomingAccountLabel" else "SIP VOIP · HD AUDIO"
                                 preRecordPath = ""
+                                recordAutoStart = false
                                 incomingCallAnswered = false
                                 missedReplyDone = false
                                 callConnected = false
@@ -918,7 +921,7 @@ object SipEngine {
                                 acquireAudioFocus()
                                 mainHandler.postDelayed({ routeAudio(a?.speaker ?: speakerPreferred) }, 150)
                                 applyMuteToCalls()
-                                startPreparedRecording()
+                                autoStartPreparedRecording()
                                 maybeAutoRecord()
                             }
                             Call.State.End, Call.State.Released, Call.State.Error -> {
@@ -965,6 +968,7 @@ object SipEngine {
                                     if (a != null) a.muted = false
                                 }
                                 preRecordPath = ""
+                                recordAutoStart = false
                                 FlipToSilenceDetector.stop()
                                 stopCodecWatch()
                                 scheduleReleaseCallLocks()
@@ -1497,7 +1501,12 @@ object SipEngine {
                     "earpiece" -> communicationTarget(am, "earpiece")?.let { dev -> try { am.setCommunicationDevice(dev) } catch (_: Exception) { } }
                     else -> {
                         val ext = communicationTarget(am, "auto")?.takeIf { it.type in EXTERNAL_ROUTE_TYPES }
-                        if (ext != null) try { am.setCommunicationDevice(ext) } catch (_: Exception) { }
+                        if (ext != null) {
+                            try { am.setCommunicationDevice(ext) } catch (_: Exception) { }
+                        } else {
+                            /* Back to the default route (earpiece) after the speaker was used. */
+                            try { am.clearCommunicationDevice() } catch (_: Exception) { }
+                        }
                     }
                 }
             } else {
@@ -1550,9 +1559,11 @@ object SipEngine {
                 "earpiece" -> earpiece
                 "bluetooth" -> bt
                 "usb", "wired" -> wired ?: bt
-                /* auto: only a real headset is forced. With nothing plugged in the SDK default
-                   (earpiece) is left untouched instead of being overwritten by us. */
-                else -> bt ?: wired
+                /* auto: a real headset always wins. With nothing plugged in the earpiece is
+                   restored (this is what the Speaker button toggles back to); while Android
+                   still reports a headset that liblinphone has not listed yet, nothing is
+                   forced so the late device can take over. */
+                else -> bt ?: wired ?: if (externalRouteLabel().isBlank()) earpiece else null
             } ?: return false
             val key = target.type.name
             if (!force && key == appliedLibDevice) return true
@@ -2141,6 +2152,7 @@ object SipEngine {
             a?.activeCallSource = if (activeAccountLabel.isNotBlank()) "SIP · $activeAccountLabel" else "SIP VOIP · HD AUDIO"
             activeSipNumber = clean
             preRecordPath = ""
+            recordAutoStart = false
             val domain = (chosen ?: c.defaultAccount)?.params?.identityAddress?.domain.orEmpty()
             val target = if (clean.startsWith("sip:") || clean.contains("@")) clean else "sip:$clean@$domain"
             val address = c.interpretUrl(target)
@@ -2285,21 +2297,15 @@ object SipEngine {
             val c = core ?: return
             val call = c.currentCall ?: return
             val encryptMedia = appContext?.getSharedPreferences("callerx", Context.MODE_PRIVATE)?.getBoolean("setting:srtp", false) ?: false
-            /* Prepare the recording file before the media session exists — the only reliable
-               way to record an incoming call with liblinphone. */
-            val wantsRecording = shouldAutoRecord(activeSipNumber.ifBlank { call.remoteAddress?.username.orEmpty() })
+            /* A record file is attached before answering; it does not start a recording, but it
+               makes the REC button (and auto-record) work instantly on this call. */
+            val answerNumber = activeSipNumber.ifBlank { call.remoteAddress?.username.orEmpty() }
             var answered = false
-            if (encryptMedia || wantsRecording) {
-                val params = try { c.createCallParams(call) } catch (_: Exception) { null }
-                if (params != null) {
-                    if (encryptMedia) try { params.setMediaEncryption(MediaEncryption.SRTP) } catch (_: Exception) { }
-                    if (wantsRecording) prepareRecordingForNewCall(
-                        activeSipNumber.ifBlank { call.remoteAddress?.username.orEmpty() },
-                        CallBridge.activity?.activeCallName.orEmpty(),
-                        params
-                    )
-                    try { answered = call.acceptWithParams(params) == 0 } catch (_: Exception) { answered = false }
-                }
+            val params = try { c.createCallParams(call) } catch (_: Exception) { null }
+            if (params != null) {
+                if (encryptMedia) try { params.setMediaEncryption(MediaEncryption.SRTP) } catch (_: Exception) { }
+                prepareRecordingForNewCall(answerNumber, CallBridge.activity?.activeCallName.orEmpty(), params)
+                try { answered = call.acceptWithParams(params) == 0 } catch (_: Exception) { answered = false }
             }
             if (!answered) call.accept()
         } catch (e: Exception) { CallBridge.activity?.errorMessage = "Could not answer call: ${e.message}" }
@@ -2542,17 +2548,27 @@ object SipEngine {
     }
 
     /**
-     * Asks liblinphone to prepare the record file for the call that is being created.
-     * `MediaSession.startRecording()` only works when the record file was already present in
-     * the call parameters — a mid-call reINVITE is refused by many SIP providers, which is why
-     * the Record button used to flip on but never produced a file.
+     * Attaches a record file to the call parameters before the call is created. This is the
+     * only reliable way in liblinphone: `Call.startRecording()` needs a record file that was
+     * already present when the media stream started (a mid-call reINVITE is refused by many SIP
+     * providers, which is why the Record button used to flip on but produced no file).
+     *
+     * A record file alone does NOT start a recording, so every SIP call gets one and the REC
+     * button — or auto-record — can start instantly without touching the session.
      */
     private fun prepareRecordingForNewCall(number: String, name: String, params: CallParams?) {
         preRecordPath = ""
-        if (params == null || !shouldAutoRecord(number)) return
+        recordAutoStart = shouldAutoRecord(number)
+        if (params == null) return
         val path = recordFilePath(name.ifBlank { number })
         if (path.isBlank()) return
         try { params.recordFile = path; preRecordPath = path } catch (_: Exception) { preRecordPath = "" }
+    }
+
+    /** Auto-record only: starts the prepared recording when Settings asks for it. */
+    private fun autoStartPreparedRecording() {
+        if (!recordAutoStart) return
+        startPreparedRecording()
     }
 
     /** Starts a recording whose file was prepared before the call was created. */
@@ -2646,6 +2662,7 @@ object SipEngine {
         val call = liveCall() ?: return
         val number = a.activeNumber.ifBlank { activeSipNumber }
         if (!shouldAutoRecord(number)) return
+        recordAutoStart = true
         if (preRecordPath.isBlank()) preRecordPath = recordFilePath(a.activeCallName.ifBlank { number })
         if (preRecordPath.isBlank()) return
         /* Prefer the prepared file (no reINVITE). Fall back to preparing one now. */
