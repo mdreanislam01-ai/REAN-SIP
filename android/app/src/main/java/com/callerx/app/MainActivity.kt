@@ -274,6 +274,38 @@ private fun loadSipLog(context: Context): List<Person> {
     } catch (_: Exception) { emptyList() }
 }
 
+/* Writes one SIP call into our own history. Kept top-level (not an Activity method) so the
+   engine can still log a call when Android destroyed the Activity in the background — that
+   was the reason the last number sometimes never appeared in the call log. */
+internal fun appendSipLog(context: Context, number: String, name: String, incoming: Boolean, answered: Boolean, durationSec: Long) {
+    val clean = number.filter { it.isDigit() || it == '+' }
+    if (clean.isBlank()) return
+    try {
+        val prefs = context.getSharedPreferences("callerx", Context.MODE_PRIVATE)
+        val arr = JSONArray(prefs.getString("sip_log", "[]") ?: "[]")
+        val o = JSONObject()
+        o.put("number", clean)
+        o.put("name", name.ifBlank { clean })
+        o.put("ts", System.currentTimeMillis())
+        o.put("type", if (!incoming) CallLog.Calls.OUTGOING_TYPE else if (answered) CallLog.Calls.INCOMING_TYPE else CallLog.Calls.MISSED_TYPE)
+        o.put("dur", durationSec.coerceAtLeast(0L))
+        arr.put(o)
+        val trimmed = JSONArray()
+        for (i in maxOf(0, arr.length() - 300) until arr.length()) trimmed.put(arr.get(i))
+        prefs.edit().putString("sip_log", trimmed.toString()).apply()
+    } catch (_: Exception) { }
+}
+
+/** Human label of a SIP account from its `user@domain` key (used by call notices). */
+internal fun sipAccountLabel(context: Context, accountKey: String): String {
+    if (accountKey.isBlank()) return ""
+    return try {
+        loadSipAccounts(context).firstOrNull {
+            "${it.user.trim()}@${it.domain.trim()}".equals(accountKey.trim(), ignoreCase = true)
+        }?.let { acc -> listOf(acc.displayName, acc.name, acc.user).firstOrNull { it.isNotBlank() } }.orEmpty()
+    } catch (_: Exception) { "" }
+}
+
 /* Merge the system call log with our SIP history, newest first, without duplicate rows. */
 private fun mergeCallLogs(system: List<Person>, sip: List<Person>): List<Person> {
     val combined = mutableListOf<Person>()
@@ -527,6 +559,17 @@ object SipEngine {
     /* Missed-call auto-reply bookkeeping (item: voicemail / auto-SMS). */
     private var incomingCallerNumber = ""
     private var incomingAccountKey = ""
+    /* "user@domain" of the account the current call belongs to, plus its display label. */
+    private var activeAccountKey = ""
+    private var activeAccountLabel = ""
+    private var incomingAccountLabel = ""
+    /* The number of the live SIP call, kept in the engine so the call log still gets it when
+       the Activity was destroyed while the call was running. */
+    private var activeSipNumber = ""
+    /* Mute is applied to the native audio stream only once it exists; remember the wish. */
+    private var muteWanted = false
+    /* Record file prepared before the call was created (the only reliable way in liblinphone). */
+    private var preRecordPath = ""
     private var incomingCallAnswered = false
     private var missedReplyDone = true
     private var regFailCount = 0
@@ -591,7 +634,12 @@ object SipEngine {
            resets the dialog (the call drops) and liblinphone is re-entered from the UI thread
            while its own signalling thread is busy — one of the ways a call used to die. */
         if (callActive) { refreshPending = true }
-        else try { core?.refreshRegisters() } catch (_: Exception) { }
+        else try {
+            /* Re-declare the network as reachable so liblinphone re-binds its SIP sockets to
+               the new Wi-Fi/mobile interface before registering again. */
+            try { core?.setNetworkReachable(true) } catch (_: Exception) { }
+            core?.refreshRegisters()
+        } catch (_: Exception) { }
     }
     private fun scheduleRefresh(delayMs: Long) {
         mainHandler.removeCallbacks(refreshRunnable)
@@ -636,6 +684,7 @@ object SipEngine {
             val c = Factory.instance().createCore(buildCoreConfig(soundsDir), null, ctx)
             core = c
             registerDeviceReceiver(ctx)   // re-route when a headset is plugged/unplugged
+            registerAudioDeviceCallback(ctx)  // USB-C/Bluetooth devices that appear late
             c.addListener(object : CoreListenerStub() {
                 override fun onMessagesReceived(core: Core, chatRoom: ChatRoom, messages: Array<out ChatMessage?>) {
                     try {
@@ -748,12 +797,17 @@ object SipEngine {
                                 }
                                 sipCallIncoming = true; sipCallLogged = false
                                 incomingCallerNumber = remoteNumber
-                                incomingAccountKey = try {
-                                    val local = call.callLog?.localAddress ?: call.toAddress
-                                    val u = local?.username.orEmpty()
-                                    val d = local?.domain.orEmpty()
-                                    if (u.isNotBlank() && d.isNotBlank()) "$u@$d" else ""
-                                } catch (_: Exception) { "" }
+                                activeSipNumber = remoteNumber
+                                incomingAccountKey = resolveCallAccountKey(call, core)
+                                val ctxNow = appContext
+                                val accLabel = if (ctxNow != null) sipAccountLabel(ctxNow, incomingAccountKey) else ""
+                                incomingAccountLabel = accLabel.ifBlank { incomingAccountKey.substringBefore("@") }
+                                activeAccountKey = incomingAccountKey
+                                activeAccountLabel = incomingAccountLabel
+                                /* The account that received the call is shown on the call screen
+                                   and in the notification, so several SIP lines stay distinguishable. */
+                                a?.activeCallSource = if (incomingAccountLabel.isNotBlank()) "SIP · $incomingAccountLabel" else "SIP VOIP · HD AUDIO"
+                                preRecordPath = ""
                                 incomingCallAnswered = false
                                 missedReplyDone = false
                                 callConnected = false
@@ -781,7 +835,7 @@ object SipEngine {
                                     unknownCaller -> {
                                         missedReplyDone = true
                                         try { call.decline(Reason.Busy) } catch (_: Exception) { }
-                                        showMissedCallNotification(remoteNumber, "Unknown caller")
+                                        showMissedCallNotification(remoteNumber, "Unknown caller", incomingAccountLabel)
                                         autoReplyToMissedCall(remoteNumber)
                                     }
                                     !applyForwarding(call, waiting) -> {
@@ -837,6 +891,7 @@ object SipEngine {
                                 }
                                 stopIncomingVibration()
                                 mainHandler.postDelayed({ routeAudio(a?.speaker ?: speakerPreferred) }, 300)
+                                applyMuteToCalls()
                                 startCodecWatch()
                             }
                             Call.State.StreamsRunning -> {
@@ -861,6 +916,8 @@ object SipEngine {
                                 acquireCallLocks()
                                 acquireAudioFocus()
                                 mainHandler.postDelayed({ routeAudio(a?.speaker ?: speakerPreferred) }, 150)
+                                applyMuteToCalls()
+                                startPreparedRecording()
                                 maybeAutoRecord()
                             }
                             Call.State.End, Call.State.Released, Call.State.Error -> {
@@ -869,18 +926,30 @@ object SipEngine {
                                 cancelForwardTimer()
                                 val startedTs = callStartedAt.takeIf { it > 0L } ?: callStartedAtMirror.takeIf { it > 0L } ?: a?.callStartedAt ?: 0L
                                 val wasConnected = callConnected || (a?.callConnected == true)
-                                if (!sipCallLogged && a != null) {
+                                /* Logged from the engine, not from the Activity: on MIUI/HyperOS the
+                                   Activity is often destroyed while a SIP call runs in the
+                                   foreground service, and then the last number never reached the
+                                   call log. The call object and the engine mirror always know it. */
+                                if (!sipCallLogged) {
+                                    val callNowNumber = try { call.remoteAddress?.username.orEmpty() } catch (_: Exception) { "" }
+                                    val logNumber = (a?.activeNumber ?: "").ifBlank { activeSipNumber }.ifBlank { callNowNumber }
+                                    val logName = (a?.activeCallName ?: "").ifBlank { contactNameFor(logNumber) }
                                     val dur = if (startedTs > 0L) ((System.currentTimeMillis() - startedTs) / 1000L).coerceAtLeast(0L) else 0L
                                     if (wasConnected) {
-                                        captureCallQuality(a.activeNumber, a.activeCallName)
-                                        mainHandler.postDelayed({ a.refreshSipBalance(force = true) }, 1500L)
+                                        captureCallQuality(logNumber, logName)
+                                        if (a != null) mainHandler.postDelayed({ a.refreshSipBalance(force = true) }, 1500L)
                                     }
-                                    a.logSipCall(a.activeNumber, a.activeCallName, sipCallIncoming, wasConnected, dur)
+                                    val logCtx = appContext
+                                    if (logCtx != null && logNumber.isNotBlank()) {
+                                        appendSipLog(logCtx, logNumber, logName, sipCallIncoming, wasConnected, dur)
+                                    }
                                     sipCallLogged = true
+                                    /* Make the open Activity show the new row immediately. */
+                                    CallBridge.activity?.let { act -> act.resumeTick = act.resumeTick + 1 }
                                 }
                                 if (sipCallIncoming && !incomingCallAnswered && !missedReplyDone) {
                                     missedReplyDone = true
-                                    if (incomingCallerNumber.isNotBlank()) showMissedCallNotification(incomingCallerNumber, a?.activeCallName.orEmpty())
+                                    if (incomingCallerNumber.isNotBlank()) showMissedCallNotification(incomingCallerNumber, a?.activeCallName.orEmpty(), incomingAccountLabel)
                                     autoReplyToMissedCall(incomingCallerNumber)
                                 }
                                 callStartedAt = 0L
@@ -888,6 +957,13 @@ object SipEngine {
                                 callConnected = false
                                 connectedVibrationFired = false
                                 if (a != null) { a.callStartedAt = 0L; a.recording = false; a.callConnected = false; a.videoActive = false }
+                                /* Do not leave the microphone globally muted for the next call. */
+                                if (!hasAnySipCall()) {
+                                    muteWanted = false
+                                    try { core?.isMicEnabled = true } catch (_: Exception) { }
+                                    if (a != null) a.muted = false
+                                }
+                                preRecordPath = ""
                                 FlipToSilenceDetector.stop()
                                 stopCodecWatch()
                                 scheduleReleaseCallLocks()
@@ -968,6 +1044,8 @@ object SipEngine {
         /* Stopping the Core with a call up terminates the call and re-enters liblinphone from
            the service's onDestroy — never do that while a call is in progress. */
         if (callActive) return
+        try { audioDeviceCallback?.let { cb -> appContext?.getSystemService(AudioManager::class.java)?.unregisterAudioDeviceCallback(cb) } } catch (_: Exception) { }
+        audioDeviceCallback = null
         try { appContext?.getSystemService(ConnectivityManager::class.java)?.unregisterNetworkCallback(netCallback) } catch (_: Exception) { }
         try { appContext?.let { ProximityScreenController.update(it, inActiveCall = false, speakerOn = false) } } catch (_: Exception) { }
         stopInCallSampler()
@@ -1140,7 +1218,8 @@ object SipEngine {
     fun bluetoothConnected(): Boolean = try {
         val am = appContext?.getSystemService(AudioManager::class.java) ?: return false
         am.getDevices(AudioManager.GET_DEVICES_OUTPUTS).any {
-            it.type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO || it.type == AudioDeviceInfo.TYPE_BLUETOOTH_A2DP
+            it.type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO || it.type == AudioDeviceInfo.TYPE_BLUETOOTH_A2DP ||
+                it.type == AudioDeviceInfo.TYPE_BLE_HEADSET
         }
     } catch (_: Exception) { false }
 
@@ -1268,14 +1347,20 @@ object SipEngine {
         types.filter { it in EXTERNAL_ROUTE_TYPES }.sorted().joinToString("|")
     } catch (_: Exception) { "" }
 
-    /** Friendly name for the plugged-in device, used by the toast. */
+    /** Friendly name for the plugged-in device, used by the toast and by auto-routing. */
     fun externalRouteLabel(): String = try {
         val am = appContext?.getSystemService(AudioManager::class.java) ?: return ""
-        val types = if (Build.VERSION.SDK_INT >= 31) {
-            try { am.availableCommunicationDevices.map { it.type } } catch (_: Exception) { emptyList() }
-        } else emptyList()
+        /* getDevices() works on every API level; availableCommunicationDevices() is API 31+
+           and sometimes lags a second behind a headset that was just plugged in. */
+        val types = buildSet {
+            try { am.getDevices(AudioManager.GET_DEVICES_OUTPUTS).forEach { add(it.type) } } catch (_: Exception) { }
+            if (Build.VERSION.SDK_INT >= 31) {
+                try { am.availableCommunicationDevices.forEach { add(it.type) } } catch (_: Exception) { }
+            }
+        }
         when {
-            AudioDeviceInfo.TYPE_BLUETOOTH_SCO in types || AudioDeviceInfo.TYPE_HEARING_AID in types -> "Bluetooth headset"
+            AudioDeviceInfo.TYPE_BLUETOOTH_SCO in types || AudioDeviceInfo.TYPE_HEARING_AID in types ||
+                AudioDeviceInfo.TYPE_BLE_HEADSET in types -> "Bluetooth headset"
             AudioDeviceInfo.TYPE_USB_HEADSET in types || AudioDeviceInfo.TYPE_USB_DEVICE in types || AudioDeviceInfo.TYPE_USB_ACCESSORY in types -> "USB-C headset"
             AudioDeviceInfo.TYPE_WIRED_HEADSET in types || AudioDeviceInfo.TYPE_WIRED_HEADPHONES in types ||
                 AudioDeviceInfo.TYPE_LINE_ANALOG in types || AudioDeviceInfo.TYPE_AUX_LINE in types -> "Wired headset"
@@ -1312,8 +1397,7 @@ object SipEngine {
 
     fun routeAudio(preferSpeaker: Boolean) {
         /* A headset that appears mid-call takes the audio back from the speaker unless the user
-           explicitly pressed Speaker after the headset was connected. This is what other dialers
-           do, and it fixes "headset detected but sound stayed on the phone speaker". */
+           explicitly pressed Speaker after the headset was connected. */
         var prefer = preferSpeaker
         if (prefer && !speakerChosenByUser && externalRouteLabel().isNotBlank()) {
             prefer = false
@@ -1323,96 +1407,110 @@ object SipEngine {
         val ctx = appContext ?: return
         val c = core
         try {
-            val am = ctx.getSystemService(AudioManager::class.java) ?: return
+            val am = ctx.getSystemService(AudioManager::class.java)
             val choice = when {
                 headsetOnly() -> "auto"        // never fall back to the loudspeaker
                 prefer -> "speaker"
                 else -> forcedRoute()
             }
 
-            /* The route poller calls this every 1.5 s. Re-applying a route that did not change
-               restarts the audio HAL (setCommunicationDevice) AND liblinphone's own audio
-               stream (outputAudioDevice) on every tick, and every apply also queued three more
-               delayed re-applies — a self-feeding chain of audio restarts during the call.
-               That is what made SIP calls die mid-call. Now the route is only touched when the
-               device set, the user choice or the speaker state really changed. */
-            val target = if (Build.VERSION.SDK_INT >= 31) communicationTarget(am, choice) else null
+            /* The same route is re-checked every 1.5 s. Re-assigning the same liblinphone
+               device restarts its audio stream, so only a real change is applied. */
             val signature = buildString {
                 append(choice).append('|').append(prefer).append('|').append(headsetOnly()).append('|')
-                append(target?.type ?: -1).append('|')
-                /* currentRouteSignature covers API < 31 too, where availableCommunicationDevices
-                   does not exist, so plug/unplug is still noticed there. */
                 append(currentRouteSignature())
             }
-            if (callActive) {
-                if (signature == routeApplySignature) {
-                    /* Same route: only make sure liblinphone did not silently fall back. */
-                    routeLinphoneDevices(choice, c)
-                    return
-                }
-                routeApplySignature = signature
-                appliedLibDevice = ""
+            if (callActive && signature == routeApplySignature) {
+                routeLinphoneDevices(choice, c, force = false)
+                return
             }
+            routeApplySignature = signature
+            appliedLibDevice = ""
 
-            if (am.mode != AudioManager.MODE_IN_COMMUNICATION) {
+            if (am != null && am.mode != AudioManager.MODE_IN_COMMUNICATION) {
                 try { am.mode = AudioManager.MODE_IN_COMMUNICATION } catch (_: Exception) { }
             }
 
-            if (Build.VERSION.SDK_INT >= 31) {
-                if (target != null) try { am.setCommunicationDevice(target) } catch (_: Exception) { }
-                try { am.isSpeakerphoneOn = choice == "speaker" } catch (_: Exception) { }
-                headsetActive = choice == "bluetooth" || choice == "wired" ||
-                    (choice == "auto" && (target?.type ?: 0) in EXTERNAL_ROUTE_TYPES)
-                /* Attach order is not guaranteed (USB-C headsets especially): re-apply the route
-                   a few times so a headset that appears 0.3–2 s after the call still wins.
-                   Previous re-applies are cancelled first so they cannot pile up. */
-                cancelRouteReapplies()
-                listOf(250L, 800L, 1600L).forEach { delayMs ->
+            /* Routing is owned by liblinphone (exactly like the Linphone app): its Android
+               sound card picks the communication device and starts/stops Bluetooth SCO itself.
+               The app used to call AudioManager.setCommunicationDevice() with the earpiece in
+               "auto" mode and speakerphone off, which overrode the SDK — that is why wired and
+               Bluetooth headsets stayed silent while the phone earpiece worked. */
+            val handled = routeLinphoneDevices(choice, c, force = true)
+            /* Only if liblinphone cannot see the device (some OEM audio HALs) fall back to
+               AudioManager — and only for a real external device, never for the earpiece. */
+            if (!handled && am != null) applyAudioManagerRoute(am, choice)
+
+            headsetActive = when (choice) {
+                "bluetooth", "wired", "usb" -> true
+                "speaker", "earpiece" -> false
+                else -> externalRouteLabel().isNotBlank()
+            }
+
+            /* A headset can appear 0.3–2.4 s after the call starts. Re-apply only when the
+               device actually changed, never the same one (that is what killed calls before). */
+            cancelRouteReapplies()
+            if (callActive) {
+                listOf(400L, 1200L, 2400L).forEach { delayMs ->
                     val r = Runnable {
-                        try {
-                            if (!callActive) return@Runnable
-                            val fresh = communicationTarget(am, choice)
-                            if (fresh != null && am.communicationDevice?.type != fresh.type) am.setCommunicationDevice(fresh)
-                        } catch (_: Exception) { }
+                        if (!callActive) return@Runnable
+                        val wanted = wantedDeviceTypeName(choice)
+                        val current = try { liveCall()?.outputAudioDevice?.type?.name ?: "" } catch (_: Exception) { "" }
+                        if (wanted.isNotBlank() && !current.contains(wanted, ignoreCase = true)) {
+                            appliedLibDevice = ""
+                            routeLinphoneDevices(choice, core, force = true)
+                        }
                     }
                     routeReapplies.add(r)
                     mainHandler.postDelayed(r, delayMs)
                 }
-                /* Some headsets only expose SCO after startBluetoothSco(), so verify and retry. */
-                if (choice == "bluetooth" || (choice == "auto" && bluetoothConnected() && choice != "earpiece")) {
-                    val sco = Runnable {
-                        try {
-                            val now = try { am.communicationDevice?.type } catch (_: Exception) { null }
-                            if (now != AudioDeviceInfo.TYPE_BLUETOOTH_SCO && callActive) {
-                                try { @Suppress("DEPRECATION") am.startBluetoothSco() } catch (_: Exception) { }
-                                val again = Runnable {
-                                    try {
-                                        val dev = am.availableCommunicationDevices.firstOrNull { it.type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO }
-                                        if (dev != null) am.setCommunicationDevice(dev)
-                                    } catch (_: Exception) { }
-                                }
-                                routeReapplies.add(again)
-                                mainHandler.postDelayed(again, 700)
-                            }
-                        } catch (_: Exception) { }
-                    }
-                    routeReapplies.add(sco)
-                    mainHandler.postDelayed(sco, 700)
-                }
-            } else {
-                val wired = try { am.isWiredHeadsetOn } catch (_: Exception) { false }
-                val wantBt = choice == "bluetooth" || (choice == "auto" && try { am.isBluetoothScoAvailableOffCall } catch (_: Exception) { false } && !preferSpeaker)
-                if (wantBt) { try { am.startBluetoothSco() } catch (_: Exception) { } } else { try { am.stopBluetoothSco() } catch (_: Exception) { } }
-                @Suppress("DEPRECATION")
-                try { am.isBluetoothScoOn = wantBt } catch (_: Exception) { }
-                try { am.isSpeakerphoneOn = choice == "speaker" } catch (_: Exception) { }
-                headsetActive = wantBt || (choice != "speaker" && wired)
             }
-
-            routeLinphoneDevices(choice, c)
             announceRouteIfChanged(ctx)
             updateProximityWakeLock()
         } catch (t: Throwable) { recordNonFatal("routeAudio", t) }
+    }
+
+    /** liblinphone device-type name we expect for a route choice ("" = leave it to the SDK). */
+    private fun wantedDeviceTypeName(choice: String): String = when (choice) {
+        "speaker" -> "Speaker"
+        "earpiece" -> "Earpiece"
+        "bluetooth" -> "Bluetooth"
+        "usb", "wired" -> "Headset"
+        else -> ""
+    }
+
+    private fun isExternalDeviceTypeName(name: String): Boolean =
+        listOf("Bluetooth", "Hearing", "Headset", "Headphone", "Usb", "USB", "Aux", "Line")
+            .any { name.contains(it, ignoreCase = true) }
+
+    /**
+     * Emergency fallback for ROMs where liblinphone does not enumerate a plugged-in headset.
+     * It never selects the earpiece/speaker in "auto" mode, so it cannot undo a working route.
+     */
+    @Suppress("DEPRECATION")
+    private fun applyAudioManagerRoute(am: AudioManager, choice: String) {
+        try {
+            if (Build.VERSION.SDK_INT >= 31) {
+                when (choice) {
+                    "speaker" -> communicationTarget(am, "speaker")?.let { dev -> try { am.setCommunicationDevice(dev) } catch (_: Exception) { } }
+                    "earpiece" -> communicationTarget(am, "earpiece")?.let { dev -> try { am.setCommunicationDevice(dev) } catch (_: Exception) { } }
+                    else -> {
+                        val ext = communicationTarget(am, "auto")?.takeIf { it.type in EXTERNAL_ROUTE_TYPES }
+                        if (ext != null) try { am.setCommunicationDevice(ext) } catch (_: Exception) { }
+                    }
+                }
+            } else {
+                val wantBt = choice == "bluetooth" || (choice == "auto" && bluetoothConnected())
+                if (wantBt) {
+                    try { am.startBluetoothSco() } catch (_: Exception) { }
+                    try { am.isBluetoothScoOn = true } catch (_: Exception) { }
+                } else if (choice == "speaker" || choice == "earpiece") {
+                    try { am.stopBluetoothSco() } catch (_: Exception) { }
+                    try { am.isBluetoothScoOn = false } catch (_: Exception) { }
+                    try { am.isSpeakerphoneOn = choice == "speaker" } catch (_: Exception) { }
+                }
+            }
+        } catch (_: Exception) { }
     }
 
     private var routeApplySignature = ""
@@ -1431,40 +1529,46 @@ object SipEngine {
         appliedLibDevice = ""
     }
 
-    private fun routeLinphoneDevices(choice: String, c: Core?) {
-        if (c == null) return
-        try {
-            val devices = c.audioDevices
+    /**
+     * Selects the output (and for headsets the input) device of the live call through
+     * liblinphone, like the official Linphone app does. Returns true when a device was set.
+     */
+    private fun routeLinphoneDevices(choice: String, c: Core?, force: Boolean = false): Boolean {
+        if (c == null) return false
+        return try {
+            val devices: List<AudioDevice> = try { c.audioDevices.toList() } catch (_: Exception) { emptyList() }
+            if (devices.isEmpty()) return false
             fun pick(vararg names: String): AudioDevice? =
                 devices.firstOrNull { d -> names.any { n -> d.type.name.contains(n, ignoreCase = true) } }
-            val bt = pick("Bluetooth", "Sco", "HearingAid")
-            val wired = pick("Headset", "Headphone", "USB", "Aux", "Line", "Wired")
-            /* A headset that Android reports but liblinphone does not list must NOT be replaced by
-               the earpiece — that is exactly how a USB-C headset ends up silent. In that case we
-               leave the whole routing to AudioManager and only remember the intent. */
-            val androidHeadset = externalRouteLabel().isNotBlank()
+            val bt = pick("Bluetooth", "HearingAid", "HearingAid", "Ble")
+            val wired = pick("Headset", "Headphone", "Wired", "Usb", "USB", "Aux", "Line")
+            val speaker = pick("Speaker")
+            val earpiece = pick("Earpiece")
             val target = when (choice) {
-                "speaker" -> pick("Speaker")
-                "earpiece" -> pick("Earpiece")
+                "speaker" -> speaker
+                "earpiece" -> earpiece
                 "bluetooth" -> bt
                 "usb", "wired" -> wired ?: bt
-                else -> when {
-                    bt != null -> bt
-                    wired != null -> wired
-                    androidHeadset -> return
-                    else -> pick("Earpiece")
-                }
-            }
-            if (target == null) return
-            /* Selecting the same liblinphone device again re-opens its audio stream. On a live
-               call that is a stream restart every 1.5 s, so only assign when it changed. */
+                /* auto: only a real headset is forced. With nothing plugged in the SDK default
+                   (earpiece) is left untouched instead of being overwritten by us. */
+                else -> bt ?: wired
+            } ?: return false
             val key = target.type.name
-            if (key == appliedLibDevice) return
+            if (!force && key == appliedLibDevice) return true
+            val call = liveCall()
+            val current = try { call?.outputAudioDevice?.type?.name ?: "" } catch (_: Exception) { "" }
+            if (current.equals(key, ignoreCase = true)) { appliedLibDevice = key; return true }
+            if (call != null) {
+                call.outputAudioDevice = target
+                if (isExternalDeviceTypeName(key)) {
+                    try { call.inputAudioDevice = target } catch (_: Exception) { }
+                }
+            } else {
+                try { c.outputAudioDevice = target } catch (_: Exception) { }
+            }
             appliedLibDevice = key
-            c.outputAudioDevice = target
-            val isHeadset = bt === target || wired === target
-            if (isHeadset) try { c.inputAudioDevice = target } catch (_: Exception) { }
-        } catch (t: Throwable) { recordNonFatal("routeLinphoneDevices", t) }
+            true
+        } catch (t: Throwable) { recordNonFatal("routeLinphoneDevices", t); false }
     }
 
     /** Rebuilds the running call's audio stream so a newly chosen device takes effect immediately. */
@@ -1517,6 +1621,31 @@ object SipEngine {
         try { mainHandler.removeCallbacks(routePoll) } catch (_: Exception) { }
     }
 
+    /* AudioDeviceCallback fires for USB-C and Bluetooth devices that the old
+       ACTION_HEADSET_PLUG broadcast never reports (Xiaomi/HyperOS and many others). */
+    private var audioDeviceCallback: AudioManager.AudioDeviceCallback? = null
+    private fun registerAudioDeviceCallback(ctx: Context) {
+        if (audioDeviceCallback != null) return
+        if (Build.VERSION.SDK_INT < 23) return
+        try {
+            val am = ctx.getSystemService(AudioManager::class.java) ?: return
+            val cb = object : AudioManager.AudioDeviceCallback() {
+                override fun onAudioDevicesAdded(addedDevices: Array<out AudioDeviceInfo>?) {
+                    mainHandler.postDelayed({
+                        if (callActive) { appliedLibDevice = ""; routeApplySignature = ""; routeAudio(currentSpeakerWanted()) }
+                    }, 350)
+                }
+                override fun onAudioDevicesRemoved(removedDevices: Array<out AudioDeviceInfo>?) {
+                    mainHandler.postDelayed({
+                        if (callActive) { appliedLibDevice = ""; routeApplySignature = ""; routeAudio(currentSpeakerWanted()) }
+                    }, 350)
+                }
+            }
+            am.registerAudioDeviceCallback(cb, mainHandler)
+            audioDeviceCallback = cb
+        } catch (_: Exception) { audioDeviceCallback = null }
+    }
+
     private var deviceReceiver: BroadcastReceiver? = null
     private fun registerDeviceReceiver(ctx: Context) {
         if (deviceReceiver != null) return
@@ -1537,6 +1666,32 @@ object SipEngine {
         } catch (_: Exception) { deviceReceiver = null }
     }
 
+    /** Applies the STUN/ICE settings immediately and re-registers every account. */
+    fun applyNetworkSettings() {
+        val ctx = appContext ?: return
+        val c = core ?: return
+        try {
+            (c.natPolicy ?: c.createNatPolicy())?.apply {
+                stunServer = stunServer(ctx)
+                isStunEnabled = true
+                isIceEnabled = iceEnabled(ctx)
+            }
+        } catch (_: Exception) { }
+        try { applyAccounts(ctx) } catch (_: Exception) { }
+        refreshNow()
+    }
+
+    /** Manual "re-register now" (SIP network screen / Settings). */
+    fun refreshNow() {
+        if (callActive) { refreshPending = true; return }
+        mainHandler.post {
+            try {
+                core?.setNetworkReachable(true)
+                core?.refreshRegisters()
+            } catch (_: Exception) { }
+        }
+    }
+
     fun applyAccounts(context: Context) {
         ensureStarted(context)
         val c = core ?: return
@@ -1546,11 +1701,13 @@ object SipEngine {
             accountRegStates.clear()
             val list = loadSipAccounts(context).filter { it.enabled }
             var default: Account? = null
+            val useIce = iceEnabled(context)
+            val stun = stunServer(context)
             val nat = try {
                 (c.natPolicy ?: c.createNatPolicy())?.apply {
                     isStunEnabled = true
-                    isIceEnabled = true
-                    stunServer = "stun.l.google.com:19302"
+                    isIceEnabled = useIce
+                    stunServer = stun
                 }
             } catch (_: Exception) { null }
             for (a in list) {
@@ -1560,7 +1717,14 @@ object SipEngine {
                 val identity = Factory.instance().createAddress("sip:${a.user}@${a.domain}") ?: continue
                 val secPrefs = context.getSharedPreferences("callerx", Context.MODE_PRIVATE)
                 val forceTls = secPrefs.getBoolean("setting:tls", false)
-                val transport = if (forceTls) "tls" else a.transport.lowercase().ifBlank { "udp" }
+                /* Settings → SIP network can force TCP for every account: several Wi-Fi
+                   networks silently drop SIP over UDP, which is why calls failed there. */
+                val transport = when {
+                    forceTls -> "tls"
+                    a.transport.equals("tls", ignoreCase = true) -> "tls"
+                    forceTcpEnabled(context) -> "tcp"
+                    else -> a.transport.lowercase().ifBlank { "udp" }
+                }
                 val port = a.port.trim().ifBlank { if (transport == "tls") "5061" else "5060" }
                 val serverStr = when {
                     a.proxy.isNotBlank() -> {
@@ -1572,14 +1736,16 @@ object SipEngine {
                 val server = Factory.instance().createAddress(serverStr) ?: continue
                 params.setIdentityAddress(identity)
                 params.setServerAddress(server)
-                params.setRegisterEnabled(a.autoBoot)
+                /* Every ENABLED account must stay registered, otherwise it can never receive
+                   an incoming call (multi-account: all lines online at the same time). */
+                params.setRegisterEnabled(a.enabled)
                 /* 120 s keeps mobile 4G+ CGNAT bindings warm so incoming INVITEs reach the phone. */
                 try { params.setExpires(120) } catch (_: Exception) { }
                 if (nat != null) try { params.natPolicy = nat } catch (_: Exception) { }
                 /* Media encryption is negotiated per call (see startSipCall / answerCall). */
                 val account = c.createAccount(params) ?: continue
                 accountRegStates["${a.user.trim()}@${a.domain.trim().lowercase(java.util.Locale.US)}"] =
-                    if (a.autoBoot) "progress" else "offline"
+                    if (a.enabled) "progress" else "offline"
                 account.addListener(object : AccountListenerStub() {
                     override fun onMessageWaitingIndicationChanged(account: Account, mwi: MessageWaitingIndication) {
                         try {
@@ -1626,24 +1792,47 @@ object SipEngine {
         return dir
     }
 
+    /* Settings → SIP network: NAT traversal that works behind CGNAT and abroad.
+       A STUN server is required for the public address in the SDP; ICE is what makes the
+       media path work when the provider or the local router changes ports. */
+    private fun stunServer(ctx: Context): String {
+        val stored = try {
+            ctx.getSharedPreferences("callerx", Context.MODE_PRIVATE).getString("setting:stunServer", "")?.trim().orEmpty()
+        } catch (_: Exception) { "" }
+        return stored.ifBlank { "stun.l.google.com:19302" }
+    }
+
+    private fun iceEnabled(ctx: Context): Boolean = try {
+        ctx.getSharedPreferences("callerx", Context.MODE_PRIVATE).getBoolean("setting:ice", true)
+    } catch (_: Exception) { true }
+
+    private fun forceTcpEnabled(ctx: Context): Boolean = try {
+        ctx.getSharedPreferences("callerx", Context.MODE_PRIVATE).getBoolean("setting:sipForceTcp", false)
+    } catch (_: Exception) { false }
+
     private fun buildCoreConfig(soundsDir: File): String? {
         return try {
             val ctx = appContext ?: return null
             val cfg = File(ctx.filesDir, "linphonerc")
             val ring = File(soundsDir, "ring.wav").absolutePath
             val ringback = File(soundsDir, "ringback.wav").absolutePath
+            val stun = stunServer(ctx)
+            val protocols = if (iceEnabled(ctx)) "stun,ice" else "stun"
             val lines = listOf(
                 "[net]",
                 "download_bw=0",
                 "upload_bw=0",
-                "mtu=1300",
-                "stun_server=stun.l.google.com:19302",
-                "protocols=stun,ice",
+                /* 1300-byte packets do not fit through PPPoE/VPN Wi-Fi links; 1200 is safe. */
+                "mtu=1200",
+                "stun_server=$stun",
+                "protocols=$protocols",
                 "nat_policy_ref=default_nat_policy",
                 "",
                 "[default_nat_policy]",
-                "protocols=stun,ice",
-                "stun_server=stun.l.google.com:19302",
+                "protocols=$protocols",
+                "stun_server=$stun",
+                "stun_enabled=1",
+                "ice_enabled=${if (iceEnabled(ctx)) 1 else 0}",
                 "",
                 "[sound]",
                 "ring=",              // CallerX plays the user's chosen ringtone (see startIncomingRingtone)
@@ -1830,6 +2019,29 @@ object SipEngine {
         } catch (_: Exception) { }
     }
 
+    /** Which SIP account a call belongs to: call log local address, then Request-URI, then default. */
+    private fun resolveCallAccountKey(call: Call, c: Core?): String {
+        fun keyOf(addr: org.linphone.core.Address?): String {
+            val u = addr?.username?.trim().orEmpty()
+            val d = addr?.domain?.trim().orEmpty()
+            return if (u.isNotBlank() && d.isNotBlank()) "$u@$d" else ""
+        }
+        try {
+            val fromLog = keyOf(call.callLog?.localAddress)
+            if (fromLog.isNotBlank()) return fromLog
+            val to = keyOf(call.toAddress)
+            if (to.isNotBlank()) {
+                val match = c?.accountList?.firstOrNull {
+                    it.params.identityAddress?.username.equals(call.toAddress?.username, ignoreCase = true)
+                }
+                return keyOf(match?.params?.identityAddress).ifBlank { to }
+            }
+            val def = keyOf(c?.defaultAccount?.params?.identityAddress)
+            if (def.isNotBlank()) return def
+        } catch (_: Exception) { }
+        return activeAccountKey
+    }
+
     private fun startIncomingVibration() {
         if (incomingVibrationOn) return
         val ctx = appContext ?: return
@@ -1918,6 +2130,16 @@ object SipEngine {
         return try {
             /* Optional: force a specific SIP account when several are registered. */
             val chosen = if (accountIndex >= 0) try { c.accountList.getOrNull(accountIndex) } catch (_: Exception) { null } else null
+            /* Remember which SIP line this call goes out on, so the call screen and the call
+               log can show it even when several accounts are registered. */
+            val accountForCall = (chosen ?: c.defaultAccount)?.params?.identityAddress
+            activeAccountKey = accountForCall?.let { "${it.username.orEmpty()}@${it.domain.orEmpty()}" }.orEmpty()
+            val labelCtx = a ?: appContext
+            activeAccountLabel = (if (labelCtx != null) sipAccountLabel(labelCtx, activeAccountKey) else "")
+                .ifBlank { accountForCall?.username.orEmpty() }
+            a?.activeCallSource = if (activeAccountLabel.isNotBlank()) "SIP · $activeAccountLabel" else "SIP VOIP · HD AUDIO"
+            activeSipNumber = clean
+            preRecordPath = ""
             val domain = (chosen ?: c.defaultAccount)?.params?.identityAddress?.domain.orEmpty()
             val target = if (clean.startsWith("sip:") || clean.contains("@")) clean else "sip:$clean@$domain"
             val address = c.interpretUrl(target)
@@ -1955,6 +2177,7 @@ object SipEngine {
                 } catch (_: Throwable) { }
                 if (chosen != null) try { params.account = chosen } catch (_: Throwable) { }
                 if (encryptMedia) try { params.setMediaEncryption(MediaEncryption.SRTP) } catch (_: Throwable) { }
+                prepareRecordingForNewCall(clean, name, params)
                 if (lowBw) try { params.setLowBandwidthEnabled(true) } catch (_: Throwable) { }
             }
             val call = if (params != null) {
@@ -2061,11 +2284,19 @@ object SipEngine {
             val c = core ?: return
             val call = c.currentCall ?: return
             val encryptMedia = appContext?.getSharedPreferences("callerx", Context.MODE_PRIVATE)?.getBoolean("setting:srtp", false) ?: false
+            /* Prepare the recording file before the media session exists — the only reliable
+               way to record an incoming call with liblinphone. */
+            val wantsRecording = shouldAutoRecord(activeSipNumber.ifBlank { call.remoteAddress?.username.orEmpty() })
             var answered = false
-            if (encryptMedia) {
+            if (encryptMedia || wantsRecording) {
                 val params = try { c.createCallParams(call) } catch (_: Exception) { null }
                 if (params != null) {
-                    try { params.setMediaEncryption(MediaEncryption.SRTP) } catch (_: Exception) { }
+                    if (encryptMedia) try { params.setMediaEncryption(MediaEncryption.SRTP) } catch (_: Exception) { }
+                    if (wantsRecording) prepareRecordingForNewCall(
+                        activeSipNumber.ifBlank { call.remoteAddress?.username.orEmpty() },
+                        CallBridge.activity?.activeCallName.orEmpty(),
+                        params
+                    )
                     try { answered = call.acceptWithParams(params) == 0 } catch (_: Exception) { answered = false }
                 }
             }
@@ -2111,12 +2342,32 @@ object SipEngine {
         scheduleReleaseCallLocks()
     }
     fun toggleMute(muted: Boolean) {
+        muteWanted = muted
         CallBridge.activity?.muted = muted
         if (TelecomCallBridge.currentCall != null) { TelecomCallBridge.service?.setMuted(muted); showCallNotification(); return }
-        /* Only a live call may be touched: setting microphoneMuted on a call that is already
-           being released is a native fault, not a catchable exception. */
-        try { liveCall()?.microphoneMuted = muted } catch (t: Throwable) { recordNonFatal("toggleMute", t) }
+        applyMuteToCalls()
         showCallNotification()
+    }
+
+    /* liblinphone can only mute the microphone of an audio stream that already exists. On a
+       call that is still connecting (or right after a reINVITE/route change rebuilt the
+       stream) `call.microphoneMuted` was silently dropped, which is why pressing Mute did
+       nothing. The wish is remembered here and re-applied every time the streams come up. */
+    private fun applyMuteToCalls() {
+        val c = core ?: return
+        try {
+            c.calls.forEach { call ->
+                try {
+                    val st = call.state
+                    if (st == Call.State.StreamsRunning || st == Call.State.Connected ||
+                        st == Call.State.Paused || st == Call.State.Pausing || st == Call.State.Resuming
+                    ) call.microphoneMuted = muteWanted
+                    try { call.conference?.let { conf -> conf.microphoneMuted = muteWanted } } catch (_: Exception) { }
+                } catch (_: Throwable) { }
+            }
+            /* Belt and braces: this also covers a stream liblinphone is about to build. */
+            try { c.isMicEnabled = !muteWanted } catch (_: Throwable) { }
+        } catch (t: Throwable) { recordNonFatal("applyMuteToCalls", t) }
     }
     fun toggleHold(held: Boolean) {
         try {
@@ -2149,6 +2400,9 @@ object SipEngine {
     private var samplerRunning = false
     private var lastQualitySnapshot: List<Double>? = null
     private var lastSrtpName = ""
+    /* Live RTCP mirrors for the in-call quality meter (never read from Compose directly). */
+    private var lastJitterMsMirror = -1
+    private var lastLossPctMirror = -1f
 
     private val inCallSampler = object : Runnable {
         override fun run() {
@@ -2185,6 +2439,8 @@ object SipEngine {
         qualityMirror = -1f
         lastQualitySnapshot = null
         lastSrtpName = ""
+        lastJitterMsMirror = -1
+        lastLossPctMirror = -1f
         summaryMirror.value = emptyList()
     }
 
@@ -2205,6 +2461,8 @@ object SipEngine {
                 s.getDownloadBandwidth().toDouble(),
                 s.getUploadBandwidth().toDouble()
             )
+            lastJitterMsMirror = s.getReceiverInterarrivalJitter().toInt()
+            lastLossPctMirror = s.getReceiverLossRate().toFloat()
             lastSrtpName = try { s.getSrtpSuite()?.name ?: "" } catch (_: Exception) { "" }
         } catch (_: Exception) { }
     }
@@ -2225,7 +2483,11 @@ object SipEngine {
     /** Cached: never touches liblinphone from the UI thread. */
     fun callQuality(): Float = qualityMirror
     fun lastRttMs(): Int = (lastQualitySnapshot?.getOrNull(1)?.toInt() ?: -1)
+    fun lastJitterMs(): Int = lastJitterMsMirror
+    fun lastLossPct(): Float = lastLossPctMirror
     fun lastSrtpLabel(): String = lastSrtpName
+    /** Display label of the SIP account that carries the live call (blank for SIM calls). */
+    fun activeAccountName(): String = activeAccountLabel
 
     /* Mid-call parameter changes (record file, low-bandwidth fallback) each cost a reINVITE.
        Sending two of them at the same time — recording + codec watch — used to confuse the
@@ -2249,6 +2511,76 @@ object SipEngine {
         }
     }
 
+    /** Path of a new recording file. Created before the call so the file is actually used. */
+    private fun recordFilePath(name: String): String {
+        val ctx = appContext ?: return ""
+        return try {
+            val dir = File(ctx.filesDir, "recordings")
+            if (!dir.exists()) dir.mkdirs()
+            val safe = name.filter { it.isLetterOrDigit() }.ifBlank { "call" }.take(24)
+            File(dir, "${safe}_${System.currentTimeMillis()}.mkv").absolutePath
+        } catch (_: Exception) { "" }
+    }
+
+    /** Settings → Recording: which calls are recorded automatically. */
+    private fun shouldAutoRecord(number: String): Boolean {
+        val ctx = appContext ?: return false
+        return try {
+            val p = ctx.getSharedPreferences("callerx", Context.MODE_PRIVATE)
+            val mode = p.getInt("setting:autoRecordMode", if (p.getBoolean("setting:autoRecord", false)) 1 else 0)
+            when (mode) {
+                1 -> true // All calls
+                2 -> contactNameFor(number).isBlank() // Unknown callers only
+                3 -> {
+                    val norm = number.filter { it.isDigit() || it == '+' }
+                    norm.isNotBlank() && p.getBoolean("fav:$norm", false) // Favorites only
+                }
+                else -> false
+            }
+        } catch (_: Exception) { false }
+    }
+
+    /**
+     * Asks liblinphone to prepare the record file for the call that is being created.
+     * `MediaSession.startRecording()` only works when the record file was already present in
+     * the call parameters — a mid-call reINVITE is refused by many SIP providers, which is why
+     * the Record button used to flip on but never produced a file.
+     */
+    private fun prepareRecordingForNewCall(number: String, name: String, params: CallParams?) {
+        preRecordPath = ""
+        if (params == null || !shouldAutoRecord(number)) return
+        val path = recordFilePath(name.ifBlank { number })
+        if (path.isBlank()) return
+        try { params.recordFile = path; preRecordPath = path } catch (_: Exception) { preRecordPath = "" }
+    }
+
+    /** Starts a recording whose file was prepared before the call was created. */
+    private fun startPreparedRecording() {
+        val a = CallBridge.activity ?: return
+        if (a.recording) return
+        val path = preRecordPath
+        if (path.isBlank()) return
+        val call = liveCall() ?: return
+        try {
+            if (call.state != Call.State.StreamsRunning) return
+            call.startRecording()
+            a.recording = true
+            /* startRecording() is void in liblinphone: verify that a file really appears. */
+            mainHandler.postDelayed({
+                if (a.recording) {
+                    val f = File(path)
+                    if (!f.exists() || f.length() < 512) {
+                        a.recording = false
+                        a.errorMessage = "Call recording could not be started on this call. Check the microphone permission and try again."
+                    }
+                }
+            }, 2500L)
+        } catch (e: Exception) {
+            a.recording = false
+            a.errorMessage = "Recording failed: ${e.message ?: "unknown error"}"
+        }
+    }
+
     fun toggleCallRecording() {
         val a = CallBridge.activity
         val call = liveCall()
@@ -2257,6 +2589,8 @@ object SipEngine {
             if (a?.recording == true) {
                 try { call.stopRecording() } catch (_: Exception) { }
                 a.recording = false
+                /* Next press records into a fresh file (a reINVITE carries the new path). */
+                preRecordPath = ""
                 appContext?.let { ctx ->
                     if (CloudSyncHelper.autoSyncEnabled(ctx)) {
                         Thread { try { CloudSyncHelper.syncNow(ctx) } catch (_: Exception) { } }.start()
@@ -2267,25 +2601,39 @@ object SipEngine {
             /* Recording needs a negotiated media session; starting it while the call is still
                ringing (or already held) is a native error. */
             val state = try { call.state } catch (_: Exception) { null }
-            if (state != Call.State.StreamsRunning && state != Call.State.Connected) {
-                a?.errorMessage = "Recording can start once the call is connected."
+            if (state != Call.State.StreamsRunning) {
+                a?.errorMessage = "Recording can start once the call is fully connected — try again in a second."
                 return
             }
             val ctx = appContext ?: return
-            val dir = File(ctx.filesDir, "recordings")
-            if (!dir.exists()) dir.mkdirs()
-            val safe = (a?.activeCallName ?: "call").filter { it.isLetterOrDigit() }.ifBlank { "call" }
-            val path = File(dir, "${safe}_${System.currentTimeMillis()}.mkv").absolutePath
-            /* The record file goes into the call parameters; the update applies it to the live
-               session. If that is not possible right now, do not call startRecording() anyway
-               (liblinphone would have no file and record nothing / error out). */
-            val applied = updateCallParams(call) { p -> p.recordFile = path; true }
-            if (!applied) {
-                /* Some providers refuse a reINVITE mid-call. Try the plain API as a fallback. */
-                try { call.params?.let { p -> p.recordFile = path } } catch (_: Exception) { }
+            if (ContextCompat.checkSelfPermission(ctx, Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+                a?.errorMessage = "Microphone permission is required to record calls. Allow it in Android Settings → Apps → CallerX → Permissions."
+                return
+            }
+            if (preRecordPath.isBlank()) {
+                /* Manual recording on a call that was created without a record file: the only
+                   way is a reINVITE that carries it. Not every provider accepts one. */
+                val path = recordFilePath(a?.activeCallName ?: a?.activeNumber ?: "call")
+                if (path.isBlank()) { a?.errorMessage = "Could not create the recordings folder."; return }
+                val applied = updateCallParams(call) { p -> p.recordFile = path; true }
+                if (!applied) {
+                    a?.errorMessage = "This SIP provider refused the mid-call update needed for recording. Enable auto-record in Settings → Recording, which prepares the file before the call."
+                    return
+                }
+                preRecordPath = path
             }
             call.startRecording()
             if (a != null) a.recording = true
+            val path = preRecordPath
+            mainHandler.postDelayed({
+                if (a?.recording == true) {
+                    val f = File(path)
+                    if (!f.exists() || f.length() < 512) {
+                        a.recording = false
+                        a.errorMessage = "Recording did not start (no audio file was written). Check the microphone permission."
+                    }
+                }
+            }, 2500L)
         } catch (e: Exception) {
             a?.errorMessage = "Recording failed: ${e.message ?: "unknown error"}"
         }
@@ -2294,22 +2642,17 @@ object SipEngine {
     private fun maybeAutoRecord() {
         val a = CallBridge.activity ?: return
         if (a.recording) return
-        val ctx = appContext ?: return
-        val p = ctx.getSharedPreferences("callerx", Context.MODE_PRIVATE)
-        val mode = p.getInt("setting:autoRecordMode", if (p.getBoolean("setting:autoRecord", false)) 1 else 0)
-        val shouldRecord = when (mode) {
-            1 -> true // All calls
-            2 -> contactNameFor(a.activeNumber).isBlank() // Unknown callers only
-            3 -> {
-                val norm = a.activeNumber.filter { it.isDigit() || it == '+' }
-                norm.isNotBlank() && p.getBoolean("fav:$norm", false) // Favorites only
-            }
-            else -> false
-        }
-        if (shouldRecord) {
-            /* Give the media session a moment to settle before the reINVITE that adds the file. */
-            mainHandler.postDelayed({ if (callActive) toggleCallRecording() }, 900L)
-        }
+        val call = liveCall() ?: return
+        val number = a.activeNumber.ifBlank { activeSipNumber }
+        if (!shouldAutoRecord(number)) return
+        if (preRecordPath.isBlank()) preRecordPath = recordFilePath(a.activeCallName.ifBlank { number })
+        if (preRecordPath.isBlank()) return
+        /* Prefer the prepared file (no reINVITE). Fall back to preparing one now. */
+        mainHandler.postDelayed({
+            if (!callActive) return@postDelayed
+            startPreparedRecording()
+            if (CallBridge.activity?.recording != true) toggleCallRecording()
+        }, 700L)
     }
 
     /* ---------- SIP video calling ---------- */
@@ -2674,7 +3017,7 @@ object SipEngine {
         } catch (_: Exception) { }
     }
 
-    private fun showMissedCallNotification(number: String, name: String) {
+    private fun showMissedCallNotification(number: String, name: String, accountLabel: String = "") {
         val ctx = appContext ?: return
         try {
             ensureNotificationChannels(ctx)
@@ -2684,6 +3027,7 @@ object SipEngine {
             runCatching {
                 arr.put(org.json.JSONObject().apply {
                     put("number", number); put("name", name); put("ts", System.currentTimeMillis())
+                    if (accountLabel.isNotBlank()) put("account", accountLabel)
                 })
             }
             val recent = org.json.JSONArray()
@@ -2698,7 +3042,14 @@ object SipEngine {
             val builder = androidx.core.app.NotificationCompat.Builder(ctx, "callerx_missed")
                 .setSmallIcon(android.R.drawable.sym_call_missed)
                 .setContentTitle(if (count > 1) "$count missed calls" else "Missed call · ${name.ifBlank { number }}")
-                .setContentText(if (count > 1) "Last: ${name.ifBlank { number }} · $number" else number)
+                .setContentText(
+                    buildString {
+                        if (count > 1) append("Last: ${name.ifBlank { number }} · ")
+                        append(number)
+                        if (accountLabel.isNotBlank()) append(" · ").append(accountLabel)
+                    }
+                )
+                .setSubText(if (accountLabel.isNotBlank()) accountLabel else null)
                 .setContentIntent(pi)
                 .setAutoCancel(true)
                 .setNumber(count)
@@ -2721,14 +3072,25 @@ object SipEngine {
             }
             @Suppress("DEPRECATION")
             val builder = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) Notification.Builder(ctx, "callerx_call_v2") else Notification.Builder(ctx)
-            val title = (a?.activeCallName ?: "").ifBlank { a?.activeNumber ?: "" }.ifBlank { "CallerX call" }
+            val baseTitle = (a?.activeCallName ?: "").ifBlank { a?.activeNumber ?: "" }.ifBlank { "CallerX call" }
+            val ringing = lastCallState == "Incoming SIP call" && !callConnected && !(a?.callConnected == true)
+            val title = if (ringing) "Incoming · $baseTitle" else baseTitle
+            val accountLabel = activeAccountLabel
             /* A chronometer makes the notification show a live mm:ss timer
                without re-posting it every second. */
             val startedAt = callStartedAt.takeIf { it > 0L } ?: a?.callStartedAt ?: 0L
             val inCall = callConnected || (a?.callConnected == true) || lastCallState == "In call" || lastCallState == "Connected"
             builder.setSmallIcon(android.R.drawable.stat_sys_phone_call)
                 .setContentTitle(title)
-                .setContentText("${a?.callState ?: lastCallState} · ${a?.activeCallSource ?: "SIP VOIP · HD AUDIO"}")
+                .setContentText(
+                    buildString {
+                        append(a?.callState ?: lastCallState)
+                        if (ringing && !a?.activeNumber.isNullOrBlank()) append(" · ").append(a?.activeNumber)
+                        val src = a?.activeCallSource ?: "SIP VOIP · HD AUDIO"
+                        if (src.isNotBlank()) append(" · ").append(src)
+                    }
+                )
+                .setSubText(if (accountLabel.isNotBlank()) accountLabel else null)
                 .setOngoing(true)
                 .setOnlyAlertOnce(true)
                 .setShowWhen(true)
@@ -3140,22 +3502,8 @@ class MainActivity : FragmentActivity() {
 
     /* SIP calls are stored in our own history, so a cleared keypad never loses the call. */
     fun logSipCall(number: String, name: String, incoming: Boolean, answered: Boolean, durationSec: Long) {
-        val clean = number.filter { it.isDigit() || it == '+' }
-        if (clean.isBlank()) return
-        try {
-            val arr = JSONArray(prefs().getString("sip_log", "[]") ?: "[]")
-            val o = JSONObject()
-            o.put("number", clean)
-            o.put("name", name.ifBlank { clean })
-            o.put("ts", System.currentTimeMillis())
-            o.put("type", if (!incoming) CallLog.Calls.OUTGOING_TYPE else if (answered) CallLog.Calls.INCOMING_TYPE else CallLog.Calls.MISSED_TYPE)
-            o.put("dur", durationSec.coerceAtLeast(0L))
-            arr.put(o)
-            val trimmed = JSONArray()
-            for (i in maxOf(0, arr.length() - 300) until arr.length()) trimmed.put(arr.get(i))
-            prefs().edit().putString("sip_log", trimmed.toString()).apply()
-            scheduleDataRefresh(80)
-        } catch (_: Exception) { }
+        appendSipLog(this, number, name, incoming, answered, durationSec)
+        scheduleDataRefresh(80)
     }
 
     /* ---------- SIP reliability: engine runs in the foreground service ---------- */
@@ -4065,6 +4413,14 @@ class MainActivity : FragmentActivity() {
     fun applyAccounts() {
         SipEngine.applyAccounts(this)
     }
+    /** Settings → SIP network: save + apply STUN/ICE/TCP and re-register every account. */
+    fun applyNetworkSettings() {
+        SipEngine.applyNetworkSettings()
+        accountsTick++
+    }
+    fun refreshSipRegistrations() {
+        SipEngine.refreshNow()
+    }
 
     /* ---------- Cellular calls ---------- */
     fun startCellCall(number: String, simSlot: Int) {
@@ -4707,6 +5063,7 @@ private fun CallerXApp(activity: MainActivity) {
             screen == "analytics" -> screen = analyticsReturnTo
             screen == "routing" || screen == "blf" || screen == "sip_logs" -> screen = "settings"
             screen == "sip" || screen == "blocked" || screen == "theme" || screen == "profile" || screen == "speeddial" || screen == "recordings" || screen == "forwarding" || screen == "quality" -> screen = "settings"
+            screen == "network" -> screen = "sip"
             screen == "settings" -> goHome("Calls")
             screen == "contact" -> { selected = null; goHome(tab) }
             screen == "dialer" -> goHome("Calls")
@@ -4928,7 +5285,10 @@ private fun CallerXApp(activity: MainActivity) {
                     )
                 },
                 onRefreshBalance = { acc -> activity.refreshSipBalance(acc, force = true) },
-                onOpenPortal = { acc -> portalWebAccount = acc })
+                onOpenPortal = { acc -> portalWebAccount = acc },
+                onNetwork = { screen = "network" })
+        } else if (screen == "network") {
+            SipNetworkScreen(activity, onBack = { screen = "sip" })
         } else if (screen == "sipform") {
             SipFormScreen(activity, sipFormIndex, onBack = { screen = "sip" },
                 onSave = { entry, idx, portalCfg ->
@@ -7029,6 +7389,18 @@ private fun NativeCallScreen(
                         }
                     }
 
+                    /* Live SIP quality — measured locally from the provider's RTP/RTCP */
+                    if (!isCell && isConnected) {
+                        CallQualityChip(
+                            quality = quality,
+                            rttMs = rttMs,
+                            jitterMs = SipEngine.lastJitterMs(),
+                            lossPct = SipEngine.lastLossPct(),
+                            idleColor = textVar,
+                            bg = surfaceVar
+                        )
+                    }
+
                     /* Recording Pill */
                     if (activity.recording) {
                         Surface(
@@ -7861,6 +8233,16 @@ private fun NativeCallScreen(
                         SonicTelemetryCell(lx("Audio", "অডিও"), codecText, surfaceVar, textVar, textPrimary, Modifier.weight(1f))
                         SonicTelemetryCell(lx("Quality", "মান"), qualText, surfaceVar, textVar, textPrimary, Modifier.weight(1f))
                     }
+                    if (!isCell) {
+                        Row(Modifier.fillMaxWidth().padding(top = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            val jitter = SipEngine.lastJitterMs()
+                            val loss = SipEngine.lastLossPct()
+                            val account = SipEngine.activeAccountName().ifBlank { "SIP" }
+                            SonicTelemetryCell(lx("Jitter", "জিটার"), if (jitter >= 0) "$jitter ms" else "--", surfaceVar, textVar, textPrimary, Modifier.weight(1f))
+                            SonicTelemetryCell(lx("Packet loss", "প্যাকেট লস"), if (loss >= 0f) String.format(java.util.Locale.US, "%.1f%%", loss) else "--", surfaceVar, textVar, if (loss > 3f) red else textPrimary, Modifier.weight(1f))
+                            SonicTelemetryCell(lx("Account", "অ্যাকাউন্ট"), account, surfaceVar, textVar, textPrimary, Modifier.weight(1f))
+                        }
+                    }
                 }
             }
         }
@@ -8044,6 +8426,75 @@ private fun SonicControlBtn(
             maxLines = 1,
             overflow = TextOverflow.Ellipsis
         )
+    }
+}
+
+/**
+ * Compact network-quality meter shown during a SIP call. Bars + label come from liblinphone's
+ * real-time quality rating (RTP/RTCP), the ms / % values from the measured audio statistics.
+ */
+@Composable
+private fun CallQualityChip(
+    quality: Float,
+    rttMs: Int,
+    jitterMs: Int,
+    lossPct: Float,
+    idleColor: Color,
+    bg: Color
+) {
+    val bars = when {
+        quality < 0f -> 0
+        quality >= 4f -> 5
+        quality >= 3f -> 4
+        quality >= 2f -> 3
+        quality >= 1f -> 2
+        else -> 1
+    }
+    val good = Color(0xFF1E9E62)
+    val fair = Color(0xFFD97706)
+    val poor = Color(0xFFD64545)
+    val tint = when {
+        bars >= 4 -> good
+        bars == 3 -> fair
+        bars in 1..2 -> poor
+        else -> idleColor
+    }
+    val label = when {
+        quality < 0f -> lx("Measuring…", "মাপা হচ্ছে…")
+        bars >= 4 -> lx("Excellent", "দুর্দান্ত")
+        bars == 3 -> lx("Good", "ভালো")
+        bars == 2 -> lx("Fair", "মাঝারি")
+        else -> lx("Poor", "দুর্বল")
+    }
+    Surface(shape = RoundedCornerShape(999.dp), color = bg) {
+        Row(
+            Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(5.dp)
+        ) {
+            Row(
+                Modifier.height(13.dp),
+                verticalAlignment = Alignment.Bottom,
+                horizontalArrangement = Arrangement.spacedBy(2.dp)
+            ) {
+                for (i in 1..5) {
+                    Box(
+                        Modifier
+                            .width(2.6.dp)
+                            .height((3 + i * 2).dp)
+                            .clip(RoundedCornerShape(1.5.dp))
+                            .background(if (i <= bars) tint else tint.copy(alpha = 0.22f))
+                    )
+                }
+            }
+            Text(label, color = tint, fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold)
+            if (rttMs >= 0) Text("· $rttMs ms", color = idleColor, fontSize = 10.5.sp, fontWeight = FontWeight.Medium)
+            if (lossPct > 0.05f) {
+                Text("· ${String.format(java.util.Locale.US, "%.1f", lossPct)}%", color = if (lossPct > 3f) poor else idleColor, fontSize = 10.5.sp, fontWeight = FontWeight.Medium)
+            } else if (jitterMs > 0) {
+                Text("· ${jitterMs} ms jitter", color = idleColor, fontSize = 10.5.sp, fontWeight = FontWeight.Medium)
+            }
+        }
     }
 }
 
@@ -8328,6 +8779,184 @@ private fun AppLinkRow(tint: Color, icon: ImageVector, label: String, onClick: (
 
 
 /* ---------- SIP accounts ---------- */
+/* ---------- SIP network & NAT (fixes calls on Wi-Fi and from abroad) ---------- */
+private fun localIpSummary(): String {
+    val sb = StringBuilder()
+    try {
+        java.net.NetworkInterface.getNetworkInterfaces()?.toList()
+            ?.filter { it.isUp && !it.isLoopback }
+            ?.forEach { nif ->
+                val addrs = try { nif.inetAddresses.toList() } catch (_: Exception) { emptyList() }
+                    .filter { !it.isLoopbackAddress && it is java.net.Inet4Address }
+                if (addrs.isNotEmpty()) {
+                    sb.append(nif.name).append(": ")
+                        .append(addrs.joinToString(", ") { it.hostAddress ?: "" })
+                        .append('\n')
+                }
+            }
+    } catch (_: Exception) { }
+    return sb.toString().trim().ifBlank { "No IPv4 interface found" }
+}
+
+@Composable
+private fun SipNetworkScreen(activity: MainActivity, onBack: () -> Unit) {
+    val ctx = LocalContext.current
+    val prefs = remember { ctx.getSharedPreferences("callerx", Context.MODE_PRIVATE) }
+    var stun by remember { mutableStateOf(prefs.getString("setting:stunServer", "") ?: "") }
+    var ice by remember { mutableStateOf(prefs.getBoolean("setting:ice", true)) }
+    var tcp by remember { mutableStateOf(prefs.getBoolean("setting:sipForceTcp", false)) }
+    var reload by remember { mutableStateOf(0) }
+    var localIps by remember { mutableStateOf("Checking…") }
+    var dns by remember { mutableStateOf<Map<String, String>>(emptyMap()) }
+    val accounts = remember(activity.accountsTick, reload) { activity.accountsList().filter { it.enabled } }
+    val surface = MaterialTheme.colorScheme.surface
+    val textPrimary = MaterialTheme.colorScheme.onSurface
+    val textVar = MaterialTheme.colorScheme.onSurfaceVariant
+    val outline = MaterialTheme.colorScheme.outlineVariant
+
+    LaunchedEffect(reload, accounts) {
+        localIps = withContext(Dispatchers.IO) { localIpSummary() }
+        dns = withContext(Dispatchers.IO) {
+            accounts.associate { acc ->
+                val host = acc.domain.trim().substringBefore(":").substringBefore(";").substringAfter("//")
+                val ip = try {
+                    java.net.InetAddress.getAllByName(host).take(3)
+                        .joinToString("\n") { it.hostAddress ?: "" }
+                } catch (e: Exception) {
+                    "DNS failed: ${e.message ?: "unknown error"}"
+                }
+                "${acc.user.trim()}@${acc.domain.trim()}" to ip
+            }
+        }
+    }
+
+    Column(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
+        TopBar(lx("SIP network & NAT", "SIP নেটওয়ার্ক ও NAT"), onBack)
+        Column(
+            Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            Card(shape = RoundedCornerShape(22.dp), colors = CardDefaults.cardColors(containerColor = surface)) {
+                Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Text(lx("NAT traversal", "NAT ট্রাভার্সাল"), fontSize = 16.sp, fontWeight = FontWeight.Bold, color = textPrimary)
+                    Text(
+                        lx(
+                            "These settings decide whether media can reach your phone behind a router, CGNAT or when you are outside Bangladesh. A STUN server publishes your real public address; ICE finds a working media path. If SIP calls fail on a Wi-Fi network but work on mobile data, enable Force TCP.",
+                            "এই সেটিংস ঠিক করে রাউটার/CGNAT-এর পেছনে বা বাংলাদেশের বাইরে থেকে কলের অডিও আসতে পারবে কি না। STUN সার্ভার আপনার পাবলিক ঠিকানা দেয়, ICE কাজ করা মিডিয়া পথ খুঁজে নেয়। কোনো Wi-Fi-তে কল না হলে কিন্তু মোবাইল ডেটায় হলে Force TCP চালু করুন।"
+                        ),
+                        fontSize = 12.sp, color = textVar, lineHeight = 17.sp
+                    )
+                    OutlinedTextField(
+                        value = stun,
+                        onValueChange = { stun = it },
+                        modifier = Modifier.fillMaxWidth(),
+                        label = { Text("STUN server", fontSize = 12.sp) },
+                        placeholder = { Text("stun.l.google.com:19302", fontSize = 13.sp) },
+                        singleLine = true,
+                        shape = RoundedCornerShape(14.dp)
+                    )
+                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                        Column(Modifier.weight(1f)) {
+                            Text(lx("ICE (NAT traversal)", "ICE (NAT ট্রাভার্সাল)"), fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = textPrimary)
+                            Text(lx("Recommended · finds a path through routers and CGNAT", "প্রস্তাবিত · রাউটার ও CGNAT পেরিয়ে অডিও পথ খোঁজে"), fontSize = 11.sp, color = textVar)
+                        }
+                        Switch(checked = ice, onCheckedChange = { ice = it }, colors = SwitchDefaults.colors(checkedTrackColor = MaterialTheme.colorScheme.primary))
+                    }
+                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                        Column(Modifier.weight(1f)) {
+                            Text(lx("Force TCP for SIP", "SIP-এর জন্য TCP বাধ্যতামূলক"), fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = textPrimary)
+                            Text(lx("Use when UDP port 5060 is blocked on a Wi-Fi network", "Wi-Fi-তে UDP পোর্ট 5060 ব্লক থাকলে ব্যবহার করুন"), fontSize = 11.sp, color = textVar)
+                        }
+                        Switch(checked = tcp, onCheckedChange = { tcp = it }, colors = SwitchDefaults.colors(checkedTrackColor = MaterialTheme.colorScheme.primary))
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Button(
+                            onClick = {
+                                prefs.edit()
+                                    .putString("setting:stunServer", stun.trim())
+                                    .putBoolean("setting:ice", ice)
+                                    .putBoolean("setting:sipForceTcp", tcp)
+                                    .apply()
+                                activity.applyNetworkSettings()
+                                reload++
+                                Toast.makeText(ctx, lx("Saved · re-registering all SIP accounts", "সেভ হয়েছে · সব SIP অ্যাকাউন্ট রি-রেজিস্টার হচ্ছে"), Toast.LENGTH_SHORT).show()
+                            },
+                            shape = RoundedCornerShape(50)
+                        ) { Text(lx("Save & re-register", "সেভ ও রি-রেজিস্টার"), fontSize = 13.sp) }
+                        OutlinedButton(
+                            onClick = { activity.refreshSipRegistrations(); reload++ },
+                            shape = RoundedCornerShape(50)
+                        ) { Text(lx("Re-register now", "এখনই রি-রেজিস্টার"), fontSize = 13.sp) }
+                    }
+                    TextButton(
+                        onClick = {
+                            stun = ""
+                            ice = true
+                            tcp = false
+                            prefs.edit().remove("setting:stunServer").putBoolean("setting:ice", true).putBoolean("setting:sipForceTcp", false).apply()
+                            activity.applyNetworkSettings()
+                            reload++
+                        },
+                        contentPadding = PaddingValues(0.dp)
+                    ) { Text(lx("Reset to defaults", "ডিফল্টে ফিরুন"), fontSize = 12.sp) }
+                }
+            }
+
+            Card(shape = RoundedCornerShape(22.dp), colors = CardDefaults.cardColors(containerColor = surface)) {
+                Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text(lx("This phone's network", "এই ফোনের নেটওয়ার্ক"), fontSize = 14.sp, fontWeight = FontWeight.Bold, color = textPrimary)
+                    Text("${activity.networkTypeLabel()} · ${localIps}", fontSize = 11.5.sp, color = textVar, fontFamily = FontFamily.Monospace)
+                }
+            }
+
+            Card(shape = RoundedCornerShape(22.dp), colors = CardDefaults.cardColors(containerColor = surface)) {
+                Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(lx("Accounts & DNS", "অ্যাকাউন্ট ও DNS"), fontSize = 14.sp, fontWeight = FontWeight.Bold, color = textPrimary)
+                    if (accounts.isEmpty()) {
+                        Text(lx("No enabled SIP account.", "কোনো চালু SIP অ্যাকাউন্ট নেই।"), fontSize = 12.sp, color = textVar)
+                    }
+                    accounts.forEach { acc ->
+                        val key = "${acc.user.trim()}@${acc.domain.trim()}"
+                        val st = SipEngine.accountStatus(acc.user, acc.domain)
+                        val stLabel = when (st) {
+                            "ok" -> lx("Online", "অনলাইন")
+                            "progress" -> lx("Registering…", "রেজিস্টার হচ্ছে…")
+                            "failed" -> lx("Failed", "ব্যর্থ")
+                            else -> lx("Offline", "অফলাইন")
+                        }
+                        val stColor = when (st) {
+                            "ok" -> Color(0xFF1E7E52)
+                            "progress" -> Color(0xFFD97706)
+                            "failed" -> Color(0xFFD64545)
+                            else -> textVar
+                        }
+                        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                                Text(key, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = textPrimary, modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                Text(stLabel, fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold, color = stColor)
+                            }
+                            Text(
+                                "${if (tcp) "TCP" else acc.transport.uppercase()} · ${acc.domain}:${acc.port.ifBlank { if (acc.transport.equals("tls", true)) "5061" else "5060" }}",
+                                fontSize = 11.sp, color = textVar
+                            )
+                            Text(dns[key] ?: lx("Resolving…", "রিজলভ হচ্ছে…"), fontSize = 11.sp, color = textVar, fontFamily = FontFamily.Monospace)
+                        }
+                        if (acc != accounts.last()) HorizontalDivider(color = outline.copy(alpha = 0.5f))
+                    }
+                }
+            }
+
+            Text(
+                lx(
+                    "Still failing? Ask your SIP provider which transport and port they support (UDP 5060, TCP 5060 or TLS 5061), then set the same in the account. Outside Bangladesh, keep ICE on and leave the STUN server at the default unless your provider gives you one.",
+                    "তবুও না হলে আপনার SIP প্রোভাইডারকে জিজ্ঞেস করুন কোন ট্রান্সপোর্ট ও পোর্ট সাপোর্ট করে (UDP 5060, TCP 5060 বা TLS 5061), তারপর অ্যাকাউন্টে সেটি দিন। বিদেশে থাকলে ICE চালু রাখুন এবং প্রোভাইডার আলাদা STUN না দিলে ডিফল্টটাই রাখুন।"
+                ),
+                fontSize = 11.5.sp, color = textVar, lineHeight = 16.sp, modifier = Modifier.padding(horizontal = 4.dp)
+            )
+        }
+    }
+}
+
 @Composable
 private fun SipAccountsScreen(
     activity: MainActivity,
@@ -8340,7 +8969,8 @@ private fun SipAccountsScreen(
     onScanQr: () -> Unit = {},
     onShowQr: (SipAccount) -> Unit = {},
     onRefreshBalance: (SipAccount) -> Unit = {},
-    onOpenPortal: (SipAccount) -> Unit = {}
+    onOpenPortal: (SipAccount) -> Unit = {},
+    onNetwork: () -> Unit = {}
 ) {
     val accounts = activity.accountsList()
     val ctx = LocalContext.current
@@ -8352,6 +8982,7 @@ private fun SipAccountsScreen(
                 Column(Modifier.fillMaxWidth().padding(16.dp)) {
                     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                         Text(lx("My SIP Accounts", "আমার SIP অ্যাকাউন্ট"), fontSize = 17.sp, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f), color = MaterialTheme.colorScheme.onSurface)
+                        TextButton(onClick = onNetwork) { Icon(Icons.Filled.SettingsEthernet, null, modifier = Modifier.size(16.dp)); Spacer(Modifier.width(4.dp)); Text(lx("Network", "নেটওয়ার্ক"), fontWeight = FontWeight.SemiBold) }
                         TextButton(onClick = onScanQr) { Icon(Icons.Filled.QrCodeScanner, null, modifier = Modifier.size(16.dp)); Spacer(Modifier.width(4.dp)); Text(lx("Scan QR", "QR স্ক্যান"), fontWeight = FontWeight.SemiBold) }
                         TextButton(onClick = onAdd) { Icon(Icons.Filled.Add, null, modifier = Modifier.size(16.dp)); Text(lx("Add", "যোগ"), fontWeight = FontWeight.SemiBold) }
                     }

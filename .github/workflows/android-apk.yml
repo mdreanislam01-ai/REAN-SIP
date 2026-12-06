@@ -102,11 +102,36 @@ jobs:
       - name: Publish installable APK download
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: callerx-v1.5.44
-          name: CallerX Android APK v1.5.44
+          tag_name: callerx-v1.5.45
+          name: CallerX Android APK v1.5.45
           target_commitish: ${{ github.sha }}
           body: |
             Installable CallerX Android APK.
+
+            v1.5.45 — Headset audio, mute, call log, Wi-Fi/abroad calls, live quality,
+            working SIP recording and true multi-account support:
+            - Bluetooth and wired headsets now carry call audio again: the app no longer forces
+              AudioManager's communication device (it used to pin the earpiece and override
+              liblinphone). Routing is done through liblinphone's call audio devices, exactly
+              like the Linphone app, and follows USB-C/Bluetooth devices that appear mid-call.
+            - Mute now really mutes: the state is remembered and re-applied to the native audio
+              stream whenever it is recreated (connecting, reINVITE, route change).
+            - The last SIP call always appears in the call log, even when Android had destroyed
+              the Activity in the background (logging moved into the SIP engine).
+            - Wi-Fi calls: MTU lowered to 1200, network re-bind + re-register on every network
+              change, and a new Settings → SIP Account → Network screen with STUN server, ICE
+              and "Force TCP for SIP" (for Wi-Fi networks that block UDP 5060).
+            - Calls from abroad: configurable STUN + ICE NAT traversal keeps the media path open
+              behind CGNAT/foreign routers, so a Bangladeshi SIP account works without a VPN.
+            - Live network quality on the call screen: signal bars (Excellent/Good/Fair/Poor)
+              with real RTCP delay, jitter and packet loss from the provider, plus an account row
+              in the telemetry popover.
+            - SIP call recording works: the record file is prepared before the call is created
+              (the only reliable liblinphone path), auto-record for all/unknown/favourite calls,
+              the file is verified and a clear error is shown if the provider refuses it.
+            - Multiple SIP accounts: every enabled account registers and stays online, incoming
+              calls name the account that received them (notification + call screen), and the
+              missed-call notification shows it too.
 
             v1.5.43 — Bulletproof Dialpad Input & Double-Digit Fix:
             - Fixed dialpad auto-entering / duplicating typed numbers (`01411` -> `0141101411...`)
