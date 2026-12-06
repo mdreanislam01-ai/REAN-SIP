@@ -12,6 +12,7 @@ import android.content.pm.PackageManager
 import android.database.ContentObserver
 import android.app.PendingIntent
 import android.media.AudioAttributes
+import android.media.AudioDeviceCallback
 import android.media.AudioDeviceInfo
 import android.media.AudioFocusRequest
 import android.media.AudioManager
@@ -1623,13 +1624,13 @@ object SipEngine {
 
     /* AudioDeviceCallback fires for USB-C and Bluetooth devices that the old
        ACTION_HEADSET_PLUG broadcast never reports (Xiaomi/HyperOS and many others). */
-    private var audioDeviceCallback: AudioManager.AudioDeviceCallback? = null
+    private var audioDeviceCallback: AudioDeviceCallback? = null
     private fun registerAudioDeviceCallback(ctx: Context) {
         if (audioDeviceCallback != null) return
         if (Build.VERSION.SDK_INT < 23) return
         try {
             val am = ctx.getSystemService(AudioManager::class.java) ?: return
-            val cb = object : AudioManager.AudioDeviceCallback() {
+            val cb = object : AudioDeviceCallback() {
                 override fun onAudioDevicesAdded(addedDevices: Array<out AudioDeviceInfo>?) {
                     mainHandler.postDelayed({
                         if (callActive) { appliedLibDevice = ""; routeApplySignature = ""; routeAudio(currentSpeakerWanted()) }
