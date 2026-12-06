@@ -1892,9 +1892,13 @@ object SipEngine {
         return stored.ifBlank { "stun.l.google.com:19302" }
     }
 
+    /* STUN is on by default (it fixes the public address in the SDP, which is the usual cause
+       of "SIP works at home but not abroad / on hotel Wi-Fi"). ICE is opt-in: it makes call
+       setup slower when a provider does not support it, so it is turned on from Settings →
+       SIP network only when audio still fails. */
     private fun iceEnabled(ctx: Context): Boolean = try {
-        ctx.getSharedPreferences("callerx", Context.MODE_PRIVATE).getBoolean("setting:ice", true)
-    } catch (_: Exception) { true }
+        ctx.getSharedPreferences("callerx", Context.MODE_PRIVATE).getBoolean("setting:ice", false)
+    } catch (_: Exception) { false }
 
     private fun forceTcpEnabled(ctx: Context): Boolean = try {
         ctx.getSharedPreferences("callerx", Context.MODE_PRIVATE).getBoolean("setting:sipForceTcp", false)
