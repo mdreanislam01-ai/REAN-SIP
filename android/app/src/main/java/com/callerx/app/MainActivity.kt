@@ -630,6 +630,7 @@ object SipEngine {
        leaving the account offline until the user edits the settings. */
     private val transportOverride = mutableMapOf<String, String>()
     private val transportTries = mutableMapOf<String, Int>()
+    private val transportLastSwitch = mutableMapOf<String, Long>()
 
     fun accountKeyOf(user: String, domain: String): String =
         "${user.trim()}@${domain.trim().lowercase(java.util.Locale.US)}"
@@ -659,6 +660,9 @@ object SipEngine {
         if (acc.transport.equals("tls", ignoreCase = true)) return
         val tries = transportTries[key] ?: 0
         if (tries >= 2) return
+        val now = android.os.SystemClock.elapsedRealtime()
+        if (now - (transportLastSwitch[key] ?: 0L) < 12_000L) return
+        transportLastSwitch[key] = now
         val base = acc.transport.lowercase().ifBlank { "udp" }
         val current = transportOverride[key] ?: if (forceTcpEnabled(ctx)) "tcp" else base
         val next = if (current == "tcp") "udp" else "tcp"
@@ -754,6 +758,7 @@ object SipEngine {
                office Wi-Fi that blocks UDP is discovered again by itself. */
             transportOverride.clear()
             transportTries.clear()
+            transportLastSwitch.clear()
             if (callActive) refreshPending = true else scheduleRefresh(800)
         }
         override fun onCapabilitiesChanged(network: Network, caps: android.net.NetworkCapabilities) {
@@ -859,7 +864,7 @@ object SipEngine {
                             transportTries[accKey] = 0
                         } else if (state == RegistrationState.Failed || (state == RegistrationState.Cleared && account.params.isRegisterEnabled)) {
                             if (isDefault) regFailCount++
-                            autoSwitchTransport(accKey)
+                            if (state == RegistrationState.Failed) autoSwitchTransport(accKey)
                             scheduleRegRetry()
                             if (isDefault && regFailCount >= 3 && a != null) {
                                 a.errorMessage = "SIP registration failed: $message — CallerX keeps retrying automatically. If it stays offline, check username, password, server domain, port and transport (UDP/TCP/TLS) with your SIP provider."
@@ -1439,6 +1444,7 @@ object SipEngine {
             sb.appendLine("Android ${Build.VERSION.RELEASE} (API ${Build.VERSION.SDK_INT}) · ${Build.MANUFACTURER} ${Build.MODEL}")
             sb.appendLine("preferred route: ${forcedRoute()} · speaker toggle: $speakerPreferred")
             sb.appendLine("mode: ${am.mode} · speakerphone: ${am.isSpeakerphoneOn}")
+            sb.appendLine("call volume: ${am.getStreamVolume(AudioManager.STREAM_VOICE_CALL)}/${am.getStreamMaxVolume(AudioManager.STREAM_VOICE_CALL)}")
             sb.appendLine("bluetooth: connected=${bluetoothConnected()} hfpReady=${bluetoothCallAudioReady()}")
             if (Build.VERSION.SDK_INT >= 31) {
                 sb.appendLine("current communication device: " + (am.communicationDevice?.let { audioTypeName(it.type) } ?: "none (Android decides)"))
