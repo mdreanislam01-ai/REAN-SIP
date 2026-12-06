@@ -297,6 +297,51 @@ internal fun appendSipLog(context: Context, number: String, name: String, incomi
     } catch (_: Exception) { }
 }
 
+/* The row is written when the call STARTS and only updated when it ends. If Android kills the
+   app during the call (or the call is still ringing), the number is already in the history
+   instead of disappearing — the "last call number is missing" bug. */
+internal fun beginSipLog(context: Context, number: String, name: String, incoming: Boolean): Long {
+    val clean = number.filter { it.isDigit() || it == '+' }
+    if (clean.isBlank()) return 0L
+    return try {
+        val prefs = context.getSharedPreferences("callerx", Context.MODE_PRIVATE)
+        val arr = JSONArray(prefs.getString("sip_log", "[]") ?: "[]")
+        val ts = System.currentTimeMillis()
+        val o = JSONObject()
+        o.put("number", clean)
+        o.put("name", name.ifBlank { clean })
+        o.put("ts", ts)
+        /* 0 = still in progress, so a ringing call is not counted as a missed call. */
+        o.put("type", if (incoming) 0 else CallLog.Calls.OUTGOING_TYPE)
+        o.put("dur", 0L)
+        arr.put(o)
+        val trimmed = JSONArray()
+        for (i in maxOf(0, arr.length() - 300) until arr.length()) trimmed.put(arr.get(i))
+        prefs.edit().putString("sip_log", trimmed.toString()).apply()
+        ts
+    } catch (_: Exception) { 0L }
+}
+
+internal fun finishSipLog(context: Context, ts: Long, incoming: Boolean, answered: Boolean, durationSec: Long, name: String, number: String) {
+    if (ts <= 0L) return
+    try {
+        val prefs = context.getSharedPreferences("callerx", Context.MODE_PRIVATE)
+        val arr = JSONArray(prefs.getString("sip_log", "[]") ?: "[]")
+        var changed = false
+        for (i in arr.length() - 1 downTo 0) {
+            val o = arr.optJSONObject(i) ?: continue
+            if (o.optLong("ts", 0L) != ts) continue
+            o.put("type", if (!incoming) CallLog.Calls.OUTGOING_TYPE else if (answered) CallLog.Calls.INCOMING_TYPE else CallLog.Calls.MISSED_TYPE)
+            o.put("dur", durationSec.coerceAtLeast(0L))
+            if (number.isNotBlank()) o.put("number", number.filter { it.isDigit() || it == '+' })
+            if (name.isNotBlank()) o.put("name", name)
+            changed = true
+            break
+        }
+        if (changed) prefs.edit().putString("sip_log", arr.toString()).apply()
+    } catch (_: Exception) { }
+}
+
 /** Human label of a SIP account from its `user@domain` key (used by call notices). */
 internal fun sipAccountLabel(context: Context, accountKey: String): String {
     if (accountKey.isBlank()) return ""
@@ -567,6 +612,8 @@ object SipEngine {
     /* The number of the live SIP call, kept in the engine so the call log still gets it when
        the Activity was destroyed while the call was running. */
     private var activeSipNumber = ""
+    /* Timestamp of the call-log row created when the call started (0 = none yet). */
+    private var activeSipLogTs = 0L
     /* Mute is applied to the native audio stream only once it exists; remember the wish. */
     private var muteWanted = false
     /* Record file prepared before the call was created (the only reliable way in liblinphone). */
@@ -867,8 +914,21 @@ object SipEngine {
                                         }
                                     }
                                 }
+                                /* The row exists from the moment the phone rings; it becomes
+                                   "missed" or "received" when the call ends. */
+                                if (!waiting && incomingCallerNumber.isNotBlank() && activeSipLogTs == 0L) {
+                                    val logCtx = appContext
+                                    if (logCtx != null) activeSipLogTs = beginSipLog(logCtx, incomingCallerNumber, a?.activeCallName.orEmpty(), true)
+                                }
                             }
                             Call.State.OutgoingInit, Call.State.OutgoingProgress -> {
+                                if (activeSipLogTs == 0L) {
+                                    val logCtx = appContext
+                                    val num = activeSipNumber.ifBlank { a?.activeNumber.orEmpty() }
+                                    if (logCtx != null && num.isNotBlank()) {
+                                        activeSipLogTs = beginSipLog(logCtx, num, a?.activeCallName.orEmpty(), false)
+                                    }
+                                }
                                 speakerPreferred = false
                                 speakerChosenByUser = false
                                 callConnected = false
@@ -945,8 +1005,13 @@ object SipEngine {
                                     }
                                     val logCtx = appContext
                                     if (logCtx != null && logNumber.isNotBlank()) {
-                                        appendSipLog(logCtx, logNumber, logName, sipCallIncoming, wasConnected, dur)
+                                        if (activeSipLogTs > 0L) {
+                                            finishSipLog(logCtx, activeSipLogTs, sipCallIncoming, wasConnected, dur, logName, logNumber)
+                                        } else {
+                                            appendSipLog(logCtx, logNumber, logName, sipCallIncoming, wasConnected, dur)
+                                        }
                                     }
+                                    activeSipLogTs = 0L
                                     sipCallLogged = true
                                     /* Make the open Activity show the new row immediately. */
                                     CallBridge.activity?.let { act -> act.resumeTick = act.resumeTick + 1 }
