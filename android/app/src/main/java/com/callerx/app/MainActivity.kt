@@ -1524,9 +1524,8 @@ object SipEngine {
                 listOf(400L, 1200L, 2400L).forEach { delayMs ->
                     val r = Runnable {
                         if (!callActive) return@Runnable
-                        val wanted = wantedDeviceTypeName(choice)
                         val current = try { liveCall()?.outputAudioDevice?.type?.name ?: "" } catch (_: Exception) { "" }
-                        if (wanted.isNotBlank() && !current.contains(wanted, ignoreCase = true)) {
+                        if (!routeMatches(choice, current)) {
                             appliedLibDevice = ""
                             routeLinphoneDevices(choice, core, force = true)
                         }
@@ -1540,13 +1539,14 @@ object SipEngine {
         } catch (t: Throwable) { recordNonFatal("routeAudio", t) }
     }
 
-    /** liblinphone device-type name we expect for a route choice ("" = leave it to the SDK). */
-    private fun wantedDeviceTypeName(choice: String): String = when (choice) {
-        "speaker" -> "Speaker"
-        "earpiece" -> "Earpiece"
-        "bluetooth" -> "Bluetooth"
-        "usb", "wired" -> "Headset"
-        else -> ""
+    /** True when the device liblinphone currently uses already matches the wanted route. */
+    private fun routeMatches(choice: String, current: String): Boolean = when (choice) {
+        "speaker" -> current.contains("Speaker", ignoreCase = true)
+        "earpiece" -> current.contains("Earpiece", ignoreCase = true)
+        "bluetooth" -> current.contains("Bluetooth", ignoreCase = true) || current.contains("Hearing", ignoreCase = true)
+        "usb", "wired" -> current.contains("Headset", ignoreCase = true) ||
+            current.contains("Headphone", ignoreCase = true) || current.contains("Usb", ignoreCase = true)
+        else -> true
     }
 
     private fun isExternalDeviceTypeName(name: String): Boolean =
@@ -1571,6 +1571,19 @@ object SipEngine {
                         } else {
                             /* Back to the default route (earpiece) after the speaker was used. */
                             try { am.clearCommunicationDevice() } catch (_: Exception) { }
+                            /* Headsets whose HFP/SCO endpoint only appears after SCO starts. */
+                            if (bluetoothConnected()) {
+                                try { am.startBluetoothSco() } catch (_: Exception) { }
+                                try { am.isBluetoothScoOn = true } catch (_: Exception) { }
+                                mainHandler.postDelayed({
+                                    try {
+                                        if (callActive) {
+                                            val bt = am.availableCommunicationDevices.firstOrNull { it.type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO }
+                                            if (bt != null) am.setCommunicationDevice(bt)
+                                        }
+                                    } catch (_: Exception) { }
+                                }, 700L)
+                            }
                         }
                     }
                 }
