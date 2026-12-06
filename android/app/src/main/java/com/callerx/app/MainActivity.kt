@@ -624,6 +624,58 @@ object SipEngine {
     private var missedReplyDone = true
     private var regFailCount = 0
     private var regRetryPending = false
+    /* Automatic transport negotiation. A SIP server that only listens on UDP (most
+       Bangladeshi providers) fails over TCP, and a Wi-Fi network that silently drops UDP
+       fails over TCP as well. CallerX tries the other transport by itself instead of
+       leaving the account offline until the user edits the settings. */
+    private val transportOverride = mutableMapOf<String, String>()
+    private val transportTries = mutableMapOf<String, Int>()
+    private val transportLastSwitch = mutableMapOf<String, Long>()
+
+    fun accountKeyOf(user: String, domain: String): String =
+        "${user.trim()}@${domain.trim().lowercase(java.util.Locale.US)}"
+
+    /* Rebuilding the accounts restarts the core, so it must never happen while a call is up. */
+    private val transportRetry: Runnable = object : Runnable {
+        override fun run() {
+            if (callActive) { mainHandler.postDelayed(this, 4000L); return }
+            try { appContext?.let { applyAccounts(it) } } catch (_: Exception) { }
+        }
+    }
+
+    private fun tlsForced(ctx: Context): Boolean = try {
+        ctx.getSharedPreferences("callerx", Context.MODE_PRIVATE).getBoolean("setting:tls", false)
+    } catch (_: Exception) { false }
+
+    /**
+     * Called when an account goes to `Failed`: retries the same account on the other
+     * transport (UDP ⇄ TCP). Two alternations per network are allowed, then the account is
+     * left alone so a wrong password does not restart the whole core forever.
+     */
+    private fun autoSwitchTransport(key: String) {
+        if (key.isBlank()) return
+        val ctx = appContext ?: return
+        if (tlsForced(ctx)) return
+        val acc = try { loadSipAccounts(ctx).firstOrNull { accountKeyOf(it.user, it.domain) == key } } catch (_: Exception) { null } ?: return
+        if (acc.transport.equals("tls", ignoreCase = true)) return
+        val tries = transportTries[key] ?: 0
+        if (tries >= 2) return
+        val now = android.os.SystemClock.elapsedRealtime()
+        if (now - (transportLastSwitch[key] ?: 0L) < 12_000L) return
+        transportLastSwitch[key] = now
+        val base = acc.transport.lowercase().ifBlank { "udp" }
+        val current = transportOverride[key] ?: if (forceTcpEnabled(ctx)) "tcp" else base
+        val next = if (current == "tcp") "udp" else "tcp"
+        if (next == base && tries > 0) return
+        transportOverride[key] = next
+        transportTries[key] = tries + 1
+        try {
+            val a = CallBridge.activity
+            if (a != null && !callActive) a.registrationMessage = "SIP: retrying over ${next.uppercase()}…"
+        } catch (_: Exception) { }
+        mainHandler.removeCallbacks(transportRetry)
+        mainHandler.postDelayed(transportRetry, 2500L)
+    }
     private var incomingVibrationOn = false
     private var audioFocusHeld = false
     private var callWakeLock: PowerManager.WakeLock? = null
@@ -666,6 +718,8 @@ object SipEngine {
     /* True only when the user pressed the Speaker button during the current call; a headset
        that shows up later must be allowed to steal the audio back from the speaker. */
     private var speakerChosenByUser = false
+    /* True while the loudspeaker was the last route, so turning it off restores the earpiece. */
+    private var speakerWasOn = false
     var lastRegistrationMessage by mutableStateOf("SIP Offline")
     var lastCallState by mutableStateOf("")
     var callActive by mutableStateOf(false)
@@ -699,7 +753,12 @@ object SipEngine {
     private val netCallback = object : ConnectivityManager.NetworkCallback() {
         override fun onAvailable(network: Network) {
             /* New Wi-Fi / mobile data / hotspot: re-register once the interface settles.
-               A handover in the middle of a call must not re-register, so it is deferred. */
+               A handover in the middle of a call must not re-register, so it is deferred.
+               The transport that worked on the old network is forgotten here, so a hotel or
+               office Wi-Fi that blocks UDP is discovered again by itself. */
+            transportOverride.clear()
+            transportTries.clear()
+            transportLastSwitch.clear()
             if (callActive) refreshPending = true else scheduleRefresh(800)
         }
         override fun onCapabilitiesChanged(network: Network, caps: android.net.NetworkCapabilities) {
@@ -800,8 +859,12 @@ object SipEngine {
                         } catch (_: Exception) { }
                         if (state == RegistrationState.Ok) {
                             if (accountRegStates.values.none { it == "failed" }) regFailCount = 0
+                            /* Remember the transport that actually registered, so the next
+                               applyAccounts() keeps using it on this network. */
+                            transportTries[accKey] = 0
                         } else if (state == RegistrationState.Failed || (state == RegistrationState.Cleared && account.params.isRegisterEnabled)) {
                             if (isDefault) regFailCount++
+                            if (state == RegistrationState.Failed) autoSwitchTransport(accKey)
                             scheduleRegRetry()
                             if (isDefault && regFailCount >= 3 && a != null) {
                                 a.errorMessage = "SIP registration failed: $message — CallerX keeps retrying automatically. If it stays offline, check username, password, server domain, port and transport (UDP/TCP/TLS) with your SIP provider."
@@ -931,6 +994,7 @@ object SipEngine {
                                 }
                                 speakerPreferred = false
                                 speakerChosenByUser = false
+                                speakerWasOn = false
                                 callConnected = false
                                 callStartedAt = 0L
                                 connectedVibrationFired = false
@@ -1034,6 +1098,7 @@ object SipEngine {
                                 }
                                 preRecordPath = ""
                                 recordAutoStart = false
+                                speakerWasOn = false
                                 FlipToSilenceDetector.stop()
                                 stopCodecWatch()
                                 scheduleReleaseCallLocks()
@@ -1379,6 +1444,7 @@ object SipEngine {
             sb.appendLine("Android ${Build.VERSION.RELEASE} (API ${Build.VERSION.SDK_INT}) · ${Build.MANUFACTURER} ${Build.MODEL}")
             sb.appendLine("preferred route: ${forcedRoute()} · speaker toggle: $speakerPreferred")
             sb.appendLine("mode: ${am.mode} · speakerphone: ${am.isSpeakerphoneOn}")
+            sb.appendLine("call volume: ${am.getStreamVolume(AudioManager.STREAM_VOICE_CALL)}/${am.getStreamMaxVolume(AudioManager.STREAM_VOICE_CALL)}")
             sb.appendLine("bluetooth: connected=${bluetoothConnected()} hfpReady=${bluetoothCallAudioReady()}")
             if (Build.VERSION.SDK_INT >= 31) {
                 sb.appendLine("current communication device: " + (am.communicationDevice?.let { audioTypeName(it.type) } ?: "none (Android decides)"))
@@ -1394,6 +1460,18 @@ object SipEngine {
             } catch (_: Exception) { }
             sb.appendLine("inputs:")
             am.getDevices(AudioManager.GET_DEVICES_INPUTS).forEach { sb.appendLine("  • ${audioTypeName(it.type)} — ${it.productName}") }
+            sb.appendLine("live call:")
+            try {
+                val lc = liveCall()
+                if (lc == null) sb.appendLine("  no SIP call right now")
+                else {
+                    sb.appendLine("  state=${lc.state} connected=$callConnected mic=${lc.microphoneMuted} recording=${lc.isRecording()}")
+                    sb.appendLine("  output=" + (lc.outputAudioDevice?.let { "${it.type} id=${it.id}" } ?: "SDK default"))
+                    sb.appendLine("  input=" + (lc.inputAudioDevice?.let { "${it.type} id=${it.id}" } ?: "SDK default"))
+                    val st = lc.audioStats
+                    if (st != null) sb.appendLine("  rtp down=${st.downloadBandwidth} kbit/s up=${st.uploadBandwidth} kbit/s loss=${st.receiverLossRate} jitter=${st.jitterBufferSizeMs}ms")
+                }
+            } catch (_: Exception) { }
             sb.toString()
         } catch (t: Throwable) { "Diagnostics failed: ${t.message}" }
     }
@@ -1474,6 +1552,8 @@ object SipEngine {
             CallBridge.activity?.speaker = false
         }
         speakerPreferred = prefer
+        val wasSpeaker = speakerWasOn
+        speakerWasOn = prefer
         val ctx = appContext ?: return
         val c = core
         try {
@@ -1481,6 +1561,10 @@ object SipEngine {
             val choice = when {
                 headsetOnly() -> "auto"        // never fall back to the loudspeaker
                 prefer -> "speaker"
+                /* Speaker pressed off with nothing plugged in: go back to the earpiece
+                   explicitly, because in "auto" CallerX deliberately leaves the device
+                   alone and the phone would stay on the loudspeaker. */
+                wasSpeaker && !prefer && externalRouteLabel().isBlank() -> "earpiece"
                 else -> forcedRoute()
             }
 
@@ -1565,25 +1649,19 @@ object SipEngine {
                     "speaker" -> communicationTarget(am, "speaker")?.let { dev -> try { am.setCommunicationDevice(dev) } catch (_: Exception) { } }
                     "earpiece" -> communicationTarget(am, "earpiece")?.let { dev -> try { am.setCommunicationDevice(dev) } catch (_: Exception) { } }
                     else -> {
-                        val ext = communicationTarget(am, "auto")?.takeIf { it.type in EXTERNAL_ROUTE_TYPES }
-                        if (ext != null) {
-                            try { am.setCommunicationDevice(ext) } catch (_: Exception) { }
-                        } else {
-                            /* Back to the default route (earpiece) after the speaker was used. */
-                            try { am.clearCommunicationDevice() } catch (_: Exception) { }
-                            /* Headsets whose HFP/SCO endpoint only appears after SCO starts. */
-                            if (bluetoothConnected()) {
-                                try { am.startBluetoothSco() } catch (_: Exception) { }
-                                try { am.isBluetoothScoOn = true } catch (_: Exception) { }
-                                mainHandler.postDelayed({
-                                    try {
-                                        if (callActive) {
-                                            val bt = am.availableCommunicationDevices.firstOrNull { it.type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO }
-                                            if (bt != null) am.setCommunicationDevice(bt)
-                                        }
-                                    } catch (_: Exception) { }
-                                }, 700L)
-                            }
+                        /* Automatic mode: wired/USB-C/earpiece are left to Android + liblinphone.
+                           Only a Bluetooth headset that the SDK did not route gets a SCO push. */
+                        if (bluetoothConnected() && am.communicationDevice?.type != AudioDeviceInfo.TYPE_BLUETOOTH_SCO) {
+                            try { am.startBluetoothSco() } catch (_: Exception) { }
+                            try { am.isBluetoothScoOn = true } catch (_: Exception) { }
+                            mainHandler.postDelayed({
+                                try {
+                                    if (callActive) {
+                                        val bt = am.availableCommunicationDevices.firstOrNull { it.type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO }
+                                        if (bt != null) am.setCommunicationDevice(bt)
+                                    }
+                                } catch (_: Exception) { }
+                            }, 700L)
                         }
                     }
                 }
@@ -1637,11 +1715,12 @@ object SipEngine {
                 "earpiece" -> earpiece
                 "bluetooth" -> bt
                 "usb", "wired" -> wired ?: bt
-                /* auto: a real headset always wins. With nothing plugged in the earpiece is
-                   restored (this is what the Speaker button toggles back to); while Android
-                   still reports a headset that liblinphone has not listed yet, nothing is
-                   forced so the late device can take over. */
-                else -> bt ?: wired ?: if (externalRouteLabel().isBlank()) earpiece else null
+                /* auto: CallerX only takes over Bluetooth, which is the device Android and
+                   liblinphone disagree about most often. Wired, USB-C and the earpiece are
+                   left completely alone here — Android already routes voice audio to a
+                   plugged-in headset by itself, and overriding that is exactly what used to
+                   make Type-C earphones silent during calls. */
+                else -> bt
             } ?: return false
             val key = target.type.name
             if (!force && key == appliedLibDevice) return true
@@ -1657,8 +1736,31 @@ object SipEngine {
                 try { c.outputAudioDevice = target } catch (_: Exception) { }
             }
             appliedLibDevice = key
+            if (isExternalDeviceTypeName(key)) mirrorToAudioManager(key)
             true
         } catch (t: Throwable) { recordNonFatal("routeLinphoneDevices", t); false }
+    }
+
+    /**
+     * Keeps AudioManager's communication device in sync with the device liblinphone picked.
+     * On Xiaomi/Oppo/Realme ROMs the audio HAL follows AudioManager, not the stream, so a
+     * Type-C headset stays silent unless both stacks agree on the same device.
+     */
+    private fun mirrorToAudioManager(key: String) {
+        if (Build.VERSION.SDK_INT < 31) return
+        try {
+            val am = appContext?.getSystemService(AudioManager::class.java) ?: return
+            val want = when {
+                key.contains("Bluetooth", true) || key.contains("Hearing", true) -> AudioDeviceInfo.TYPE_BLUETOOTH_SCO
+                key.contains("Usb", true) -> AudioDeviceInfo.TYPE_USB_HEADSET
+                key.contains("Headphone", true) -> AudioDeviceInfo.TYPE_WIRED_HEADPHONES
+                key.contains("Headset", true) -> AudioDeviceInfo.TYPE_WIRED_HEADSET
+                else -> return
+            }
+            val dev = am.availableCommunicationDevices.firstOrNull { it.type == want } ?: return
+            if (am.communicationDevice?.id == dev.id) return
+            am.setCommunicationDevice(dev)
+        } catch (_: Exception) { }
     }
 
     /** Rebuilds the running call's audio stream so a newly chosen device takes effect immediately. */
@@ -1695,6 +1797,15 @@ object SipEngine {
     private val routePoll = object : Runnable {
         override fun run() {
             if (!callActive) { routePolling = false; return }
+            /* Some ROMs (MIUI/HyperOS, ColorOS) drop the app out of MODE_IN_COMMUNICATION
+               mid-call, and then the headset stays silent because the audio HAL leaves the
+               voice path. Put it back without touching the device selection. */
+            try {
+                val am = appContext?.getSystemService(AudioManager::class.java)
+                if (am != null && am.mode != AudioManager.MODE_IN_COMMUNICATION) {
+                    am.mode = AudioManager.MODE_IN_COMMUNICATION
+                }
+            } catch (_: Throwable) { }
             try { routeAudio(currentSpeakerWanted()) } catch (_: Throwable) { }
             mainHandler.postDelayed(this, 1500L)
         }
@@ -1809,9 +1920,11 @@ object SipEngine {
                 val forceTls = secPrefs.getBoolean("setting:tls", false)
                 /* Settings → SIP network can force TCP for every account: several Wi-Fi
                    networks silently drop SIP over UDP, which is why calls failed there. */
+                val negotiated = transportOverride[accountKeyOf(a.user, a.domain)]
                 val transport = when {
                     forceTls -> "tls"
                     a.transport.equals("tls", ignoreCase = true) -> "tls"
+                    negotiated != null -> negotiated
                     forceTcpEnabled(context) -> "tcp"
                     else -> a.transport.lowercase().ifBlank { "udp" }
                 }
@@ -8941,8 +9054,8 @@ private fun SipNetworkScreen(activity: MainActivity, onBack: () -> Unit) {
                     Text(lx("NAT traversal", "NAT ট্রাভার্সাল"), fontSize = 16.sp, fontWeight = FontWeight.Bold, color = textPrimary)
                     Text(
                         lx(
-                            "These settings decide whether media can reach your phone behind a router, CGNAT or when you are outside Bangladesh. A STUN server publishes your real public address; ICE finds a working media path. If SIP calls fail on a Wi-Fi network but work on mobile data, enable Force TCP.",
-                            "এই সেটিংস ঠিক করে রাউটার/CGNAT-এর পেছনে বা বাংলাদেশের বাইরে থেকে কলের অডিও আসতে পারবে কি না। STUN সার্ভার আপনার পাবলিক ঠিকানা দেয়, ICE কাজ করা মিডিয়া পথ খুঁজে নেয়। কোনো Wi-Fi-তে কল না হলে কিন্তু মোবাইল ডেটায় হলে Force TCP চালু করুন।"
+                            "CallerX applies the useful parts automatically: a STUN server is already filled in, every Wi-Fi/mobile-data change re-registers the accounts, and each account retries on the other transport when a network blocks UDP or TCP. You only need this screen if your provider gave you its own STUN server or asks for ICE.",
+                            "CallerX দরকারি জিনিসগুলো নিজেই করে: STUN সার্ভার আগে থেকেই দেওয়া, Wi-Fi/মোবাইল ডেটা বদলালেই অ্যাকাউন্ট আবার রেজিস্টার হয়, আর নেটওয়ার্ক UDP বা TCP আটকালে অ্যাকাউন্ট নিজেই অন্যটা চেষ্টা করে। প্রোভাইডার নিজের STUN দিলে বা ICE চাইলে তবেই এই স্ক্রিন দরকার।"
                         ),
                         fontSize = 12.sp, color = textVar, lineHeight = 17.sp
                     )
@@ -8964,8 +9077,8 @@ private fun SipNetworkScreen(activity: MainActivity, onBack: () -> Unit) {
                     }
                     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                         Column(Modifier.weight(1f)) {
-                            Text(lx("Force TCP for SIP", "SIP-এর জন্য TCP বাধ্যতামূলক"), fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = textPrimary)
-                            Text(lx("Use when UDP port 5060 is blocked on a Wi-Fi network", "Wi-Fi-তে UDP পোর্ট 5060 ব্লক থাকলে ব্যবহার করুন"), fontSize = 11.sp, color = textVar)
+                            Text(lx("Start with TCP", "TCP দিয়ে শুরু"), fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = textPrimary)
+                            Text(lx("Optional · CallerX already switches between UDP and TCP by itself", "ঐচ্ছিক · CallerX নিজেই UDP ও TCP বদলে চেষ্টা করে"), fontSize = 11.sp, color = textVar)
                         }
                         Switch(checked = tcp, onCheckedChange = { tcp = it }, colors = SwitchDefaults.colors(checkedTrackColor = MaterialTheme.colorScheme.primary))
                     }
