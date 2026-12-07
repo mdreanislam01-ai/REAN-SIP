@@ -3365,8 +3365,12 @@ class MainActivity : FragmentActivity() {
         }
     }
     var balanceFetchRequest by mutableStateOf<BalanceFetchRequest?>(null)
+    /* True while a fetch the user asked for (chip / "refresh balance") is running, so the chip can
+       show "Checking…" instead of silently doing nothing. Background refreshes never set it. */
+    var balanceManual by mutableStateOf(false)
     private val pendingBalanceQueue = ArrayDeque<BalanceFetchRequest>()
     fun finishBalanceFetch() {
+        balanceManual = false
         balanceFetchRequest = if (pendingBalanceQueue.isNotEmpty()) pendingBalanceQueue.removeFirst() else null
     }
     fun activeSipAccount(): SipAccount? {
@@ -3375,7 +3379,7 @@ class MainActivity : FragmentActivity() {
             ?: list.firstOrNull { it.enabled }
             ?: list.firstOrNull()
     }
-    fun refreshSipBalance(account: SipAccount? = null, force: Boolean = true) {
+    fun refreshSipBalance(account: SipAccount? = null, force: Boolean = true, manual: Boolean = false) {
         val target = account ?: activeSipAccount() ?: return
         val key = SipPortalStore.accountKey(target.user, target.domain)
         val cfg = SipPortalStore.getConfig(this, key)
@@ -3386,7 +3390,8 @@ class MainActivity : FragmentActivity() {
             return
         }
         val existing = SipPortalStore.getBalance(this, key)
-        if (!force && existing.updatedAt > 0L && (System.currentTimeMillis() - existing.updatedAt) < 5 * 60_000L) {
+        /* Background refreshes stay cheap: anything younger than a minute is good enough. */
+        if (!force && existing.updatedAt > 0L && (System.currentTimeMillis() - existing.updatedAt) < 60_000L) {
             return
         }
         val req = BalanceFetchRequest(
@@ -3397,13 +3402,22 @@ class MainActivity : FragmentActivity() {
             requestId = System.currentTimeMillis() + pendingBalanceQueue.size + 1L
         )
         val cur = balanceFetchRequest
+        var started = false
         if (cur == null) {
             balanceFetchRequest = req
+            started = true
         } else if (cur.accountKey != key) {
             pendingBalanceQueue.removeAll { it.accountKey == key }
             if (force) pendingBalanceQueue.addFirst(req) else pendingBalanceQueue.addLast(req)
+            started = force
         } else if (force) {
             balanceFetchRequest = req
+            started = true
+        }
+        if (started && manual) {
+            balanceManual = true
+            /* Safety net: never leave the chip stuck on "Checking…" if a fetch dies silently. */
+            mainHandler.postDelayed({ balanceManual = false }, 25_000L)
         }
     }
     var activeCallName by mutableStateOf("")
@@ -5387,12 +5401,29 @@ private fun CallerXApp(activity: MainActivity) {
         }
     }
     /* Keep the SIP balance current for the whole session: the header chip and every "Choose
-       calling line" sheet read this one value, so it is refreshed quietly every 90 s (the
-       5-minute staleness gate inside refreshSipBalance keeps the traffic light). */
+       calling line" sheet read this one value, so it is refreshed quietly once a minute (the
+       freshness gate inside refreshSipBalance keeps the traffic light). */
+    var lastAutoBalanceAt by remember { mutableStateOf(0L) }
     LaunchedEffect(Unit) {
         while (true) {
-            delay(90_000)
-            if (activity.balanceFetchRequest == null) activity.refreshSipBalance(force = false)
+            delay(15_000)
+            /* A request that never reports back must not block every future refresh. */
+            val req = activity.balanceFetchRequest
+            if (req != null && System.currentTimeMillis() - req.requestId > 45_000L) {
+                activity.finishBalanceFetch()
+            }
+            if (System.currentTimeMillis() - lastAutoBalanceAt > 60_000L && activity.balanceFetchRequest == null) {
+                lastAutoBalanceAt = System.currentTimeMillis()
+                activity.refreshSipBalance(force = false)
+            }
+        }
+    }
+    /* Opening the app, coming back to it or returning to the Calls tab refreshes the balance
+       automatically (the one-minute freshness gate keeps it from hammering the portal). */
+    LaunchedEffect(screen, tab, activity.resumeTick) {
+        if (screen == "home") {
+            delay(400)
+            activity.refreshSipBalance(force = false)
         }
     }
     /* "I have seen them": half a second on the Calls tab (or the Missed filter) is enough. */
@@ -5543,7 +5574,7 @@ private fun CallerXApp(activity: MainActivity) {
                         QrTools.sipProvisionJson(acc)
                     )
                 },
-                onRefreshBalance = { acc -> activity.refreshSipBalance(acc, force = true) },
+                onRefreshBalance = { acc -> activity.refreshSipBalance(acc, force = true, manual = true) },
                 onOpenPortal = { acc -> portalWebAccount = acc },
                 onNetwork = { screen = "network" })
         } else if (screen == "network") {
@@ -5555,7 +5586,7 @@ private fun CallerXApp(activity: MainActivity) {
                     val k = SipPortalStore.accountKey(entry.user, entry.domain)
                     SipPortalStore.saveConfig(context, k, portalCfg)
                     if (portalCfg.portalUrl.isNotBlank() || portalCfg.balanceApiUrl.isNotBlank()) {
-                        activity.refreshSipBalance(entry, force = true)
+                        activity.refreshSipBalance(entry, force = true, manual = true)
                     }
                     screen = "sip"
                 })
@@ -5595,7 +5626,7 @@ private fun CallerXApp(activity: MainActivity) {
             val dialBalLabel = when {
                 dialBalKey.isBlank() || (dialBalCfg.portalUrl.isBlank() && dialBalCfg.balanceApiUrl.isBlank() && dialBalInfo.balanceText.isBlank()) -> ""
                 /* A cached balance always wins: refreshing must never blank the chip or the strip. */
-                dialBalInfo.balanceText.isNotBlank() -> dialBalInfo.balanceText
+                dialBalInfo.balanceText.isNotBlank() && !(dialBalLoading && activity.balanceManual) -> dialBalInfo.balanceText
                 dialBalLoading -> lx("Checking…", "দেখছে…")
                 else -> lx("Balance", "ব্যালেন্স")
             }
@@ -5638,7 +5669,7 @@ private fun CallerXApp(activity: MainActivity) {
                 voicemailCount = activity.sipVoicemailCount,
                 onScanQr = { showQrScanner = true },
                 balanceLabel = dialBalLabel,
-                onRefreshBalance = { activity.refreshSipBalance(activeAcc, force = true) }
+                onRefreshBalance = { activity.refreshSipBalance(activeAcc, force = true, manual = true) }
             )
         } else if (screen == "contact" && selected != null) {
             val sel = selected
@@ -5725,8 +5756,8 @@ private fun CallerXApp(activity: MainActivity) {
                         val balLoadingW = activity.balanceFetchRequest?.accountKey == balKeyW && balKeyW.isNotBlank()
                         val balTextW = when {
                             balKeyW.isBlank() || (balCfgW.portalUrl.isBlank() && balCfgW.balanceApiUrl.isBlank() && balInfoW.balanceText.isBlank()) -> ""
+                            balLoadingW && (activity.balanceManual || balInfoW.balanceText.isBlank()) -> lx("Checking…", "দেখছে…")
                             balInfoW.balanceText.isNotBlank() -> balInfoW.balanceText
-                            balLoadingW -> lx("Checking…", "দেখছে…")
                             else -> lx("Check balance", "ব্যালেন্স দেখুন")
                         }
                         val statusW = when {
@@ -5776,7 +5807,7 @@ private fun CallerXApp(activity: MainActivity) {
                                 /* Called by the chip and by the call-route sheet. `account = null` keeps
                                    it quiet when no balance portal is configured (no error toast on
                                    every call), while still forcing a fresh fetch when it is. */
-                                balance = { activity.refreshSipBalance(force = true) },
+                                balance = { activity.refreshSipBalance(force = true, manual = true) },
                                 analytics = { analyticsReturnTo = "home"; screen = "analytics" },
                                 theme = { isDark -> dark = isDark; prefs.edit().putBoolean("dark", isDark).apply() },
                                 copy = { text ->
@@ -5870,7 +5901,7 @@ private fun CallerXApp(activity: MainActivity) {
                             accountLabel = sipAccountLabel,
                             balanceLabel = headerBalanceLabel,
                             balanceLoading = balLoading,
-                            onRefreshBalance = { activity.refreshSipBalance(activeAcc, force = true) },
+                            onRefreshBalance = { activity.refreshSipBalance(activeAcc, force = true, manual = true) },
                             dark = dark,
                             query = query,
                             onQuery = { query = it },
@@ -6057,7 +6088,7 @@ private fun CallerXApp(activity: MainActivity) {
                                                 },
                                                 fontWeight = FontWeight.Bold, fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurface, modifier = Modifier.weight(1f)
                                             )
-                                            TextButton(onClick = { activity.refreshSipBalance(acc, force = true) }, contentPadding = PaddingValues(horizontal = 6.dp)) {
+                                            TextButton(onClick = { activity.refreshSipBalance(acc, force = true, manual = true) }, contentPadding = PaddingValues(horizontal = 6.dp)) {
                                                 Text(lx("Refresh", "রিফ্রেশ"), fontSize = 11.5.sp)
                                             }
                                         }
@@ -7833,8 +7864,8 @@ private fun CallSheetDialog(
     val balBusy = activity.balanceFetchRequest?.accountKey == balKey && balKey.isNotBlank()
     val sipLine = when {
         balKey.isBlank() || (balCfg.portalUrl.isBlank() && balCfg.balanceApiUrl.isBlank() && balInfo.balanceText.isBlank()) -> "HD Voice"
+        balBusy && (activity.balanceManual || balInfo.balanceText.isBlank()) -> lx("Checking…", "দেখছে…") + " · HD Voice"
         balInfo.balanceText.isNotBlank() -> lx("Balance", "ব্যালেন্স") + ": ${balInfo.balanceText} · HD Voice"
-        balBusy -> lx("Checking…", "দেখছে…") + " · HD Voice"
         else -> "HD Voice"
     }
     LaunchedEffect(Unit) { activity.refreshSipBalance(force = false) }
@@ -10615,7 +10646,7 @@ private fun SettingsScreen(
                             if (settingsBalance.isNotBlank()) {
                                 HeaderBalanceChip(
                                     label = settingsBalance,
-                                    onClick = { activity.refreshSipBalance(settingsAcc, force = true) }
+                                    onClick = { activity.refreshSipBalance(settingsAcc, force = true, manual = true) }
                                 )
                             }
                         }

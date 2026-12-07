@@ -1722,9 +1722,15 @@ fun SipBalanceBackgroundWorker(
 
         fun considerText(parsed: String?) {
             if (finished || parsed.isNullOrBlank()) return
+            /* A normal (non-negative) reading is taken immediately, like before, so the chip keeps
+               updating live. A negative one could be a charge row, so it must be seen three times
+               in a row before it is allowed to replace what we know. */
+            if (!Regex("-\\s*\\d").containsMatchIn(parsed)) {
+                mainHandler.post { completeWith(parsed) }
+                return
+            }
             if (confirm.value == parsed) confirm.count += 1 else { confirm.value = parsed; confirm.count = 1 }
-            val needed = if (Regex("-\\s*\\d").containsMatchIn(parsed)) 3 else 2
-            if (confirm.count >= needed) mainHandler.post { completeWith(parsed) }
+            if (confirm.count >= 3) mainHandler.post { completeWith(parsed) }
         }
 
         DisposableEffect(request.requestId) {

@@ -102,11 +102,23 @@ jobs:
       - name: Publish installable APK download
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: callerx-v1.5.79
-          name: CallerX Android APK v1.5.79
+          tag_name: callerx-v1.5.80
+          name: CallerX Android APK v1.5.80
           target_commitish: ${{ github.sha }}
           body: |
             Installable CallerX Android APK.
+
+            v1.5.80 — the balance updates by itself again, and tapping it answers:
+            - A positive reading is accepted immediately again (v1.5.79 waited for a second probe,
+              which could leave the number frozen). A negative one still has to be seen three
+              times in a row, so a charge row can never replace the wallet figure.
+            - Tapping the chip / "refresh balance" now shows "Checking…" for that fetch only, so
+              the tap visibly does something; background refreshes still never blank the value.
+            - The balance is refreshed automatically when the app opens or resumes, when you come
+              back to the Calls tab or to the home screen, and at least once a minute while the app
+              is open (freshness gate lowered from 5 minutes to 1 minute).
+            - Watchdogs: a fetch that never reports back is cleared after 45 s and "Checking…" is
+              cleared after 25 s, so the chip can never get stuck again.
 
             v1.5.79 — the balance can no longer turn into a call charge:
             - The portal text parser used to take the FIRST "balance ... number" it found, so a
