@@ -1,6 +1,8 @@
 package com.callerx.app
 
 import android.annotation.SuppressLint
+import android.content.ClipboardManager
+import android.content.Context
 import android.os.Handler
 import android.os.Looper
 import android.view.ViewGroup
@@ -140,6 +142,19 @@ private class CallerXJsBridge(private val holder: WebHomeHolder) {
     fun openApp(app: String, number: String, email: String) {
         val a = holder.actions ?: return
         run { a.openApp(app, number, email) }
+    }
+
+    /** Real clipboard text for the dialpad's "Paste" button (returns "" when empty). */
+    @JavascriptInterface
+    fun pasteNumber(): String {
+        return try {
+            val ctx: Context = holder.webView?.context ?: return ""
+            val cm = ctx.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+            val clip = cm.primaryClip ?: return ""
+            if (clip.itemCount <= 0) "" else clip.getItemAt(0).coerceToText(ctx)?.toString().orEmpty()
+        } catch (_: Throwable) {
+            ""
+        }
     }
 
     @JavascriptInterface

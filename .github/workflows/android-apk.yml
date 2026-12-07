@@ -102,11 +102,21 @@ jobs:
       - name: Publish installable APK download
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: callerx-v1.5.66
-          name: CallerX Android APK v1.5.66
+          tag_name: callerx-v1.5.67
+          name: CallerX Android APK v1.5.67
           target_commitish: ${{ github.sha }}
           body: |
             Installable CallerX Android APK.
+
+            v1.5.67 — new dial keypad (per the reference screenshot) + name search:
+            - The dialpad is now the bottom sheet from the screenshot: drag handle, "Paste" on
+              the left, big centred "Enter number", backspace on the right, 4x3 rounded keys
+              with the letter hints, a small round hide button and the big green call button.
+              Paste reads the real clipboard through the app (not a demo number), and the call
+              button still goes through the SIP / SIM 1 / SIM 2 chooser before dialling.
+            - Searching a NAME in the Calls search bar lists every matching saved contact with
+              its number (Contacts section) plus the matching call-log entries, so contact
+              numbers show up in the search results as well.
 
             v1.5.66 — Calls search now really finds numbers:
             - The design only did a raw substring test on the log rows, so typing a number in
