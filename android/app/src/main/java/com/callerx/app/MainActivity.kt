@@ -3435,6 +3435,7 @@ class MainActivity : FragmentActivity() {
     var widgetRequest by mutableStateOf("")
     /* ---------- in-app updater ---------- */
     var updateInfo by mutableStateOf<UpdateInfo?>(null)
+    var updateStatus by mutableStateOf("")
     var updateBusy by mutableStateOf(false)          // checking or downloading
     var updateDownloading by mutableStateOf(false)
     var updateProgress by mutableStateOf(0f)
@@ -3923,7 +3924,7 @@ class MainActivity : FragmentActivity() {
     private fun maybeFolderAutoBackup() {
         try {
             val last = callerxPrefs().getLong("backup:lastFolder", 0L)
-            if (System.currentTimeMillis() - last < 6L * 3600 * 1000) return
+            if (System.currentTimeMillis() - last < 10L * 60 * 1000) return
             if (folderDocument() == null) return
             lifecycleScope.launch(Dispatchers.IO) { try { autoBackupToChosenFolder() } catch (_: Exception) { } }
         } catch (_: Exception) { }
@@ -4853,14 +4854,24 @@ class MainActivity : FragmentActivity() {
             updateDownloading = false
             if (result.endsWith(".apk")) {
                 updateProgress = 1f
-                showUpdateDialog = false
-                try {
-                    startActivity(UpdateChecker.installIntent(this@MainActivity, java.io.File(result)))
-                    errorMessage = "Tap Install in the Android screen to finish updating to v${info.version}."
-                } catch (e: Exception) {
-                    errorMessage = "Could not open the installer: ${e.message}"
+                val apk = java.io.File(result)
+                UpdateInstallState.lastStatus = ""
+                /* PackageInstaller session first: it is the supported path on Android 12+ and
+                   the one that actually shows the install screen on 14/15/16. */
+                val sessionStarted = try { UpdateChecker.installViaSession(this@MainActivity, apk) } catch (_: Exception) { false }
+                if (sessionStarted) {
+                    updateStatus = "Opening the Android installer…"
+                } else {
+                    try {
+                        startActivity(UpdateChecker.installIntent(this@MainActivity, apk))
+                        updateStatus = "Opening the Android installer…"
+                    } catch (e: Exception) {
+                        updateStatus = ""
+                        errorMessage = "Could not open the installer: ${e.message}. Use “Release page” to install manually."
+                    }
                 }
             } else {
+                updateStatus = ""
                 errorMessage = result.removePrefix("KEY_MIGRATION:")
             }
         }
@@ -5539,7 +5550,7 @@ private fun CallerXApp(activity: MainActivity) {
                             val dayAgo = System.currentTimeMillis() - 24L * 3600 * 1000
                             recentCalls.count { it.callType == CallLog.Calls.MISSED_TYPE && it.ts >= dayAgo && it.ts > missedSeen }
                         }
-                        AppNavBar(tab = tab, missedCount = missedCount) { key -> tab = key; query = "" }
+                        AppNavBar(tab = tab, missedCount = missedCount, updateBadge = activity.updateInfo != null) { key -> tab = key; query = "" }
                     }
                 }
             ) { padding ->
@@ -5940,6 +5951,14 @@ private fun CallerXApp(activity: MainActivity) {
                             LinearProgressIndicator(progress = { activity.updateProgress }, modifier = Modifier.fillMaxWidth())
                             Text("Downloading… ${(activity.updateProgress * 100).toInt()}%", fontSize = 11.5.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(top = 4.dp))
                         }
+                        if (activity.updateStatus.isNotBlank()) {
+                            Spacer(Modifier.height(8.dp))
+                            Text(activity.updateStatus, fontSize = 11.5.sp, color = MaterialTheme.colorScheme.primary)
+                        }
+                        if (UpdateInstallState.lastStatus.startsWith("failed")) {
+                            Spacer(Modifier.height(6.dp))
+                            Text(UpdateInstallState.lastStatus, fontSize = 11.sp, color = Color(0xFFD64545))
+                        }
                     }
                 },
                 confirmButton = {
@@ -6092,7 +6111,7 @@ private fun CallerXApp(activity: MainActivity) {
    gets a soft blue pill behind its icon, blue label (Truecaller/design look).
    --------------------------------------------------------------------------- */
 @Composable
-private fun AppNavBar(tab: String, missedCount: Int = 0, onSelect: (String) -> Unit) {
+private fun AppNavBar(tab: String, missedCount: Int = 0, updateBadge: Boolean = false, onSelect: (String) -> Unit) {
     val accent = MaterialTheme.colorScheme.primary
     val surface = MaterialTheme.colorScheme.surface
     val inactive = MaterialTheme.colorScheme.onSurfaceVariant
@@ -6122,6 +6141,12 @@ private fun AppNavBar(tab: String, missedCount: Int = 0, onSelect: (String) -> U
                     ) {
                         Box(contentAlignment = Alignment.TopEnd) {
                             Icon(icon, label, tint = if (selected) accent else inactive, modifier = Modifier.size(21.dp))
+                            if (key == "Settings" && updateBadge) {
+                                Box(
+                                    Modifier.offset(x = 6.dp, y = (-6).dp).size(9.dp)
+                                        .clip(CircleShape).background(Color(0xFFE0453D))
+                                )
+                            }
                             if (key == "Calls" && missedCount > 0) {
                                 Box(
                                     Modifier.offset(x = 7.dp, y = (-5).dp).size(14.dp)
