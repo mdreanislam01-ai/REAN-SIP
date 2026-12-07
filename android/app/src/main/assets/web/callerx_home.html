@@ -1764,7 +1764,8 @@
             showToast('Demo data restored');
         });
 
-        document.getElementById('balance-btn').addEventListener('click', () => showToast('CallerX Balance: 37.46 BDT'));
+        /* The balance pill is handled by the document click handler below, which asks the app for a
+           real, fresh reading - the old demo never printed a made-up number here. */
         document.getElementById('view-all-freq-btn').addEventListener('click', () => showToast('Showing all frequently called contacts'));
 
         // Filter Chips
