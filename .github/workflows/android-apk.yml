@@ -102,11 +102,20 @@ jobs:
       - name: Publish installable APK download
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: callerx-v1.5.50
-          name: CallerX Android APK v1.5.50
+          tag_name: callerx-v1.5.51
+          name: CallerX Android APK v1.5.51
           target_commitish: ${{ github.sha }}
           body: |
             Installable CallerX Android APK.
+
+            v1.5.51 — The call screen now shows where the audio goes:
+            - The audio button at the bottom right turns blue and switches to a headset icon
+              whenever call audio is on a headset (Bluetooth, wired, USB-C) — not only when the
+              Speaker is on.
+            - The "Headset" tile in the call dock is coloured the moment audio leaves the
+              earpiece and names the device in use (USB-C / Wired / Bluetooth).
+            - The state is recomputed from the phone's live device list, so a headset plugged in
+              during a call updates the button immediately.
 
             v1.5.50 — Headset audio fixed at the only moment that matters, mute made absolute:
             - The audio device is now written into the call parameters before the call is
