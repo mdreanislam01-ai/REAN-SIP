@@ -102,11 +102,22 @@ jobs:
       - name: Publish installable APK download
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: callerx-v1.5.52
-          name: CallerX Android APK v1.5.52
+          tag_name: callerx-v1.5.53
+          name: CallerX Android APK v1.5.53
           target_commitish: ${{ github.sha }}
           body: |
             Installable CallerX Android APK.
+
+            v1.5.53 — Dialer header and number bar:
+            - The dialer's top strip now shows the app's own name (from the installed app label),
+              centred and bold, instead of a small hard-coded title that drifted to the left when
+              the balance chip was visible. Back stays on the left, balance/voicemail/QR on the
+              right.
+            - The "No matching contacts for 018888…" line that was drawn over the number bar is
+              gone: with no suggestion the area simply stays empty, so a freshly typed number is
+              never overlapped by truncated text.
+            - The number bar is flat now (no outline, no shadow), so the typed number no longer
+              looks highlighted/selected; it just shows the digits, copy and backspace.
 
             v1.5.52 — Speed:
             - Removed the custom "calm fling" that deliberately slowed every list: it started the
