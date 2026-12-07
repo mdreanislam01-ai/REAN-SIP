@@ -1600,8 +1600,8 @@ object SipEngine {
         val base = mutableListOf("auto" to "Automatic (headset if connected)", "earpiece" to "Phone earpiece", "speaker" to "Speaker")
         val am = try { ctx?.getSystemService(AudioManager::class.java) } catch (_: Exception) { null } ?: return base
         val devices: List<AudioDeviceInfo> = try {
-            if (Build.VERSION.SDK_INT >= 31) am.availableCommunicationDevices
-            else am.getDevices(AudioManager.GET_DEVICES_OUTPUTS)
+            if (Build.VERSION.SDK_INT >= 31) am.availableCommunicationDevices.toList()
+            else am.getDevices(AudioManager.GET_DEVICES_OUTPUTS).toList()
         } catch (_: Exception) { emptyList() }
         for (d in devices) {
             val name = try { d.productName?.toString().orEmpty() } catch (_: Exception) { "" }
@@ -4521,13 +4521,10 @@ class MainActivity : FragmentActivity() {
             callStartedAt = TelecomCallBridge.callStartedAt
             callUiRequested = true
         }
-        headsetWatchHandler.removeCallbacks(headsetWatch)
-        headsetWatchHandler.postDelayed(headsetWatch, 1500L)
     }
 
     override fun onPause() {
         super.onPause()
-        headsetWatchHandler.removeCallbacks(headsetWatch)
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -4752,13 +4749,6 @@ class MainActivity : FragmentActivity() {
     fun restartCallAudio(): Boolean { SipEngine.reapplyAudioRoute(); return true }
     fun currentCallRoute(): String = SipEngine.currentAudioRoute()
 
-    fun autoSwitchAudioEnabled(): Boolean = SipEngine.autoSwitchToHeadset()
-
-    fun setAutoSwitchAudio(on: Boolean) {
-        prefs().edit().putBoolean("setting:autoSwitchAudio", on).apply()
-        resumeTick++
-    }
-
     fun contactNameForNumber(number: String): String {
         val key = canonicalDigits(number)
         if (key.isBlank()) return ""
@@ -4775,14 +4765,6 @@ class MainActivity : FragmentActivity() {
         resumeTick++
     }
 
-    /* Plug / unplug while the app is open: a toast tells the user where call audio went. */
-    private val headsetWatchHandler = Handler(Looper.getMainLooper())
-    private val headsetWatch = object : Runnable {
-        override fun run() {
-            try { SipEngine.reapplyAudioRoute() } catch (_: Exception) { }
-            headsetWatchHandler.postDelayed(this, 3000L)
-        }
-    }
 
     /** Android 12+ needs the runtime Bluetooth permission before a headset can carry call audio. */
     fun needsBluetoothPermission(): Boolean = Build.VERSION.SDK_INT >= 31 &&
