@@ -102,11 +102,21 @@ jobs:
       - name: Publish installable APK download
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: callerx-v1.5.64
-          name: CallerX Android APK v1.5.64
+          tag_name: callerx-v1.5.65
+          name: CallerX Android APK v1.5.65
           target_commitish: ${{ github.sha }}
           body: |
             Installable CallerX Android APK.
+
+            v1.5.65 — fixes the blank Calls screen introduced in v1.5.63:
+            - The home page no longer forces a height with dynamic viewport units (on some
+              WebViews `100dvh` resolved to 0, so the whole shell - header, chips, call log -
+              collapsed and only the floating dialpad button stayed visible). The document
+              scrolls exactly like before.
+            - The header still stays fixed while the list scrolls: the shell simply stopped
+              clipping its children, so the design's `sticky` header binds to the viewport.
+            - A layout watchdog re-checks the shell after load / on resize and falls back to a
+              plain scrolling layout, so the home screen can never be left empty.
 
             v1.5.64 —
             - Swipe reveal no longer shows loud green/red blocks with "Call"/"Delete" text. The
