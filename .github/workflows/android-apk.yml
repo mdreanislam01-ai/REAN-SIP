@@ -102,11 +102,23 @@ jobs:
       - name: Publish installable APK download
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: callerx-v1.5.72
-          name: CallerX Android APK v1.5.72
+          tag_name: callerx-v1.5.73
+          name: CallerX Android APK v1.5.73
           target_commitish: ${{ github.sha }}
           body: |
             Installable CallerX Android APK.
+
+            v1.5.73 — the same avatar and the same balance pill in every header:
+            - The Calls page drew the animated avatar from the design, but every other page used a
+              clipped approximation (the whole 40dp box was circle-clipped, so the green status
+              light and the top of the head were cut off). The Compose header now draws the exact
+              same avatar - emerald breathing ring, blue aura, floating head, blinking eyes, blue
+              shoulders - and the status light sits outside the disc again.
+            - The balance chip had three different sizes (HTML 11.5px + 14px icon + border,
+              Compose 9.5sp + 11dp icon, Settings variant without padding). One shared
+              HeaderBalanceChip is now used on every tab and sub-page, and it is a little smaller:
+              10dp wallet glyph, 9.5sp text, 6x2dp padding, accent tint with a hairline border.
+            - Nothing else was touched.
 
             v1.5.72 — one header position for every page:
             - The heading used to sit at a different height on every screen: the HTML Calls page
