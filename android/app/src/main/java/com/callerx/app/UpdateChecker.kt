@@ -124,7 +124,7 @@ object UpdateChecker {
             null
         }
         if (fallback == null && lastError.isEmpty() && apiError.isNotEmpty()) lastError = apiError
-        fallback
+        return fallback
     }
 
     /** JSON API path. Leaves [lastError] set when the API itself refused the request. */
