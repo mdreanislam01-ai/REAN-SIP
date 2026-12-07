@@ -5594,8 +5594,9 @@ private fun CallerXApp(activity: MainActivity) {
             val dialBalLoading = activity.balanceFetchRequest?.accountKey == dialBalKey && dialBalKey.isNotBlank()
             val dialBalLabel = when {
                 dialBalKey.isBlank() || (dialBalCfg.portalUrl.isBlank() && dialBalCfg.balanceApiUrl.isBlank() && dialBalInfo.balanceText.isBlank()) -> ""
-                dialBalLoading -> lx("Checking…", "দেখছে…")
+                /* A cached balance always wins: refreshing must never blank the chip or the strip. */
                 dialBalInfo.balanceText.isNotBlank() -> dialBalInfo.balanceText
+                dialBalLoading -> lx("Checking…", "দেখছে…")
                 else -> lx("Balance", "ব্যালেন্স")
             }
             val favSet = remember(contacts, activity.resumeTick) {
@@ -5724,8 +5725,8 @@ private fun CallerXApp(activity: MainActivity) {
                         val balLoadingW = activity.balanceFetchRequest?.accountKey == balKeyW && balKeyW.isNotBlank()
                         val balTextW = when {
                             balKeyW.isBlank() || (balCfgW.portalUrl.isBlank() && balCfgW.balanceApiUrl.isBlank() && balInfoW.balanceText.isBlank()) -> ""
-                            balLoadingW -> lx("Checking…", "দেখছে…")
                             balInfoW.balanceText.isNotBlank() -> balInfoW.balanceText
+                            balLoadingW -> lx("Checking…", "দেখছে…")
                             else -> lx("Check balance", "ব্যালেন্স দেখুন")
                         }
                         val statusW = when {
@@ -5845,8 +5846,8 @@ private fun CallerXApp(activity: MainActivity) {
                         val balLoading = activity.balanceFetchRequest?.accountKey == balKey && balKey.isNotBlank()
                         val headerBalanceLabel = when {
                             balKey.isBlank() || (balCfg.portalUrl.isBlank() && balCfg.balanceApiUrl.isBlank() && balInfo.balanceText.isBlank()) -> ""
-                            balLoading -> lx("Checking…", "দেখছে…")
                             balInfo.balanceText.isNotBlank() -> balInfo.balanceText
+                            balLoading -> lx("Checking…", "দেখছে…")
                             else -> lx("Check balance", "ব্যালেন্স দেখুন")
                         }
                         val hits = when (tab) {
@@ -6050,8 +6051,8 @@ private fun CallerXApp(activity: MainActivity) {
                                             Spacer(Modifier.width(6.dp))
                                             Text(
                                                 when {
-                                                    balLoading -> lx("Checking balance…", "ব্যালেন্স দেখা হচ্ছে…")
                                                     balInfo.balanceText.isNotBlank() -> "${lx("Balance", "ব্যালেন্স")}: ${balInfo.balanceText}"
+                                                    balLoading -> lx("Checking balance…", "ব্যালেন্স দেখা হচ্ছে…")
                                                     else -> lx("Portal connected", "পোর্টাল সংযুক্ত")
                                                 },
                                                 fontWeight = FontWeight.Bold, fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurface, modifier = Modifier.weight(1f)
@@ -7832,8 +7833,8 @@ private fun CallSheetDialog(
     val balBusy = activity.balanceFetchRequest?.accountKey == balKey && balKey.isNotBlank()
     val sipLine = when {
         balKey.isBlank() || (balCfg.portalUrl.isBlank() && balCfg.balanceApiUrl.isBlank() && balInfo.balanceText.isBlank()) -> "HD Voice"
-        balBusy -> lx("Checking…", "দেখছে…") + " · HD Voice"
         balInfo.balanceText.isNotBlank() -> lx("Balance", "ব্যালেন্স") + ": ${balInfo.balanceText} · HD Voice"
+        balBusy -> lx("Checking…", "দেখছে…") + " · HD Voice"
         else -> "HD Voice"
     }
     LaunchedEffect(Unit) { activity.refreshSipBalance(force = false) }
@@ -10277,8 +10278,8 @@ private fun SipAccountsScreen(
                                             Column(Modifier.weight(1f)) {
                                                 Text(
                                                     when {
-                                                        balLoading -> lx("Checking portal balance…", "পোর্টাল থেকে ব্যালেন্স দেখা হচ্ছে…")
                                                         balInfo.balanceText.isNotBlank() -> "${lx("Balance", "ব্যালেন্স")}: ${balInfo.balanceText}"
+                                                        balLoading -> lx("Checking portal balance…", "পোর্টাল থেকে ব্যালেন্স দেখা হচ্ছে…")
                                                         else -> lx("Portal connected · tap refresh", "পোর্টাল সংযুক্ত · রিফ্রেশ চাপুন")
                                                     },
                                                     fontSize = 12.5.sp, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.onSurface

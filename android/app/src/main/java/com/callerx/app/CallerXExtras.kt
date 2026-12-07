@@ -1115,17 +1115,52 @@ fun extractBalanceFromText(text: String, currencyHint: String = ""): String? {
 
     // Pattern 1: Explicit balance / available credit label followed closely (same line or next line) by amount
     val p1 = Regex(
-        "(?:available\\s+balance|current\\s+balance|account\\s+balance|remaining\\s+balance|wallet\\s+balance|total\\s+balance|available\\s+credit|remaining\\s+credit|balance|ব্যালেন্স)\\s*[:\\-–]?\\s*(?:\\n\\s*)?([৳$€£₹]?\\s*-?\\d[\\d,]*(?:\\.\\d{1,4})?(?:\\s*(?:BDT|USD|EUR|GBP|TK|INR|৳|\\$))?)",
+        "(?:available\\s+balance|current\\s+balance|account\\s+balance|remaining\\s+balance|wallet\\s+balance|total\\s+balance|available\\s+credit|remaining\\s+credit|balance|ব্যালেন্স)\\s*(?::|[-–](?=\\s))?\\s*(?:\\n\\s*)?([৳$€£₹]?\\s*-?\\d[\\d,]*(?:\\.\\d{1,4})?(?:\\s*(?:BDT|USD|EUR|GBP|TK|INR|৳|\\$))?)",
         RegexOption.IGNORE_CASE
     )
+    /* Score every candidate instead of taking the first one. Portals also print call charges,
+       adjustments and "balance transfer" rows (usually negative and dated); matching the first
+       "balance ... 30.00" on the page is what produced spurious values such as "-30.00". */
+    var best: String? = null
+    var bestScore = Int.MIN_VALUE
     p1.findAll(normalized).forEach { match ->
         val candidate = match.groupValues[1].trim()
         val digitsOnly = candidate.filter { it.isDigit() }
         // Skip empty, dates like 2026, or huge IDs (> 9 digits)
-        if (digitsOnly.isNotEmpty() && digitsOnly.length <= 9 && !candidate.startsWith("202") && !Regex("^\\d{4}-\\d{2}").containsMatchIn(candidate)) {
-            return formatBalanceWithCurrency(candidate.replace(",", ""), currencyHint)
+        /* "07" out of "07/12/2026" is a date fragment, not money. */
+        val tail = normalized.substring((match.range.last + 1).coerceIn(0, normalized.length)).substringBefore('\n')
+        val dateFragment = Regex("^\\s*[/.\\-]\\s*\\d").containsMatchIn(tail)
+        val plausible = digitsOnly.isNotEmpty() && digitsOnly.length <= 9 && !dateFragment &&
+            !candidate.startsWith("202") && !Regex("^\\d{4}-\\d{2}").containsMatchIn(candidate)
+        if (plausible) {
+            val lineStart = normalized.lastIndexOf('\n', match.range.first).let { if (it < 0) 0 else it + 1 }
+            val lineEnd = normalized.indexOf('\n', match.range.first).let { if (it < 0) normalized.length else it }
+            val line = normalized.substring(lineStart.coerceIn(0, normalized.length), lineEnd.coerceIn(0, normalized.length))
+            /* Real clock times or calendar dates only - "37.46" is a decimal, not a date. */
+            val dated = Regex("\\d{1,2}:\\d{2}").containsMatchIn(line) ||
+                Regex("\\d{1,2}[/.]\\d{1,2}[/.]\\d{2,4}").containsMatchIn(line) ||
+                Regex("\\d{4}-\\d{2}-\\d{2}").containsMatchIn(line)
+            val negative = Regex("-\\s*\\d").containsMatchIn(candidate)
+            val txWord = Regex(
+                "\\b(call|charge|cost|usage|recharge|payment|adjust|adjustment|transfer|invoice|refund|topup|top-up)\\b",
+                RegexOption.IGNORE_CASE
+            ).containsMatchIn(line)
+            // A negative figure on a dated / transaction line is a charge row, never the wallet balance.
+            if (!(negative && (dated || txWord))) {
+                var score = 0
+                if (Regex("[৳$€£₹]|\\b(BDT|USD|EUR|GBP|TK|INR)\\b", RegexOption.IGNORE_CASE).containsMatchIn(candidate)) score += 4
+                if (Regex("available|current|account|remaining|wallet|total", RegexOption.IGNORE_CASE).containsMatchIn(match.value)) score += 3
+                if (!dated) score += 2
+                if (!negative) score += 2
+                val value = formatBalanceWithCurrency(candidate.replace(",", ""), currencyHint)
+                if (value.isNotBlank() && score > bestScore) {
+                    bestScore = score
+                    best = value
+                }
+            }
         }
     }
+    best?.let { return it }
 
     // Pattern 2: Currency symbol followed by number right before "balance" / "available"
     val p2 = Regex(
