@@ -102,11 +102,22 @@ jobs:
       - name: Publish installable APK download
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: callerx-v1.5.74
-          name: CallerX Android APK v1.5.74
+          tag_name: callerx-v1.5.75
+          name: CallerX Android APK v1.5.75
           target_commitish: ${{ github.sha }}
           body: |
             Installable CallerX Android APK.
+
+            v1.5.75 — the balance pill is the same everywhere again:
+            - The wallet glyph in the Calls header blew up to ~34px and the value wrapped onto two
+              lines: v1.5.73 gave it the Tailwind arbitrary classes w-[11px]/h-[11px]/text-[10px],
+              and arbitrary values are not present in the compiled callerx-home.css, so they
+              silently did nothing and the SVG fell back to its intrinsic size.
+            - The pill is now styled with real CSS (#balance-btn: inline-flex, 6x2 padding, 3px gap,
+              nowrap) and the SVG carries width/height attributes, so it cannot grow again.
+            - It also uses the exact Material "account_balance_wallet" glyph the native headers use,
+              at the same 10px size and 10px bold text - one icon, one size, on every page
+              (Calls, Favorites, Contacts, Messages, Settings, dialer strip).
 
             v1.5.74 — instant Calls tab, calm Settings, White theme:
             - Returning to Calls / call log from Contacts, Favorites, Messages or Settings used to
