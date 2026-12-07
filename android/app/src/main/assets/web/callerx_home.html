@@ -121,6 +121,39 @@
            screen on some WebViews, where the dynamic viewport unit resolved to 0.) */
         #app-shell { overflow-x: clip !important; overflow-y: visible !important; }
 
+        /* ---------------- Dial keypad (Google-Phone style, per the reference) ---------------- */
+        .cx-dial-handle { width: 42px; height: 5px; border-radius: 999px; background: #D6DEE7; margin: 0 auto; }
+        html.dark .cx-dial-handle { background: #3A4351; }
+        .cx-dial-head { display: grid; grid-template-columns: 74px 1fr 56px; align-items: center; margin-bottom: 18px; }
+        .cx-dial-paste { justify-self: start; font-size: 15px; font-weight: 600; color: var(--cx-accent, #2563EB); padding: 6px 2px; }
+        .cx-dial-display { width: 100%; min-width: 0; background: transparent; border: 0; outline: none; text-align: center;
+            font-size: 26px; font-weight: 400; letter-spacing: .02em; color: #101828; font-variant-numeric: tabular-nums; }
+        .cx-dial-display::placeholder { color: #C3CAD3; font-weight: 400; }
+        html.dark .cx-dial-display { color: #F2F5F8; }
+        html.dark .cx-dial-display::placeholder { color: #566173; }
+        .cx-dial-back { justify-self: end; width: 44px; height: 44px; display: flex; align-items: center; justify-content: center;
+            border-radius: 999px; color: #4A5563; }
+        html.dark .cx-dial-back { color: #C7D0DA; }
+        .cx-dial-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 11px; margin-bottom: 22px; }
+        .cx-dial-key { height: 68px; border-radius: 18px; background: #F4F6F9; display: flex; flex-direction: column;
+            align-items: center; justify-content: center; transition: transform .1s ease, background .15s ease; }
+        .cx-dial-key:active { transform: scale(.95); background: #E9EDF3; }
+        html.dark .cx-dial-key { background: #1C2432; }
+        html.dark .cx-dial-key:active { background: #232C3C; }
+        .cx-dial-digit { font-size: 24px; font-weight: 500; line-height: 1; color: #101828; }
+        html.dark .cx-dial-digit { color: #F2F5F8; }
+        .cx-dial-sub { font-size: 10px; font-weight: 600; letter-spacing: .18em; margin-top: 7px; color: #9AA5B1; }
+        html.dark .cx-dial-sub { color: #6B7889; }
+        .cx-dial-foot { display: grid; grid-template-columns: repeat(3, 1fr); align-items: center; }
+        .cx-dial-hide { justify-self: center; width: 52px; height: 52px; border-radius: 999px; background: #F1F4F8;
+            color: #5B6673; display: flex; align-items: center; justify-content: center; }
+        .cx-dial-hide:active { transform: scale(.94); }
+        html.dark .cx-dial-hide { background: #1C2432; color: #C7D0DA; }
+        .cx-dial-call { justify-self: center; width: 68px; height: 68px; border-radius: 999px; background: #00C853; color: #fff;
+            display: flex; align-items: center; justify-content: center;
+            box-shadow: 0 12px 26px -8px rgba(0, 200, 83, .65), 0 0 0 0 rgba(0, 200, 83, .35); }
+        .cx-dial-call:active { transform: scale(.94); }
+
         /* Active Call Ripple */
         @keyframes callRipple {
             0% { transform: scale(0.95); opacity: 0.7; }
@@ -603,36 +636,38 @@
              COMPACT T9 DIALPAD OVERLAY (DRAG-DOWN TO DISMISS)
              ========================================================= -->
         <div id="dialpad-overlay" class="hidden absolute inset-0 z-50 flex items-end">
-            <div id="dialpad-backdrop" class="sheet-backdrop absolute inset-0 bg-slate-900/45 backdrop-blur-[2px] opacity-0"></div>
-            <div id="dialpad-panel" class="sheet-panel relative w-full bg-white dark:bg-[#151E32] rounded-t-[28px] px-5 pt-2.5 pb-6 shadow-2xl translate-y-full border-t border-slate-200/70 dark:border-slate-700/80">
-                <div class="drag-handle-area pb-3 cursor-grab active:cursor-grabbing">
-                    <div class="w-10 h-1.5 rounded-full bg-slate-300 dark:bg-slate-600 mx-auto"></div>
+            <div id="dialpad-backdrop" class="sheet-backdrop absolute inset-0 bg-slate-900/35 backdrop-blur-[2px] opacity-0"></div>
+            <div id="dialpad-panel" class="sheet-panel relative w-full bg-white dark:bg-[#151E32] rounded-t-[30px] px-4 pt-3 pb-5 shadow-2xl translate-y-full">
+                <div class="drag-handle-area pb-4 cursor-grab active:cursor-grabbing">
+                    <div class="cx-dial-handle"></div>
                 </div>
 
-                <div class="flex items-center justify-between h-12 px-1 mb-3 border-b border-slate-100 dark:border-slate-800">
-                    <button id="dialpad-paste-btn" type="button" class="px-2 py-1 rounded-lg text-[11.5px] font-semibold text-[#2563EB] dark:text-blue-400 hover:bg-blue-50 dark:hover:bg-blue-950/50">
-                        Paste
-                    </button>
-                    <input id="dialpad-display" type="text" readonly value="" placeholder="Enter number" class="w-full text-center text-[22px] font-semibold tracking-wider tabular-nums bg-transparent text-slate-900 dark:text-white placeholder-slate-300 dark:placeholder-slate-600 focus:outline-none">
-                    <button id="dialpad-backspace" type="button" aria-label="Backspace" class="w-9 h-9 rounded-full flex items-center justify-center text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 active:scale-90">
-                        <svg class="w-5 h-5" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
-                            <path stroke-linecap="round" stroke-linejoin="round" d="M12 9.75L14.25 12m0 0l2.25 2.25M14.25 12l2.25-2.25M14.25 12L12 14.25m-2.58 4.92l-6.375-6.375a1.125 1.125 0 010-1.59L9.42 4.83c.211-.211.498-.33.796-.33H19.5a2.25 2.25 0 012.25 2.25v10.5a2.25 2.25 0 01-2.25 2.25h-9.284c-.298 0-.585-.119-.796-.33z"/>
+                <div class="cx-dial-head">
+                    <button id="dialpad-paste-btn" type="button" class="cx-dial-paste">Paste</button>
+                    <input id="dialpad-display" type="text" readonly value="" placeholder="Enter number"
+                           class="cx-dial-display" />
+                    <button id="dialpad-backspace" type="button" aria-label="Backspace" class="cx-dial-back">
+                        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" style="width:24px;height:24px">
+                            <path d="M20 6H9.5L3.5 12l6 6H20a1 1 0 001-1V7a1 1 0 00-1-1z"/>
+                            <path d="M13.5 9.5l5 5M18.5 9.5l-5 5"/>
                         </svg>
                     </button>
                 </div>
 
-                <div class="grid grid-cols-3 gap-2.5 mb-5" id="dialpad-keys"></div>
+                <div class="cx-dial-grid" id="dialpad-keys"></div>
 
-                <div class="flex items-center justify-center gap-6">
-                    <button id="close-dialpad-btn" type="button" class="w-12 h-12 rounded-full bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 flex items-center justify-center active:scale-90 transition-transform">
-                        <svg class="w-5 h-5" fill="none" stroke="currentColor" stroke-width="2.2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M19 9l-7 7-7-7"/></svg>
+                <div class="cx-dial-foot">
+                    <button id="close-dialpad-btn" type="button" aria-label="Hide keypad" class="cx-dial-hide">
+                        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="width:22px;height:22px">
+                            <path d="M6 9l6 6 6-6"/>
+                        </svg>
                     </button>
-                    <button id="dialpad-call-btn" type="button" class="w-16 h-16 rounded-full bg-emerald-500 hover:bg-emerald-600 text-white shadow-lg shadow-emerald-500/35 flex items-center justify-center active:scale-90 transition-all">
-                        <svg class="w-7 h-7" fill="currentColor" viewBox="0 0 24 24">
+                    <button id="dialpad-call-btn" type="button" aria-label="Call" class="cx-dial-call">
+                        <svg viewBox="0 0 24 24" fill="currentColor" style="width:30px;height:30px">
                             <path d="M6.62 10.79a15.05 15.05 0 006.59 6.59l2.2-2.2a1 1 0 011.01-.24c1.12.37 2.33.57 3.58.57a1 1 0 011 1V20a1 1 0 01-1 1C10.61 21 3 13.39 3 4a1 1 0 011-1h3.5a1 1 0 011 1c0 1.25.2 2.46.57 3.58a1 1 0 01-.25 1.01l-2.2 2.2z"/>
                         </svg>
                     </button>
-                    <span class="w-12"></span>
+                    <span></span>
                 </div>
             </div>
         </div>
@@ -1706,9 +1741,9 @@
         ];
         const dialpadDisplay = document.getElementById('dialpad-display');
         document.getElementById('dialpad-keys').innerHTML = dialpadKeys.map(k => `
-            <button type="button" data-digit="${k.num}" class="dial-key h-14 rounded-2xl bg-slate-50 dark:bg-[#0B1120]/70 hover:bg-slate-100 dark:hover:bg-slate-800 active:scale-95 flex flex-col items-center justify-center transition-all">
-                <span class="text-[21px] font-semibold text-slate-800 dark:text-slate-100 leading-none">${k.num}</span>
-                ${k.sub ? `<span class="text-[9.5px] font-semibold tracking-widest text-slate-400 dark:text-slate-500 mt-1">${k.sub}</span>` : ''}
+            <button type="button" data-digit="${k.num}" class="dial-key cx-dial-key">
+                <span class="cx-dial-digit">${k.num}</span>
+                ${k.sub ? `<span class="cx-dial-sub">${k.sub}</span>` : ''}
             </button>
         `).join('');
 
@@ -1863,9 +1898,21 @@
             showToast('Copied ' + text);
         };
 
-        window.openDialpadWithNumber = function (num) {
-            try { NB.dialer(String(num || '')); } catch (e) { }
-        };
+        /* the dialpad is the design's own bottom sheet again (Google-Phone style); it stays
+           inside the page so the numbers, the key animations and the drag handle behave,
+           and the call button still goes through the native route picker */
+
+        /* Paste: read the real clipboard through the bridge instead of the demo number */
+        var cxPasteBtn = document.getElementById('dialpad-paste-btn');
+        if (cxPasteBtn) cxPasteBtn.addEventListener('click', function (e) {
+            e.stopPropagation(); e.preventDefault();
+            var txt = '';
+            try { txt = String(NB.pasteNumber() || ''); } catch (err) { txt = ''; }
+            var num = txt.replace(/[^0-9*#+]/g, '').slice(0, 20);
+            var disp = document.getElementById('dialpad-display');
+            if (disp) disp.value = num;
+            try { showToast(num ? 'Number pasted' : 'Clipboard is empty'); } catch (err2) { }
+        });
 
         /* swipe-left / menu delete: remove here at once, tell the phone after the Undo window */
         var pendingDelete = null;
@@ -1968,12 +2015,11 @@
                 if (pc) { try { NB.openApp('contact', String(pc.number || ''), String(pc.name || '')); } catch (err) { } }
                 return;
             }
-            var el = e.target && e.target.closest ? e.target.closest('#profile-trigger,#balance-btn,#dialpad-fab,#view-all-freq-btn,#theme-toggle-btn,.menu-sip-chip') : null;
+            var el = e.target && e.target.closest ? e.target.closest('#profile-trigger,#balance-btn,#view-all-freq-btn,#theme-toggle-btn,.menu-sip-chip') : null;
             if (!el) return;
             try {
                 if (el.id === 'profile-trigger') { e.stopPropagation(); e.preventDefault(); NB.sip(); }
                 else if (el.id === 'balance-btn') { e.stopPropagation(); NB.balance(); }
-                else if (el.id === 'dialpad-fab') { e.stopPropagation(); e.preventDefault(); NB.dialer(''); }
                 else if (el.id === 'view-all-freq-btn') { e.stopPropagation(); NB.favorites(); }
                 else if (el.id === 'theme-toggle-btn') {
                     setTimeout(function () {
