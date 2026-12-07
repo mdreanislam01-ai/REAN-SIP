@@ -102,11 +102,21 @@ jobs:
       - name: Publish installable APK download
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: callerx-v1.5.77
-          name: CallerX Android APK v1.5.77
+          tag_name: callerx-v1.5.78
+          name: CallerX Android APK v1.5.78
           target_commitish: ${{ github.sha }}
           body: |
             Installable CallerX Android APK.
+
+            v1.5.78 — one call-route sheet everywhere:
+            - Calls started from Contacts, Favorites, Messages or the dialer used the old native
+              dialog. It is replaced by a pixel copy of the Calls-page sheet: drag handle, avatar +
+              "CHOOSE CALLING LINE" header, the same three gradient route cards (SIP with its live
+              balance and Online pill, SIM 1 / SIM 2 with operator pills), "Set default for this
+              contact" and the Cancel pill - identical spacing, colours and type sizes, light/dark.
+            - Live SIP balance is shown under the SIP row and refreshed when the sheet opens.
+            - Nothing else changed: same routes, same callbacks, same "set default" behaviour, and
+              the extra SIP-account chips are still there when more than one account is enabled.
 
             v1.5.77 — the "Choose calling line" sheet now shows the real SIP balance, live:
             - That line was a hard-coded design value ("Balance: 37.46 BDT · HD Voice") that never
