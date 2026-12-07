@@ -96,6 +96,10 @@
            scrolls, so `absolute inset-0` sheets ended up at the bottom of the
            whole document (invisible) and the FAB was parked below every row.
            Pinning them to the viewport keeps them on screen. */
+        /* Locked header box: 14 (pt-3.5) + 52 (pill) + 10 (pb-2.5) = 76px, exactly what every
+           Compose header uses (statusBarsPadding + 76dp), so the heading never moves or changes
+           size when you switch between Calls and the native tabs / sub-pages. */
+        #app-header { height: 76px; box-sizing: border-box; }
         #dialpad-fab { position: fixed !important; right: 20px !important; bottom: 24px !important; }
         #sip-sheet-overlay,
         #contact-profile-overlay,
@@ -187,7 +191,7 @@
         <!-- =========================================================
              1. UNIFIED TOP SEARCH-BAR HEADER (TRUECALLER-STYLE)
              ========================================================= -->
-        <header class="sticky top-0 z-30 bg-white/95 dark:bg-[#0B1120]/95 backdrop-blur-md px-3.5 pt-3.5 pb-2.5">
+        <header id="app-header" class="sticky top-0 z-30 bg-white/95 dark:bg-[#0B1120]/95 backdrop-blur-md px-3.5 pt-3.5 pb-2.5">
             <div id="unified-search-bar" class="relative flex items-center justify-between h-[52px] pl-1.5 pr-1.5 rounded-full bg-white dark:bg-[#151E32] border border-slate-200/90 dark:border-slate-700/80 shadow-[0_2px_12px_rgba(15,23,42,0.06)] dark:shadow-[0_4px_18px_rgba(0,0,0,0.4)] transition-all duration-200 focus-within:border-[#2563EB]/70 focus-within:ring-2 focus-within:ring-[#2563EB]/15">
 
                 <!-- LEFT: User Profile Avatar + Glowing SIP Status Light -->

@@ -102,11 +102,22 @@ jobs:
       - name: Publish installable APK download
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: callerx-v1.5.71
-          name: CallerX Android APK v1.5.71
+          tag_name: callerx-v1.5.72
+          name: CallerX Android APK v1.5.72
           target_commitish: ${{ github.sha }}
           body: |
             Installable CallerX Android APK.
+
+            v1.5.72 — one header position for every page:
+            - The heading used to sit at a different height on every screen: the HTML Calls page
+              (14 + 52 + 10 = 76px), the Compose tabs (8 + 52 + 8 = 68dp), Settings (68dp),
+              sub-page back bars (66dp) and the extra screens (68dp with a larger title). Switching
+              tabs or opening a sub-page therefore moved and resized the heading.
+            - Now every header uses the same geometry: 76dp below the status bar with a 52dp row,
+              14dp side padding, an 18sp title and the same back-arrow bar (AppTopBar / ExtraTopBar
+              / TopBar / contact profile / Settings / app strip). The HTML header is locked to
+              76px so it can never drift again.
+            - The legacy TopBar is a thin wrapper over the shared bar, so all 15 sub-pages match.
 
             v1.5.71 — in-app update actually happens by itself:
             - The update check used to depend only on api.github.com, which is rate limited and
