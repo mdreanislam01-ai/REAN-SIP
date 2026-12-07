@@ -469,10 +469,20 @@ private fun saveSipAccounts(context: Context, list: List<SipAccount>) {
     context.getSharedPreferences("callerx", Context.MODE_PRIVATE).edit().putString("sip_accounts", arr.toString()).apply()
 }
 
+private var blockedRawCache: String? = null
+private var blockedParsedCache: List<String> = emptyList()
+
+/* Called once per visible call-row on every recomposition: parsing the JSON again each time
+   showed up as stutter while scrolling, so the parsed list is kept until the value changes. */
 private fun loadBlockedNumbers(context: Context): List<String> {
     return try {
-        val arr = JSONArray(context.getSharedPreferences("callerx", Context.MODE_PRIVATE).getString("blocked", "[]") ?: "[]")
-        (0 until arr.length()).map { arr.getString(it) }.toMutableList()
+        val raw = context.getSharedPreferences("callerx", Context.MODE_PRIVATE).getString("blocked", "[]") ?: "[]"
+        if (raw === blockedRawCache) return blockedParsedCache
+        val arr = JSONArray(raw)
+        val parsed = (0 until arr.length()).map { arr.getString(it) }
+        blockedRawCache = raw
+        blockedParsedCache = parsed
+        parsed
     } catch (_: Exception) { mutableListOf() }
 }
 
@@ -6201,26 +6211,6 @@ private fun SearchField(
     }
 }
 
-/* A calmer fling: with the default physics one flick raced through dozens of
-   call rows, which made it hard to stop on the number you were looking for. */
-@Composable
-private fun rememberSlowFling(): FlingBehavior {
-    return remember {
-        object : FlingBehavior {
-            override suspend fun ScrollScope.performFling(initialVelocity: Float): Float {
-                var velocity = initialVelocity * 0.55f          // start calmer than the default
-                while (kotlin.math.abs(velocity) > 90f) {
-                    val consumed = scrollBy(velocity * 0.016f)   // ~one frame
-                    if (kotlin.math.abs(consumed) < 0.5f) break  // hit the end of the list
-                    velocity *= 0.90f                            // damp every frame
-                    delay(16)
-                }
-                return 0f
-            }
-        }
-    }
-}
-
 /* Small helper so the header can be a darker shade of the accent in dark mode. */
 private fun shade(c: Color, f: Float) = Color(
     (c.red * f).coerceIn(0f, 1f), (c.green * f).coerceIn(0f, 1f), (c.blue * f).coerceIn(0f, 1f), c.alpha
@@ -6286,15 +6276,44 @@ private fun LockScreen(
 }
 
 /* Contact photo when the contact has one, initials otherwise. */
+/* Small decoded-avatar cache: scrolling back up no longer re-decodes every photo. */
+private object AvatarCache {
+    private val lru = object : android.util.LruCache<String, androidx.compose.ui.graphics.ImageBitmap>(6 * 1024) {
+        override fun sizeOf(key: String, value: androidx.compose.ui.graphics.ImageBitmap): Int =
+            value.width * value.height * 4 / 1024
+    }
+    fun get(uri: String): androidx.compose.ui.graphics.ImageBitmap? =
+        if (uri.isBlank()) null else try { lru.get(uri) } catch (_: Exception) { null }
+    fun put(uri: String, bmp: androidx.compose.ui.graphics.ImageBitmap) {
+        try { if (uri.isNotBlank()) lru.put(uri, bmp) } catch (_: Exception) { }
+    }
+}
+
 @Composable
 private fun PersonAvatar(person: Person, photoUri: String, tint: Color, size: androidx.compose.ui.unit.Dp, onClick: () -> Unit) {
     val context = LocalContext.current
-    var bitmap by remember(photoUri) { mutableStateOf<androidx.compose.ui.graphics.ImageBitmap?>(null) }
+    var bitmap by remember(photoUri) { mutableStateOf(AvatarCache.get(photoUri)) }
     LaunchedEffect(photoUri) {
+        if (bitmap != null) return@LaunchedEffect
         bitmap = withContext(Dispatchers.IO) {
             try {
                 if (photoUri.isBlank()) null
-                else context.contentResolver.openInputStream(Uri.parse(photoUri))?.use { android.graphics.BitmapFactory.decodeStream(it)?.asImageBitmap() }
+                else {
+                    val uri = Uri.parse(photoUri)
+                    /* Decode at ~128 px instead of full resolution: a 44dp avatar used to
+                       allocate the whole camera photo, which is what made the call list and
+                       the contacts list stutter while scrolling. */
+                    val bounds = android.graphics.BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                    context.contentResolver.openInputStream(uri)?.use { android.graphics.BitmapFactory.decodeStream(it, null, bounds) }
+                    var sample = 1
+                    while (bounds.outWidth / (sample * 2) >= 128 && bounds.outHeight / (sample * 2) >= 128) sample *= 2
+                    val opts = android.graphics.BitmapFactory.Options().apply { inSampleSize = sample }
+                    val bmp = context.contentResolver.openInputStream(uri)?.use {
+                        android.graphics.BitmapFactory.decodeStream(it, null, opts)
+                    }?.asImageBitmap()
+                    bmp?.let { AvatarCache.put(photoUri, it) }
+                    bmp
+                }
             } catch (_: Exception) { null }
         }
     }
@@ -6443,7 +6462,7 @@ private fun CallsTab(
                 }
             }
             val savedDigits = remember(contacts) { contacts.map { canonicalDigits(it.number) }.toSet() }
-            LazyColumn(Modifier.weight(1f), contentPadding = PaddingValues(bottom = 90.dp), flingBehavior = rememberSlowFling()) {
+            LazyColumn(Modifier.weight(1f), contentPadding = PaddingValues(bottom = 90.dp)) {
                 if (grouped.isEmpty() && contactHits.isEmpty()) item {
                     Column(Modifier.fillMaxWidth().padding(horizontal = 28.dp, vertical = 48.dp), horizontalAlignment = Alignment.CenterHorizontally) {
                         Box(Modifier.size(64.dp).clip(CircleShape).background(MaterialTheme.colorScheme.primary.copy(alpha = 0.10f)), contentAlignment = Alignment.Center) {
@@ -6696,7 +6715,7 @@ private fun ContactsTab(
     /* Real favorites (starred in contact details), not just the first five. */
     val favs = remember(visible, favorites) { visible.filter { it.number in favorites } }
     Box(Modifier.fillMaxSize()) {
-        LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 90.dp), flingBehavior = rememberSlowFling()) {
+        LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 90.dp)) {
             if (query.isBlank() && favs.isNotEmpty()) {
                 item(key = "fav-title") { SectionTitle("FAVORITES · ${favs.size}") }
                 itemsIndexed(favs, key = { i, p -> "fav-$i-${p.number}" }) { _, p -> ContactRow(p, { onOpen(p) }, { onCall(p) }, { onMessage(p) }, { onSpeedDial(p) }) }
@@ -6798,7 +6817,7 @@ private fun MessagesTab(
         else messages.filter { matchesQuery(it.first, it.first, query) || it.second.contains(query.trim(), true) }
     }
     Box(Modifier.fillMaxSize()) {
-        LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 96.dp), flingBehavior = rememberSlowFling()) {
+        LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 96.dp)) {
             item {
                 Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                     listOf(
@@ -11436,7 +11455,7 @@ private fun FavoritesTab(
     onBrowseContacts: () -> Unit = {}
 ) {
     val rows = remember(favorites) { favorites.chunked(2) }
-    LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 90.dp), flingBehavior = rememberSlowFling()) {
+    LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 90.dp)) {
         item { SectionTitle("FAVORITES · ${favorites.size}") }
         if (favorites.isEmpty()) {
             item {
