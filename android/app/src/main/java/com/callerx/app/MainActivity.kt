@@ -6322,6 +6322,47 @@ private fun HomeHeader(
     }
 }
 
+/* Round account avatar for the header: the initial with a soft breathing ring, a status
+   light at the bottom-right (green online / amber offline / red no account) and the unseen
+   missed-call count in a red bubble on the top-right. */
+@Composable
+private fun AccountBadge(online: Boolean, label: String, badgeCount: Int = 0, onClick: () -> Unit) {
+    val accent = MaterialTheme.colorScheme.primary
+    val surface = MaterialTheme.colorScheme.surface
+    val trimmed = label.trim()
+    val initial = trimmed.take(1).uppercase().ifBlank { "?" }
+    val dot = when {
+        trimmed.isBlank() -> Color(0xFFE05B5B)
+        online -> Color(0xFF27AE60)
+        else -> Color(0xFFF0A33A)
+    }
+    val breathe = rememberInfiniteTransition(label = "acctBadge")
+    val ringAlpha by breathe.animateFloat(
+        initialValue = 0.10f,
+        targetValue = 0.26f,
+        animationSpec = infiniteRepeatable(tween(1600, easing = FastOutSlowInEasing), RepeatMode.Reverse),
+        label = "acctRing"
+    )
+    Box(Modifier.size(40.dp).clip(CircleShape).clickable(onClick = onClick), contentAlignment = Alignment.Center) {
+        Box(Modifier.size(38.dp).clip(CircleShape).background(accent.copy(alpha = ringAlpha)))
+        Box(Modifier.size(32.dp).clip(CircleShape).background(accent.copy(alpha = 0.15f)), contentAlignment = Alignment.Center) {
+            Text(initial, color = accent, fontWeight = FontWeight.Bold, fontSize = 14.sp)
+        }
+        Box(
+            Modifier.align(Alignment.BottomEnd).size(11.dp).clip(CircleShape).background(dot)
+                .border(1.6.dp, surface, CircleShape)
+        )
+        if (badgeCount > 0) {
+            Box(
+                Modifier.align(Alignment.TopEnd).size(16.dp).clip(CircleShape).background(Color(0xFFE0453D)),
+                contentAlignment = Alignment.Center
+            ) {
+                Text(if (badgeCount > 99) "99" else "$badgeCount", color = Color.White, fontSize = 8.5.sp, fontWeight = FontWeight.Bold)
+            }
+        }
+    }
+}
+
 /* Compact full-width pill search box inside the coloured header:
    adapts to light and dark mode cleanly, with quick keypad shortcut. */
 @Composable
