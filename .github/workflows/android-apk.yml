@@ -102,11 +102,24 @@ jobs:
       - name: Publish installable APK download
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: callerx-v1.5.53
-          name: CallerX Android APK v1.5.53
+          tag_name: callerx-v1.5.54
+          name: CallerX Android APK v1.5.54
           target_commitish: ${{ github.sha }}
           body: |
             Installable CallerX Android APK.
+
+            v1.5.54 — Truecaller-style home:
+            - One slim header strip on every tab: round SIP-account avatar on the left with a
+              green/amber/red status light (online, offline, no account) and a red unseen
+              missed-call bubble, the app's own name as a centred wordmark in the middle, and
+              a smaller balance chip plus a three-dot menu on the right.
+            - The old tall coloured heading is gone (it took a third of the screen); the header
+              is white and about half the height.
+            - One search box under it, the same on Calls, Favorites, Contacts and Messages, so
+              there is no separate search screen any more.
+            - Calls tab now opens with a "Frequently called" strip like Truecaller: circles with
+              the contact photo or initial, a count bubble and the number of calls.
+            - Dialer: same slim white strip with the app name centred.
 
             v1.5.53 — Dialer header and number bar:
             - The dialer's top strip now shows the app's own name (from the installed app label),
