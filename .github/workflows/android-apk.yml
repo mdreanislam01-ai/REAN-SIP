@@ -102,11 +102,26 @@ jobs:
       - name: Publish installable APK download
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: callerx-v1.5.48
-          name: CallerX Android APK v1.5.48
+          tag_name: callerx-v1.5.49
+          name: CallerX Android APK v1.5.49
           target_commitish: ${{ github.sha }}
           body: |
             Installable CallerX Android APK.
+
+            v1.5.49 — USB-C / wired headset routing, the part that was missing:
+            - liblinphone only honours a device taken from core.extendedAudioDevices; devices
+              taken from core.audioDevices are silently ignored by the setter (documented SDK
+              gotcha). CallerX now looks the headset up in the extended list and prefers the
+              AAudio entry, which is the only driver able to select an exact device.
+            - The SDK's own route changes are turned off ([sound]
+              android_disable_audio_route_changes=1): mediastreamer2 used to move Android's
+              communication device behind our back, which is what kept the voice path on the
+              earpiece while the stream believed it was on the headset.
+            - The route is applied once when the call is connected and again when the audio
+              stream starts, plus from the audio button list — one code path for Speaker,
+              earpiece, Bluetooth, wired and USB-C.
+            - Audio diagnostics now print the extended device list with drivers, the core output
+              device and the core default output device.
 
             v1.5.48 — All of the old headset code removed; audio like Google Phone / Truecaller:
             - Every previous Bluetooth / wired / USB-C mechanism is gone: no AudioDeviceCallback,
