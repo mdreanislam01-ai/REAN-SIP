@@ -102,11 +102,24 @@ jobs:
       - name: Publish installable APK download
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: callerx-v1.5.49
-          name: CallerX Android APK v1.5.49
+          tag_name: callerx-v1.5.50
+          name: CallerX Android APK v1.5.50
           target_commitish: ${{ github.sha }}
           body: |
             Installable CallerX Android APK.
+
+            v1.5.50 — Headset audio fixed at the only moment that matters, mute made absolute:
+            - The audio device is now written into the call parameters before the call is
+              created (callParams.setOutputAudioDevice). A running call already has its sound
+              card open, and re-routing it afterwards is ignored by several ROMs — which is why
+              every earlier attempt at changing the route "did nothing". It is still re-applied
+              when the call connects, when the stream starts and from the audio button list.
+            - Mute now applies in EVERY call state (including "Connecting…"), is verified 0.7 s
+              later and retried if the SDK dropped it, and additionally mutes the microphone at
+              the Android HAL (AudioManager.setMicrophoneMute) while the call is muted. The HAL
+              mute is cleared when the call ends or is unmuted.
+            - Audio diagnostics print the real mute state: requested value, the call's own flag,
+              the core mic flag, the HAL mute and how many retries were needed.
 
             v1.5.49 — USB-C / wired headset routing, the part that was missing:
             - liblinphone only honours a device taken from core.extendedAudioDevices; devices
