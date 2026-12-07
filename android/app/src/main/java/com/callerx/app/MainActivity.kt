@@ -1618,8 +1618,12 @@ object SipEngine {
                 core?.reloadSoundDevices()
             }
         } catch (t: Throwable) { recordNonFatal("applyAudioRoute.linphone", t) }
-        headsetActive = key == "bluetooth" || key == "wired" || key == "usb" ||
-            (key == "auto" && currentAudioRoute() != "earpiece" && currentAudioRoute() != "speaker")
+        headsetActive = when (key) {
+            "bluetooth", "wired", "usb" -> true
+            "speaker", "earpiece" -> false
+            /* "auto": whatever headset is plugged in is the route Android is using. */
+            else -> autoHeadsetKey() != null
+        }
     }
 
     /** Which headset is plugged in right now, as an [applyAudioRoute] key ("auto" when none). */
@@ -4687,7 +4691,21 @@ class MainActivity : FragmentActivity() {
     fun toggleMute(muted: Boolean) { SipEngine.toggleMute(muted) }
     fun toggleHold(held: Boolean) { SipEngine.toggleHold(held) }
     fun setSpeakerOn(enabled: Boolean) { SipEngine.setSpeakerOn(enabled) }
-    fun headsetConnected(): Boolean = SipEngine.headsetActive
+    /**
+     * True when call audio is on a headset right now — recomputed from the phone's live device
+     * list, so plugging a headset during a call colours the button immediately.
+     */
+    fun headsetConnected(): Boolean {
+        val pref = try { prefs().getString("setting:callRoute", "auto") ?: "auto" } catch (_: Exception) { "auto" }
+        return when (pref) {
+            "speaker", "earpiece" -> false
+            "bluetooth", "wired", "usb" -> true
+            else -> SipEngine.autoHeadsetKey() != null
+        }
+    }
+
+    /** "usb" / "wired" / "bluetooth" / "" for the headset in use in Automatic mode. */
+    fun autoHeadsetName(): String = SipEngine.autoHeadsetKey() ?: ""
     fun sipCallSummaries(): List<CallSummary> = SipEngine.callSummaries()
     fun addSipCall(number: String): Boolean = SipEngine.startSecondCall(number)
     fun swapSipCalls() { SipEngine.swapCalls() }
@@ -7841,7 +7859,12 @@ private fun NativeCallScreen(
                                         "usb" -> "USB-C"
                                         "wired" -> lx("Wired", "হেডসেট")
                                         "earpiece" -> lx("Earpiece", "ইয়ারপিস")
-                                        else -> if (activity.headsetConnected()) lx("Headset", "হেডসেট") else lx("Audio", "অডিও")
+                                        else -> when (activity.autoHeadsetName()) {
+                                            "usb" -> "USB-C"
+                                            "wired" -> lx("Wired", "হেডসেট")
+                                            "bluetooth" -> "Bluetooth"
+                                            else -> lx("Audio", "অডিও")
+                                        }
                                     }
                                     Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(14.dp)) {
                                         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly) {
@@ -7936,14 +7959,17 @@ private fun NativeCallScreen(
                                                 labelColor = if (noteText.isNotBlank()) accent else textVar,
                                                 modifier = Modifier.weight(1f)
                                             ) { subPanel = "note" }
-                                            val audioNonDefault = activity.prefsRouteChoice() != "auto"
+                                            /* Coloured as soon as the call audio is NOT on the plain
+                                               earpiece: speaker, Bluetooth, wired or USB-C. */
+                                            val audioActive = activity.speaker || activity.headsetConnected() ||
+                                                activity.prefsRouteChoice() != "auto"
                                             SonicControlBtn(
                                                 icon = Icons.Filled.Headset,
                                                 label = routeShort,
-                                                boxBg = if (audioNonDefault) accent else surfaceBtn,
-                                                border = if (audioNonDefault) accent else outline,
-                                                iconTint = if (audioNonDefault) Color.White else textPrimary,
-                                                labelColor = if (audioNonDefault) accent else textVar,
+                                                boxBg = if (audioActive) accent else surfaceBtn,
+                                                border = if (audioActive) accent else outline,
+                                                iconTint = if (audioActive) Color.White else textPrimary,
+                                                labelColor = if (audioActive) accent else textVar,
                                                 modifier = Modifier.weight(1f)
                                             ) { subPanel = "audio" }
                                         }
@@ -8250,8 +8276,8 @@ private fun NativeCallScreen(
                                     Modifier
                                         .size(60.dp)
                                         .clip(CircleShape)
-                                        .background(if (activity.speaker) accent else surfaceBtn)
-                                        .border(1.dp, if (activity.speaker) accent else outline, CircleShape)
+                                        .background(if (activity.speaker || activity.headsetConnected()) accent else surfaceBtn)
+                                        .border(1.dp, if (activity.speaker || activity.headsetConnected()) accent else outline, CircleShape)
                                         .clickable {
                                             /* Like Google Phone / Truecaller: the audio button opens the
                                                list of outputs this phone reports (speaker, earpiece,
@@ -8262,9 +8288,9 @@ private fun NativeCallScreen(
                                     contentAlignment = Alignment.Center
                                 ) {
                                     Icon(
-                                        Icons.Filled.VolumeUp,
-                                        contentDescription = lx("Speaker", "স্পিকার"),
-                                        tint = if (activity.speaker) Color.White else textPrimary,
+                                        if (activity.headsetConnected()) Icons.Filled.Headset else Icons.Filled.VolumeUp,
+                                        contentDescription = if (activity.headsetConnected()) lx("Headset", "হেডসেট") else lx("Speaker", "স্পিকার"),
+                                        tint = if (activity.speaker || activity.headsetConnected()) Color.White else textPrimary,
                                         modifier = Modifier.size(22.dp)
                                     )
                                 }
