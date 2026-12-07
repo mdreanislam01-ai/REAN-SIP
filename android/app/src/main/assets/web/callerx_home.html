@@ -107,6 +107,19 @@
         #app-shell { padding-bottom: 96px; }
         /* demo-only entries have no meaning with real data */
         #reset-demo-btn { display: none !important; }
+        /* The shell is the scroll container (the design assumed a fixed-height phone
+           frame). With the document scrolling, `sticky top-0` on the header could not
+           stick - the header now stays put while the numbers scroll underneath. */
+        html, body { height: 100% !important; overflow: hidden !important; }
+        #app-shell {
+            height: 100vh !important;
+            height: 100dvh !important;
+            min-height: 0 !important;
+            overflow-y: auto !important;
+            overflow-x: hidden !important;
+            -webkit-overflow-scrolling: touch;
+            overscroll-behavior-y: contain;
+        }
 
         /* Active Call Ripple */
         @keyframes callRipple {

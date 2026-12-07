@@ -4596,9 +4596,15 @@ class MainActivity : FragmentActivity() {
         /* Only the modern insets controller is used: the legacy
            systemUiVisibility flags used to fight it and left white icons on a
            white status bar. CallerXApp sets the colours/appearance per screen. */
-        window.statusBarColor = 0xFF087DB8.toInt()   // default accent; repainted by CallerXApp
-        androidx.core.view.WindowCompat.getInsetsController(window, window.decorView).isAppearanceLightNavigationBars = true
-        window.navigationBarColor = android.graphics.Color.rgb(234, 240, 252)
+        val startDark = getSharedPreferences("callerx", MODE_PRIVATE).getBoolean("dark", false)
+        window.statusBarColor = if (startDark) android.graphics.Color.rgb(25, 29, 36)
+        else android.graphics.Color.WHITE                       // repainted per screen by CallerXApp
+        androidx.core.view.WindowCompat.getInsetsController(window, window.decorView).run {
+            isAppearanceLightStatusBars = !startDark
+            isAppearanceLightNavigationBars = !startDark
+        }
+        window.navigationBarColor = if (startDark) android.graphics.Color.rgb(25, 29, 36)
+        else android.graphics.Color.WHITE
         intent?.data?.schemeSpecificPart?.let { dialIntentNumber = it }
         callUiRequested = intent?.getBooleanExtra("callerx_open_call", false) == true
         CallBridge.activity = this
@@ -5332,11 +5338,20 @@ private fun CallerXApp(activity: MainActivity) {
         if (win != null) {
             val statusColor = when (screen) {
                 "call" -> if (dark && amoled) Color.Black else if (dark) Color(0xFF070C15) else Color(0xFFF6F9FC)
-                else -> color                                                     // accent header, white icons
+                else -> scheme.surface
             }
-            if (Build.VERSION.SDK_INT < 35) win.statusBarColor = statusColor.toArgb()   // ignored (edge-to-edge) on Android 15+
-            androidx.core.view.WindowCompat.getInsetsController(win, view).isAppearanceLightStatusBars =
-                screen == "call" && !dark
+            /* Android 15+ (API 35) forces edge-to-edge: statusBarColor is ignored, the strip
+               is simply whatever the app draws there. White icons over the light header made
+               the clock / network / battery look washed out, so the icons now follow the theme
+               (dark icons on a light app, light icons on a dark one) and the bar colour is set
+               for the older versions that still honour it. */
+            val controller = androidx.core.view.WindowCompat.getInsetsController(win, view)
+            if (Build.VERSION.SDK_INT < 35) {
+                win.statusBarColor = statusColor.toArgb()
+                win.navigationBarColor = scheme.surface.toArgb()
+            }
+            controller.isAppearanceLightStatusBars = !dark
+            controller.isAppearanceLightNavigationBars = !dark
             /* Call screen must show over the lock screen and keep the screen on,
                otherwise locking the phone kills the visible call UI / mic. */
             if (screen == "call") {
@@ -10099,24 +10114,31 @@ private fun SettingsScreen(
                     shadowElevation = 2.dp,
                     modifier = Modifier.fillMaxWidth()
                 ) {
-                    Row(
-                        Modifier.fillMaxWidth().height(52.dp).padding(start = 5.dp, end = 8.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        AccountBadge(online = activity.registered, label = settingsAccLabel, onClick = onSip)
-                        Text(
-                            lx("Settings", "সেটিংস"), Modifier.weight(1f).padding(horizontal = 6.dp),
-                            textAlign = TextAlign.Center, fontSize = 18.sp, fontWeight = FontWeight.Black,
-                            letterSpacing = (-0.5).sp, color = MaterialTheme.colorScheme.onSurface
-                        )
-                        if (settingsBalance.isNotBlank()) {
-                            Surface(onClick = { activity.refreshSipBalance(settingsAcc, force = true) }, shape = RoundedCornerShape(50), color = MaterialTheme.colorScheme.primary.copy(alpha = 0.10f)) {
-                                Row(Modifier.padding(horizontal = 7.dp, vertical = 3.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(3.dp)) {
-                                    Icon(Icons.Filled.AccountBalanceWallet, null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(11.dp))
-                                    Text(settingsBalance, fontSize = 9.5.sp, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.primary, maxLines = 1, modifier = Modifier.widthIn(max = 70.dp), overflow = TextOverflow.Ellipsis)
+                    Box(Modifier.fillMaxWidth().height(52.dp)) {
+                        Row(
+                            Modifier.fillMaxSize().padding(start = 5.dp, end = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            AccountBadge(online = activity.registered, label = settingsAccLabel, onClick = onSip)
+                            Spacer(Modifier.weight(1f))
+                            if (settingsBalance.isNotBlank()) {
+                                Surface(onClick = { activity.refreshSipBalance(settingsAcc, force = true) }, shape = RoundedCornerShape(50), color = MaterialTheme.colorScheme.primary.copy(alpha = 0.10f)) {
+                                    Row(Modifier.padding(horizontal = 7.dp, vertical = 3.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(3.dp)) {
+                                        Icon(Icons.Filled.AccountBalanceWallet, null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(11.dp))
+                                        Text(settingsBalance, fontSize = 9.5.sp, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.primary, maxLines = 1, modifier = Modifier.widthIn(max = 70.dp), overflow = TextOverflow.Ellipsis)
+                                    }
                                 }
                             }
                         }
+                        /* Centred in the pill, no matter how wide the avatar or the balance chip is
+                           (the title used to slide around as the balance changed). */
+                        Text(
+                            lx("Settings", "সেটিংস"),
+                            modifier = Modifier.align(Alignment.Center),
+                            textAlign = TextAlign.Center, fontSize = 18.sp, fontWeight = FontWeight.Black,
+                            letterSpacing = (-0.5).sp, maxLines = 1,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
                     }
                 }
             }
