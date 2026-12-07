@@ -5555,19 +5555,13 @@ private fun CallerXApp(activity: MainActivity) {
             Scaffold(
                 containerColor = MaterialTheme.colorScheme.background,
                 contentWindowInsets = WindowInsets(0, 0, 0, 0),
-                bottomBar = {
-                    /* Hidden on the Home tab: there the designer's own HTML nav is used. */
-                    run {
-                        val missedSeen = remember(activity.resumeTick, recentCalls) { activity.missedSeenAt() }
-                        val missedCount = remember(recentCalls, missedSeen) {
-                            val dayAgo = System.currentTimeMillis() - 24L * 3600 * 1000
-                            recentCalls.count { it.callType == CallLog.Calls.MISSED_TYPE && it.ts >= dayAgo && it.ts > missedSeen }
-                        }
-                        AppNavBar(tab = tab, missedCount = missedCount, updateBadge = activity.updateInfo != null) { key -> tab = key; query = "" }
-                    }
-                }
+                /* The bar lives at the end of the content Column (not as a Scaffold overlay):
+                   an AndroidView (the HTML home) is drawn above Compose overlays, so a bar
+                   stacked *over* the WebView used to be covered by the call log. */
+                bottomBar = { }
             ) { padding ->
                 Column(Modifier.fillMaxSize().padding(padding)) {
+                  Box(Modifier.weight(1f)) {
                     if (tab == "Calls") {
                         /* The home screen *is* the designer's own file
                            (assets/web/callerx_home.html) rendered in a WebView - same markup,
@@ -5781,6 +5775,8 @@ private fun CallerXApp(activity: MainActivity) {
                         }
                     }
                     }
+                  }
+                  AppNavBar(tab = tab, updateBadge = activity.updateInfo != null) { key -> tab = key; query = "" }
                 }
             }
         }
@@ -6179,7 +6175,7 @@ private fun CallerXApp(activity: MainActivity) {
    gets a soft blue pill behind its icon, blue label (Truecaller/design look).
    --------------------------------------------------------------------------- */
 @Composable
-private fun AppNavBar(tab: String, missedCount: Int = 0, updateBadge: Boolean = false, onSelect: (String) -> Unit) {
+private fun AppNavBar(tab: String, updateBadge: Boolean = false, onSelect: (String) -> Unit) {
     val accent = MaterialTheme.colorScheme.primary
     val surface = MaterialTheme.colorScheme.surface
     val inactive = MaterialTheme.colorScheme.onSurfaceVariant
@@ -6214,15 +6210,6 @@ private fun AppNavBar(tab: String, missedCount: Int = 0, updateBadge: Boolean = 
                                     Modifier.offset(x = 6.dp, y = (-6).dp).size(9.dp)
                                         .clip(CircleShape).background(Color(0xFFE0453D))
                                 )
-                            }
-                            if (key == "Calls" && missedCount > 0) {
-                                Box(
-                                    Modifier.offset(x = 7.dp, y = (-5).dp).size(14.dp)
-                                        .clip(CircleShape).background(Color(0xFFE0453D)),
-                                    contentAlignment = Alignment.Center
-                                ) {
-                                    Text(if (missedCount > 9) "9+" else "$missedCount", color = Color.White, fontSize = 7.5.sp, fontWeight = FontWeight.Bold)
-                                }
                             }
                         }
                     }
@@ -6288,7 +6275,7 @@ private fun HomeHeader(
                 Modifier.fillMaxWidth().height(52.dp).padding(start = 5.dp, end = 4.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                AccountBadge(online = online, label = accountLabel, badgeCount = badgeCount, onClick = onSip)
+                AccountBadge(online = online, label = accountLabel, onClick = onSip)
                 Box(
                     Modifier.weight(1f).padding(horizontal = 6.dp).clickable {
                         /* The field is always composed - focus only works once it exists,
@@ -6311,12 +6298,23 @@ private fun HomeHeader(
                     )
                     if (query.isEmpty()) {
                         if (!typing) {
-                            Text(
-                                appName, textAlign = TextAlign.Center,
-                                fontSize = 18.sp, fontWeight = FontWeight.Black,
-                                letterSpacing = (-0.5).sp, maxLines = 1, overflow = TextOverflow.Ellipsis,
-                                color = textMain
-                            )
+                            /* Same wordmark as the HTML header: dark word, accent-coloured X. */
+                            val brandBase = if (appName.length > 1 && appName.endsWith("X")) appName.dropLast(1) else appName
+                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.Center) {
+                                Text(
+                                    brandBase, textAlign = TextAlign.Center,
+                                    fontSize = 18.sp, fontWeight = FontWeight.Black,
+                                    letterSpacing = (-0.5).sp, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                                    color = textMain
+                                )
+                                if (brandBase != appName) {
+                                    Text(
+                                        appName.takeLast(1), textAlign = TextAlign.Center,
+                                        fontSize = 18.sp, fontWeight = FontWeight.Black,
+                                        letterSpacing = (-0.5).sp, maxLines = 1, color = accent
+                                    )
+                                }
+                            }
                         } else {
                             Text(
                                 lx("Search name, number or T9", "নাম, নম্বর বা T9 খুঁজুন"),
@@ -6423,11 +6421,10 @@ private fun HomeHeader(
    light at the bottom-right (green online / amber offline / red no account) and the unseen
    missed-call count in a red bubble on the top-right. */
 @Composable
-private fun AccountBadge(online: Boolean, label: String, badgeCount: Int = 0, onClick: () -> Unit) {
+private fun AccountBadge(online: Boolean, label: String, onClick: () -> Unit) {
     val accent = MaterialTheme.colorScheme.primary
     val surface = MaterialTheme.colorScheme.surface
     val trimmed = label.trim()
-    val initial = trimmed.take(1).uppercase().ifBlank { "?" }
     val dot = when {
         trimmed.isBlank() -> Color(0xFFE05B5B)
         online -> Color(0xFF27AE60)
@@ -6441,22 +6438,26 @@ private fun AccountBadge(online: Boolean, label: String, badgeCount: Int = 0, on
         label = "acctRing"
     )
     Box(Modifier.size(40.dp).clip(CircleShape).clickable(onClick = onClick), contentAlignment = Alignment.Center) {
-        Box(Modifier.size(38.dp).clip(CircleShape).background(accent.copy(alpha = ringAlpha)))
-        Box(Modifier.size(32.dp).clip(CircleShape).background(accent.copy(alpha = 0.15f)), contentAlignment = Alignment.Center) {
-            Text(initial, color = accent, fontWeight = FontWeight.Bold, fontSize = 14.sp)
+        Box(Modifier.size(39.dp).clip(CircleShape).background(accent.copy(alpha = ringAlpha)))
+        /* The design's default avatar: soft blue disc, little character, blue shoulders.
+           No red missed-count bubble on the profile (the design keeps only the status light). */
+        Canvas(Modifier.size(33.dp).clip(CircleShape)) {
+            val w = size.width
+            val h = size.height
+            drawRect(Color(0xFFE8F1FF))
+            drawCircle(Color(0xFF2563EB), radius = w * 0.50f, center = Offset(w * 0.5f, h * 1.18f))
+            drawArc(
+                Color(0xFF0F172A), startAngle = 180f, sweepAngle = 180f, useCenter = true,
+                topLeft = Offset(w * 0.27f, h * 0.19f), size = Size(w * 0.46f, h * 0.34f)
+            )
+            drawCircle(Color(0xFFFDE6D2), radius = w * 0.205f, center = Offset(w * 0.5f, h * 0.46f))
+            drawCircle(Color(0xFF0F172A), radius = w * 0.024f, center = Offset(w * 0.435f, h * 0.455f))
+            drawCircle(Color(0xFF0F172A), radius = w * 0.024f, center = Offset(w * 0.565f, h * 0.455f))
         }
         Box(
             Modifier.align(Alignment.BottomEnd).size(11.dp).clip(CircleShape).background(dot)
                 .border(1.6.dp, surface, CircleShape)
         )
-        if (badgeCount > 0) {
-            Box(
-                Modifier.align(Alignment.TopEnd).size(16.dp).clip(CircleShape).background(Color(0xFFE0453D)),
-                contentAlignment = Alignment.Center
-            ) {
-                Text(if (badgeCount > 99) "99" else "$badgeCount", color = Color.White, fontSize = 8.5.sp, fontWeight = FontWeight.Bold)
-            }
-        }
     }
 }
 
@@ -6796,7 +6797,8 @@ private fun buildWebHomeState(
         }
         val route = p.source.ifBlank { "SIP" }
         callsJson.put(JSONObject().apply {
-            put("id", "${p.ts}-$shown")
+            /* numeric - the page interpolates it unquoted (openItemMenu(3), Number(dataset.logId)) */
+            put("id", shown + 1)
             put("contactId", key)
             put("group", webDayGroup(p.ts))
             put("direction", direction)
@@ -10115,24 +10117,6 @@ private fun SettingsScreen(
                                     Icon(Icons.Filled.AccountBalanceWallet, null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(11.dp))
                                     Text(settingsBalance, fontSize = 9.5.sp, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.primary, maxLines = 1, modifier = Modifier.widthIn(max = 70.dp), overflow = TextOverflow.Ellipsis)
                                 }
-                            }
-                        }
-                        Spacer(Modifier.width(6.dp))
-                        Surface(onClick = onSip, shape = RoundedCornerShape(50), color = MaterialTheme.colorScheme.surfaceVariant) {
-                            Row(Modifier.padding(horizontal = 8.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                                Box(
-                                    Modifier.size(7.dp).clip(CircleShape).background(
-                                        when {
-                                            settingsAccLabel.isBlank() -> Color(0xFFE05B5B)
-                                            activity.registered -> Color(0xFF27AE60)
-                                            else -> Color(0xFFF0A33A)
-                                        }
-                                    )
-                                )
-                                Text(
-                                    if (settingsAccLabel.isBlank()) lx("No SIP", "SIP নেই") else if (activity.registered) lx("Online", "অনলাইন") else lx("Offline", "অফলাইন"),
-                                    fontSize = 10.sp, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
                             }
                         }
                     }

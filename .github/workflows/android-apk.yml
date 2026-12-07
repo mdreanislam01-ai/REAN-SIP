@@ -102,11 +102,24 @@ jobs:
       - name: Publish installable APK download
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: callerx-v1.5.60
-          name: CallerX Android APK v1.5.60
+          tag_name: callerx-v1.5.61
+          name: CallerX Android APK v1.5.61
           target_commitish: ${{ github.sha }}
           body: |
             Installable CallerX Android APK.
+
+            v1.5.61 — fixes from the v1.5.60 design port:
+            - The dial keypad button is back on the call log (it used to be parked below the
+              last row, off screen), and every bottom sheet (profile, 3-dot, line selector,
+              dialpad) now opens inside the visible screen instead of at the bottom of the
+              long page - which is what made taps look "dead" and the screen look blurred.
+            - Row 3-dot menu, swipe-left delete + Undo and the contact profile work: call-log
+              entries now carry numeric ids, so the item menu, swipe and delete match again.
+            - No red "9+" badge on the Calls tab icon.
+            - Bottom navigation no longer gets covered by the call log.
+            - Header wordmark uses the accent colour on every tab ("Caller" + coloured "X"),
+              the profile avatar is the design's own avatar (no red counter bubble) and the
+              extra Online/No SIP pill is gone from Settings.
 
             v1.5.60 — the new home design with live data & gestures:
             - Call log: swipe right to call, swipe left to delete with Undo (the delete is only
