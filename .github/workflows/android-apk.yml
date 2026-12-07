@@ -109,16 +109,18 @@ jobs:
             Installable CallerX Android APK.
 
             v1.5.47 — USB-C / wired earphone call audio:
-            - core.audioDevices lists both capture and playback devices, and a USB-C headset
-              appears twice with the same name. CallerX took the first name match, so it could
-              hand a microphone to setOutputAudioDevice — the SDK ignores that silently and the
-              earpiece stayed active, which is exactly why the test tone played but the call was
-              silent. Devices are now filtered by capability (Play / Record), like the Linphone
-              app, and the matching capture device is selected too.
-            - Automatic mode picks Bluetooth, then a wired/USB headset, and only then leaves the
-              route to the SDK; the route is retried after connecting if the chosen device is not
-              the one actually in use.
-            - Audio diagnostics show play/record capability for every liblinphone device.
+            - The SDK device list holds playback entries first and capture entries after, and a
+              USB-C headset appears in both halves with the same name ("Headset"). CallerX now
+              takes the first match for output and the last one for the microphone, so a capture
+              device can no longer be handed to setOutputAudioDevice.
+            - Automatic mode selects Bluetooth, then a wired/USB headset. While the call runs the
+              phone's own communication device is re-asserted to the plugged-in headset: the
+              Android HAL follows AudioManager, while mediastreamer2 feeds it an AAudio device
+              name instead of an Android id, which left the HAL on the earpiece — the exact reason
+              the diagnostic test tone played but the call was silent. It is a no-op with nothing
+              plugged in and never runs when Speaker is on.
+            - The chosen route is retried after connecting if the device in use is not the one
+              that was asked for.
 
             v1.5.46 — Fully automatic audio and network handling:
             - CallerX no longer touches the audio device at all in Automatic mode (only Bluetooth
