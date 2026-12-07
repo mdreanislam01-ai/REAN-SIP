@@ -1115,7 +1115,7 @@ fun extractBalanceFromText(text: String, currencyHint: String = ""): String? {
 
     // Pattern 1: Explicit balance / available credit label followed closely (same line or next line) by amount
     val p1 = Regex(
-        "(?:available\\s+balance|current\\s+balance|account\\s+balance|remaining\\s+balance|wallet\\s+balance|total\\s+balance|available\\s+credit|remaining\\s+credit|balance|ব্যালেন্স)\\s*[:\\-–]?\\s*(?:\\n\\s*)?([৳$€£₹]?\\s*-?\\d[\\d,]*(?:\\.\\d{1,4})?(?:\\s*(?:BDT|USD|EUR|GBP|TK|INR|৳|\\$))?)",
+        "(?:available\\s+balance|current\\s+balance|account\\s+balance|remaining\\s+balance|wallet\\s+balance|total\\s+balance|available\\s+credit|remaining\\s+credit|balance|ব্যালেন্স)\\s*(?::|[-–](?=\\s))?\\s*(?:\\n\\s*)?([৳$€£₹]?\\s*-?\\d[\\d,]*(?:\\.\\d{1,4})?(?:\\s*(?:BDT|USD|EUR|GBP|TK|INR|৳|\\$))?)",
         RegexOption.IGNORE_CASE
     )
     /* Score every candidate instead of taking the first one. Portals also print call charges,
@@ -1127,13 +1127,19 @@ fun extractBalanceFromText(text: String, currencyHint: String = ""): String? {
         val candidate = match.groupValues[1].trim()
         val digitsOnly = candidate.filter { it.isDigit() }
         // Skip empty, dates like 2026, or huge IDs (> 9 digits)
-        val plausible = digitsOnly.isNotEmpty() && digitsOnly.length <= 9 &&
+        /* "07" out of "07/12/2026" is a date fragment, not money. */
+        val tail = normalized.substring((match.range.last + 1).coerceIn(0, normalized.length)).substringBefore('\n')
+        val dateFragment = Regex("^\\s*[/.\\-]\\s*\\d").containsMatchIn(tail)
+        val plausible = digitsOnly.isNotEmpty() && digitsOnly.length <= 9 && !dateFragment &&
             !candidate.startsWith("202") && !Regex("^\\d{4}-\\d{2}").containsMatchIn(candidate)
         if (plausible) {
             val lineStart = normalized.lastIndexOf('\n', match.range.first).let { if (it < 0) 0 else it + 1 }
             val lineEnd = normalized.indexOf('\n', match.range.first).let { if (it < 0) normalized.length else it }
             val line = normalized.substring(lineStart.coerceIn(0, normalized.length), lineEnd.coerceIn(0, normalized.length))
-            val dated = Regex("\\d{1,2}\\s*[:/.\\-]\\s*\\d{1,2}").containsMatchIn(line)
+            /* Real clock times or calendar dates only - "37.46" is a decimal, not a date. */
+            val dated = Regex("\\d{1,2}:\\d{2}").containsMatchIn(line) ||
+                Regex("\\d{1,2}[/.]\\d{1,2}[/.]\\d{2,4}").containsMatchIn(line) ||
+                Regex("\\d{4}-\\d{2}-\\d{2}").containsMatchIn(line)
             val negative = Regex("-\\s*\\d").containsMatchIn(candidate)
             val txWord = Regex(
                 "\\b(call|charge|cost|usage|recharge|payment|adjust|adjustment|transfer|invoice|refund|topup|top-up)\\b",
