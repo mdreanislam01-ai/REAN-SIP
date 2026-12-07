@@ -114,19 +114,12 @@
 
         /* demo-only entries have no meaning with real data */
         #reset-demo-btn { display: none !important; }
-        /* The shell is the scroll container (the design assumed a fixed-height phone
-           frame). With the document scrolling, `sticky top-0` on the header could not
-           stick - the header now stays put while the numbers scroll underneath. */
-        html, body { height: 100% !important; overflow: hidden !important; }
-        #app-shell {
-            height: 100vh !important;
-            height: 100dvh !important;
-            min-height: 0 !important;
-            overflow-y: auto !important;
-            overflow-x: hidden !important;
-            -webkit-overflow-scrolling: touch;
-            overscroll-behavior-y: contain;
-        }
+        /* The header must stay put while the call log scrolls. `sticky top-0` only works when
+           the nearest scrolling ancestor is the viewport, and the shell's `overflow-hidden`
+           class made it a non-scrolling containing block - so the shell simply stops clipping.
+           (Making the shell the scroll container with `height: 100dvh` blanked the whole home
+           screen on some WebViews, where the dynamic viewport unit resolved to 0.) */
+        #app-shell { overflow-x: clip !important; overflow-y: visible !important; }
 
         /* Active Call Ripple */
         @keyframes callRipple {
@@ -1989,6 +1982,31 @@
                 }
             } catch (err) { }
         }, true);
+
+        /* Never leave a blank home screen: if the shell somehow ends up without height,
+           drop back to a plain document-scrolling layout. */
+        function cxEnsureLayout() {
+            try {
+                var shell = document.getElementById('app-shell');
+                if (!shell) return;
+                if (shell.getBoundingClientRect().height < 80) {
+                    document.documentElement.style.height = 'auto';
+                    document.documentElement.style.overflow = 'visible';
+                    document.body.style.height = 'auto';
+                    document.body.style.overflow = 'visible';
+                    shell.style.height = 'auto';
+                    shell.style.minHeight = '100vh';
+                    shell.style.overflow = 'visible';
+                }
+            } catch (e) { }
+        }
+        window.CX_ensureLayout = cxEnsureLayout;
+        try { cxEnsureLayout(); } catch (e) { }
+        setTimeout(cxEnsureLayout, 120);
+        setTimeout(cxEnsureLayout, 600);
+        window.addEventListener('resize', cxEnsureLayout);
+        window.addEventListener('orientationchange', cxEnsureLayout);
+        try { document.addEventListener('visibilitychange', cxEnsureLayout); } catch (e) { }
 
         try { NB.ready(); } catch (e) { }
     })();
