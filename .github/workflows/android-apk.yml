@@ -102,11 +102,21 @@ jobs:
       - name: Publish installable APK download
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: callerx-v1.5.62
-          name: CallerX Android APK v1.5.62
+          tag_name: callerx-v1.5.63
+          name: CallerX Android APK v1.5.63
           target_commitish: ${{ github.sha }}
           body: |
             Installable CallerX Android APK.
+
+            v1.5.63 —
+            - Home header stays fixed while the call log scrolls (the page is now the scroll
+              container, so the design's sticky header actually sticks).
+            - Settings header title is centred in the pill again - it no longer shifts when the
+              balance chip changes width.
+            - Status bar: the clock / network / battery icons now follow the theme (dark icons
+              on the light app, light icons in dark mode) instead of white-on-white. Android 15+
+              forces edge-to-edge, so the old statusBarColor call was ignored and the icons were
+              simply unreadable.
 
             v1.5.62 — uninstall really resets the app:
             - Android Auto Backup was restoring the Preferences file into every fresh
