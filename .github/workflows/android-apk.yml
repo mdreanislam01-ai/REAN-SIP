@@ -102,11 +102,22 @@ jobs:
       - name: Publish installable APK download
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: callerx-v1.5.76
-          name: CallerX Android APK v1.5.76
+          tag_name: callerx-v1.5.77
+          name: CallerX Android APK v1.5.77
           target_commitish: ${{ github.sha }}
           body: |
             Installable CallerX Android APK.
+
+            v1.5.77 — the "Choose calling line" sheet now shows the real SIP balance, live:
+            - That line was a hard-coded design value ("Balance: 37.46 BDT · HD Voice") that never
+              changed. It is now painted from the same live balance as the header chip, and the
+              sheet asks the app for a fresh portal/API fetch the moment it opens.
+            - The header pill no longer ships the mock number either: it stays hidden until the app
+              pushes a real balance, so no placeholder can ever look like your money.
+            - The balance is refreshed quietly every 90 s (5-minute staleness gate) instead of only
+              at launch, so the chip and the sheet always agree.
+            - The native route sheet (opened from Contacts/Favorites/etc.) shows the same live
+              balance under the SIP row.
 
             v1.5.76 — the Calls balance pill is now the reference for every page:
             - The Calls page pill is pinned to exactly 18px tall with 6px side padding, a 3px gap,
