@@ -133,6 +133,7 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalClipboardManager
@@ -162,7 +163,7 @@ import androidx.lifecycle.lifecycleScope
 import org.linphone.core.*
 
 private val Palette = listOf(
-    Color(0xFF087DB8), Color(0xFF16845B), Color(0xFF7053B5), Color(0xFFD47622),
+    Color(0xFF0087FF), Color(0xFF16845B), Color(0xFF7053B5), Color(0xFFD47622),
     Color(0xFFC34F86), Color(0xFF455FC2), Color(0xFF168C8C), Color(0xFFCA4545), Color(0xFF68717D)
 )
 private val PaletteNames = listOf("Blue", "Green", "Purple", "Orange", "Pink", "Indigo", "Teal", "Red", "Gray")
@@ -5293,8 +5294,8 @@ private fun CallerXApp(activity: MainActivity) {
     var amoled by remember { mutableStateOf(prefs.getBoolean("theme:amoled", false)) }
     var fontScale by remember { mutableFloatStateOf(activity.uiFontScale) }
     val scheme = if (dark && amoled) darkColorScheme(primary = color, onPrimary = Color.White, secondary = color, background = Color.Black, surface = Color(0xFF0B0B0D), surfaceVariant = Color(0xFF16171A), onSurface = Color(0xFFF2F5F8), onSurfaceVariant = Color(0xFF9AA6B2), outlineVariant = Color(0xFF2A2D33))
-    else if (dark) darkColorScheme(primary = color, onPrimary = Color.White, secondary = color, background = Color(0xFF101318), surface = Color(0xFF1B2027), surfaceVariant = Color(0xFF232A33), onSurface = Color(0xFFF2F5F8), onSurfaceVariant = Color(0xFF9AA6B2), outlineVariant = Color(0xFF39424C))
-    else lightColorScheme(primary = color, onPrimary = Color.White, secondary = color, background = Color(0xFFF6F8FA), surface = Color.White, surfaceVariant = Color(0xFFEDF1F5), onSurface = Color(0xFF141A21), onSurfaceVariant = Color(0xFF5C6873), outlineVariant = Color(0xFFDDE3E9))
+    else if (dark) darkColorScheme(primary = color, onPrimary = Color.White, secondary = color, background = Color(0xFF0F1115), surface = Color(0xFF191D24), surfaceVariant = Color(0xFF232A33), onSurface = Color(0xFFF2F5F8), onSurfaceVariant = Color(0xFF9AA6B2), outlineVariant = Color(0xFF333A45))
+    else lightColorScheme(primary = color, onPrimary = Color.White, secondary = color, background = Color(0xFFF1F5F9), surface = Color.White, surfaceVariant = Color(0xFFF1F5F9), onSurface = Color(0xFF141A21), onSurfaceVariant = Color(0xFF64748B), outlineVariant = Color(0xFFE2E8F0))
 
     /* Paint the status bar (clock / wifi / battery strip) with the app theme
        colour so it looks like part of the header instead of a white band.
@@ -5530,37 +5531,17 @@ private fun CallerXApp(activity: MainActivity) {
             Scaffold(
                 containerColor = MaterialTheme.colorScheme.background,
                 contentWindowInsets = WindowInsets(0, 0, 0, 0),
-                bottomBar = { if (tab != "Calls") NavigationBar(containerColor = MaterialTheme.colorScheme.surface) {
-                    // missed calls from the last 24 h get a badge, like the system dialer
-                    /* Badge = missed calls you have not looked at yet (last 24 h). Opening the
-                       Calls tab or tapping the missed notification clears it. */
-                    val missedSeen = remember(activity.resumeTick, recentCalls) { activity.missedSeenAt() }
-                    val missedCount = remember(recentCalls, missedSeen) {
-                        val dayAgo = System.currentTimeMillis() - 24L * 3600 * 1000
-                        recentCalls.count { it.callType == CallLog.Calls.MISSED_TYPE && it.ts >= dayAgo && it.ts > missedSeen }
+                bottomBar = {
+                    /* Hidden on the Home tab: there the designer's own HTML nav is used. */
+                    if (tab != "Calls") {
+                        val missedSeen = remember(activity.resumeTick, recentCalls) { activity.missedSeenAt() }
+                        val missedCount = remember(recentCalls, missedSeen) {
+                            val dayAgo = System.currentTimeMillis() - 24L * 3600 * 1000
+                            recentCalls.count { it.callType == CallLog.Calls.MISSED_TYPE && it.ts >= dayAgo && it.ts > missedSeen }
+                        }
+                        AppNavBar(tab = tab, missedCount = missedCount) { key -> tab = key; query = "" }
                     }
-                    val navItems = listOf(
-                        Triple("Calls", lx("Calls", "কল"), Icons.Filled.Call),
-                        Triple("Favorites", lx("Favorites", "প্রিয়"), Icons.Filled.Star),
-                        Triple("Contacts", lx("Contacts", "কন্টাক্ট"), Icons.Filled.Contacts),
-                        Triple("Messages", lx("Messages", "মেসেজ"), Icons.AutoMirrored.Filled.Message),
-                        Triple("Settings", lx("Settings", "সেটিংস"), Icons.Filled.Settings)
-                    )
-                    navItems.forEach { (key, title, icon) ->
-                        NavigationBarItem(
-                            selected = tab == key,
-                            onClick = { tab = key; query = "" },
-                            icon = {
-                                if (key == "Calls" && missedCount > 0 && tab != "Calls") {
-                                    BadgedBox(badge = { Badge { Text("$missedCount", fontSize = 9.sp) } }) {
-                                        Icon(icon, title, modifier = Modifier.size(20.dp))
-                                    }
-                                } else Icon(icon, title, modifier = Modifier.size(20.dp))
-                            },
-                            label = { Text(title, fontSize = 9.sp, maxLines = 1) }, alwaysShowLabel = true
-                        )
-                    }
-                } }
+                }
             ) { padding ->
                 Column(Modifier.fillMaxSize().padding(padding)) {
                     if (tab == "Calls") {
@@ -6105,6 +6086,64 @@ private fun CallerXApp(activity: MainActivity) {
 }
 }
 
+/* ---------------------------------------------------------------------------
+   Bottom navigation, styled after the HTML design: white bar, the selected item
+   gets a soft blue pill behind its icon, blue label (Truecaller/design look).
+   --------------------------------------------------------------------------- */
+@Composable
+private fun AppNavBar(tab: String, missedCount: Int = 0, onSelect: (String) -> Unit) {
+    val accent = MaterialTheme.colorScheme.primary
+    val surface = MaterialTheme.colorScheme.surface
+    val inactive = MaterialTheme.colorScheme.onSurfaceVariant
+    val items = listOf(
+        Triple("Calls", lx("Calls", "কল"), Icons.Filled.Call),
+        Triple("Favorites", lx("Favorites", "প্রিয়"), Icons.Filled.Star),
+        Triple("Contacts", lx("Contacts", "কন্টাক্ট"), Icons.Filled.Contacts),
+        Triple("Messages", lx("Messages", "মেসেজ"), Icons.AutoMirrored.Filled.Message),
+        Triple("Settings", lx("Settings", "সেটিংস"), Icons.Filled.Settings)
+    )
+    Surface(color = surface, shadowElevation = 14.dp) {
+        Row(
+            Modifier.fillMaxWidth().navigationBarsPadding().padding(top = 6.dp, bottom = 4.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            items.forEach { (key, label, icon) ->
+                val selected = tab == key
+                Column(
+                    Modifier.weight(1f).clip(RoundedCornerShape(14.dp)).clickable { onSelect(key) }
+                        .padding(vertical = 2.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally
+                ) {
+                    Box(
+                        Modifier.width(56.dp).height(27.dp).clip(RoundedCornerShape(50))
+                            .background(if (selected) accent.copy(alpha = 0.13f) else Color.Transparent),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Box(contentAlignment = Alignment.TopEnd) {
+                            Icon(icon, label, tint = if (selected) accent else inactive, modifier = Modifier.size(21.dp))
+                            if (key == "Calls" && missedCount > 0) {
+                                Box(
+                                    Modifier.offset(x = 7.dp, y = (-5).dp).size(14.dp)
+                                        .clip(CircleShape).background(Color(0xFFE0453D)),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Text(if (missedCount > 9) "9+" else "$missedCount", color = Color.White, fontSize = 7.5.sp, fontWeight = FontWeight.Bold)
+                                }
+                            }
+                        }
+                    }
+                    Text(
+                        label, fontSize = 10.5.sp, maxLines = 1,
+                        fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                        color = if (selected) accent else inactive,
+                        modifier = Modifier.padding(top = 2.dp)
+                    )
+                }
+            }
+        }
+    }
+}
+
 @Composable
 private fun HomeHeader(
     tab: String,
@@ -6127,95 +6166,132 @@ private fun HomeHeader(
     badgeCount: Int = 0,
     onSettings: () -> Unit = {}
 ) {
-    /* Truecaller-style compact strip:
-         1. one slim white row - account avatar (with the online/offline light and the
-            unseen-missed badge) on the left, the app's own name as a centred wordmark,
-            a small balance chip + overflow menu on the right;
-         2. one search box under it - identical on Calls / Favorites / Contacts / Messages. */
+    /* The same "unified search bar" as the HTML home screen: one rounded pill that holds
+       the account avatar, the app wordmark (or the search field once you tap it), the
+       balance chip and the overflow menu. Identical on Contacts / Favorites / Messages. */
     val context = LocalContext.current
     val appName = try { context.getString(R.string.app_name) } catch (_: Exception) { "CallerX" }
     val surface = MaterialTheme.colorScheme.surface
     val textMain = MaterialTheme.colorScheme.onSurface
     val textSoft = MaterialTheme.colorScheme.onSurfaceVariant
     val accent = MaterialTheme.colorScheme.primary
+    val outline = MaterialTheme.colorScheme.outlineVariant
     var menuOpen by remember { mutableStateOf(false) }
+    var typing by remember { mutableStateOf(false) }
+    LaunchedEffect(query) { if (query.isNotEmpty()) typing = true }
     Column(
         Modifier.fillMaxWidth().background(surface).statusBarsPadding()
-            .padding(start = 12.dp, end = 8.dp, top = 4.dp, bottom = 6.dp)
+            .padding(start = 12.dp, end = 12.dp, top = 8.dp, bottom = 8.dp)
     ) {
-        Row(
-            Modifier.fillMaxWidth().height(42.dp),
-            verticalAlignment = Alignment.CenterVertically
+        Surface(
+            shape = RoundedCornerShape(50),
+            color = surface,
+            border = BorderStroke(1.dp, outline.copy(alpha = 0.9f)),
+            shadowElevation = 2.dp,
+            modifier = Modifier.fillMaxWidth()
         ) {
-            AccountBadge(online = online, label = accountLabel, badgeCount = badgeCount, onClick = onSip)
-            Text(
-                appName,
-                Modifier.weight(1f).padding(horizontal = 6.dp),
-                textAlign = TextAlign.Center,
-                fontSize = 19.sp,
-                fontWeight = FontWeight.Black,
-                letterSpacing = (-0.6).sp,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                color = textMain
-            )
-            if (balanceLabel.isNotBlank()) {
-                Surface(
-                    onClick = onRefreshBalance,
-                    shape = RoundedCornerShape(50),
-                    color = accent.copy(alpha = 0.10f),
-                    modifier = Modifier.padding(end = 2.dp)
+            Row(
+                Modifier.fillMaxWidth().height(52.dp).padding(start = 5.dp, end = 4.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                AccountBadge(online = online, label = accountLabel, badgeCount = badgeCount, onClick = onSip)
+                Box(
+                    Modifier.weight(1f).padding(horizontal = 6.dp).clickable {
+                        typing = true
+                        try { focus.requestFocus() } catch (_: Exception) { }
+                    },
+                    contentAlignment = Alignment.Center
                 ) {
-                    Row(
-                        Modifier.padding(horizontal = 7.dp, vertical = 3.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(3.dp)
-                    ) {
-                        if (balanceLoading) {
-                            CircularProgressIndicator(color = accent, strokeWidth = 1.4.dp, modifier = Modifier.size(9.dp))
-                        } else {
-                            Icon(Icons.Filled.AccountBalanceWallet, lx("SIP Balance", "SIP ব্যালেন্স"), tint = accent, modifier = Modifier.size(11.dp))
+                    if (typing) {
+                        BasicTextField(
+                            value = query,
+                            onValueChange = onQuery,
+                            singleLine = true,
+                            textStyle = TextStyle(fontSize = 14.5.sp, color = textMain, textAlign = TextAlign.Center),
+                            cursorBrush = SolidColor(accent),
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Text, imeAction = ImeAction.Search),
+                            keyboardActions = KeyboardActions(onSearch = { onSearchDone() }),
+                            modifier = Modifier.fillMaxWidth().focusRequester(focus)
+                                .onFocusChanged { st -> if (!st.isFocused && query.isBlank()) typing = false }
+                        )
+                        if (query.isEmpty()) {
+                            Text(
+                                lx("Search name, number or T9", "নাম, নম্বর বা T9 খুঁজুন"),
+                                fontSize = 13.5.sp, color = textSoft, maxLines = 1,
+                                overflow = TextOverflow.Ellipsis, modifier = Modifier.fillMaxWidth()
+                            )
                         }
+                    } else {
                         Text(
-                            balanceLabel, fontSize = 9.5.sp, fontWeight = FontWeight.Bold, color = accent,
-                            maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.widthIn(max = 74.dp)
+                            appName, textAlign = TextAlign.Center,
+                            fontSize = 18.sp, fontWeight = FontWeight.Black,
+                            letterSpacing = (-0.5).sp, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                            color = textMain
                         )
                     }
                 }
-            }
-            Box {
-                IconButton(onClick = { menuOpen = true }, modifier = Modifier.size(32.dp)) {
-                    Icon(Icons.Filled.MoreVert, lx("More options", "আরও অপশন"), tint = textSoft, modifier = Modifier.size(19.dp))
+                if (query.isNotEmpty()) {
+                    Surface(onClick = { onQuery("") }, shape = CircleShape, color = Color.Transparent, modifier = Modifier.size(28.dp)) {
+                        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                            Icon(Icons.Filled.Close, lx("Clear search", "সার্চ মুছুন"), tint = textSoft, modifier = Modifier.size(16.dp))
+                        }
+                    }
                 }
-                DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
-                    DropdownMenuItem(
-                        leadingIcon = { Icon(Icons.Filled.AccountCircle, null, modifier = Modifier.size(18.dp)) },
-                        text = { Text(lx("SIP account", "SIP একাউন্ট")) },
-                        onClick = { menuOpen = false; onSip() }
-                    )
-                    if (balanceLabel.isNotBlank()) {
+                if (balanceLabel.isNotBlank()) {
+                    Surface(
+                        onClick = onRefreshBalance,
+                        shape = RoundedCornerShape(50),
+                        color = accent.copy(alpha = 0.10f),
+                        modifier = Modifier.padding(end = 2.dp)
+                    ) {
+                        Row(
+                            Modifier.padding(horizontal = 7.dp, vertical = 3.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(3.dp)
+                        ) {
+                            if (balanceLoading) {
+                                CircularProgressIndicator(color = accent, strokeWidth = 1.4.dp, modifier = Modifier.size(9.dp))
+                            } else {
+                                Icon(Icons.Filled.AccountBalanceWallet, lx("SIP Balance", "SIP ব্যালেন্স"), tint = accent, modifier = Modifier.size(11.dp))
+                            }
+                            Text(
+                                balanceLabel, fontSize = 9.5.sp, fontWeight = FontWeight.Bold, color = accent,
+                                maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.widthIn(max = 70.dp)
+                            )
+                        }
+                    }
+                }
+                Box {
+                    IconButton(onClick = { menuOpen = true }, modifier = Modifier.size(32.dp)) {
+                        Icon(Icons.Filled.MoreVert, lx("More options", "আরও অপশন"), tint = textSoft, modifier = Modifier.size(19.dp))
+                    }
+                    DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
                         DropdownMenuItem(
-                            leadingIcon = { Icon(Icons.Filled.AccountBalanceWallet, null, modifier = Modifier.size(18.dp)) },
-                            text = { Text(lx("Refresh balance", "ব্যালেন্স রিফ্রেশ")) },
-                            onClick = { menuOpen = false; onRefreshBalance() }
+                            leadingIcon = { Icon(Icons.Filled.AccountCircle, null, modifier = Modifier.size(18.dp)) },
+                            text = { Text(lx("SIP account", "SIP একাউন্ট")) },
+                            onClick = { menuOpen = false; onSip() }
+                        )
+                        if (balanceLabel.isNotBlank()) {
+                            DropdownMenuItem(
+                                leadingIcon = { Icon(Icons.Filled.AccountBalanceWallet, null, modifier = Modifier.size(18.dp)) },
+                                text = { Text(lx("Refresh balance", "ব্যালেন্স রিফ্রেশ")) },
+                                onClick = { menuOpen = false; onRefreshBalance() }
+                            )
+                        }
+                        DropdownMenuItem(
+                            leadingIcon = { Icon(Icons.Filled.Dialpad, null, modifier = Modifier.size(18.dp)) },
+                            text = { Text(lx("Keypad", "কীপ্যাড")) },
+                            onClick = { menuOpen = false; onDialer() }
+                        )
+                        DropdownMenuItem(
+                            leadingIcon = { Icon(Icons.Filled.Settings, null, modifier = Modifier.size(18.dp)) },
+                            text = { Text(lx("Settings", "সেটিংস")) },
+                            onClick = { menuOpen = false; onSettings() }
                         )
                     }
-                    DropdownMenuItem(
-                        leadingIcon = { Icon(Icons.Filled.Dialpad, null, modifier = Modifier.size(18.dp)) },
-                        text = { Text(lx("Keypad", "কীপ্যাড")) },
-                        onClick = { menuOpen = false; onDialer() }
-                    )
-                    DropdownMenuItem(
-                        leadingIcon = { Icon(Icons.Filled.Settings, null, modifier = Modifier.size(18.dp)) },
-                        text = { Text(lx("Settings", "সেটিংস")) },
-                        onClick = { menuOpen = false; onSettings() }
-                    )
                 }
             }
         }
-        Spacer(Modifier.height(6.dp))
-        SearchField(query, onQuery, focus, onSearchDone, accent, dark, onDialer)
-        /* Last searches, one tap away (only while the field is empty). */
         if (query.isBlank() && recentSearches.isNotEmpty()) {
             Row(
                 Modifier.fillMaxWidth().padding(top = 6.dp).horizontalScroll(rememberScrollState()),
@@ -6241,15 +6317,14 @@ private fun HomeHeader(
         }
         if (resultText.isNotBlank()) {
             Text(resultText, fontSize = 10.5.sp, color = textSoft,
-                modifier = Modifier.padding(start = 6.dp, top = 4.dp), maxLines = 1)
+                modifier = Modifier.padding(start = 8.dp, top = 4.dp), maxLines = 1)
         }
     }
 }
 
-/* Round account avatar for the header: the SIP account's own picture when it has one,
-   otherwise the initial with a soft breathing ring. A small light at the bottom-right
-   shows online (green) / offline (amber) / no account (red), and the unseen missed-call
-   count sits in a red bubble on the top-right, exactly like Truecaller's profile button. */
+/* Round account avatar for the header: the initial with a soft breathing ring, a status
+   light at the bottom-right (green online / amber offline / red no account) and the unseen
+   missed-call count in a red bubble on the top-right. */
 @Composable
 private fun AccountBadge(online: Boolean, label: String, badgeCount: Int = 0, onClick: () -> Unit) {
     val accent = MaterialTheme.colorScheme.primary
@@ -9893,16 +9968,40 @@ private fun SettingsScreen(
         } else if (onBack != null) {
             TopBar(lx("Settings", "সেটিংস"), onBack)
         } else {
-            Row(Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.primary).statusBarsPadding().padding(start = 20.dp, end = 12.dp, top = 12.dp, bottom = 12.dp), verticalAlignment = Alignment.CenterVertically) {
-                Column(Modifier.weight(1f)) {
-                    Text(lx("Settings", "সেটিংস"), fontSize = 26.sp, fontWeight = FontWeight.Bold, letterSpacing = (-0.5).sp, color = MaterialTheme.colorScheme.onPrimary)
-                    Text(lx("CallerX VoIP & Dual-SIM Preferences", "CallerX VoIP ও ডুয়াল-SIM সেটিংস"), fontSize = 11.sp, color = MaterialTheme.colorScheme.onPrimary.copy(alpha = 0.78f), modifier = Modifier.padding(top = 2.dp))
+            /* Same slim white strip as the rest of the app (design v1.5.54 header). */
+            val settingsAccLabel = remember(activity.accountsTick, activity.resumeTick) {
+                val list = activity.accountsList()
+                val acc = list.firstOrNull { it.isDefault } ?: list.firstOrNull { it.enabled } ?: list.firstOrNull()
+                acc?.let { a -> listOf(a.displayName, a.name, a.user).firstOrNull { it.isNotBlank() } } ?: ""
+            }
+            Row(
+                Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.surface).statusBarsPadding()
+                    .padding(start = 14.dp, end = 14.dp, top = 10.dp, bottom = 8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                AccountBadge(online = activity.registered, label = settingsAccLabel, onClick = onSip)
+                Text(
+                    lx("Settings", "সেটিংস"), Modifier.weight(1f).padding(horizontal = 8.dp),
+                    textAlign = TextAlign.Center, fontSize = 18.sp, fontWeight = FontWeight.Black,
+                    letterSpacing = (-0.5).sp, color = MaterialTheme.colorScheme.onSurface
+                )
+                Surface(onClick = onSip, shape = RoundedCornerShape(50), color = MaterialTheme.colorScheme.primary.copy(alpha = 0.10f)) {
+                    Row(Modifier.padding(horizontal = 8.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Box(
+                            Modifier.size(7.dp).clip(CircleShape).background(
+                                when {
+                                    settingsAccLabel.isBlank() -> Color(0xFFE05B5B)
+                                    activity.registered -> Color(0xFF27AE60)
+                                    else -> Color(0xFFF0A33A)
+                                }
+                            )
+                        )
+                        Text(
+                            if (settingsAccLabel.isBlank()) lx("No SIP", "SIP নেই") else if (activity.registered) lx("Online", "অনলাইন") else lx("Offline", "অফলাইন"),
+                            fontSize = 10.sp, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.primary
+                        )
+                    }
                 }
-                OnlinePill(activity.registered, remember(activity.accountsTick, activity.resumeTick) {
-                    val list = activity.accountsList()
-                    val acc = list.firstOrNull { it.isDefault } ?: list.firstOrNull { it.enabled } ?: list.firstOrNull()
-                    acc?.let { a -> listOf(a.displayName, a.name, a.user).firstOrNull { it.isNotBlank() } } ?: ""
-                }, onSip)
             }
         }
         if (showPinDialog) {
@@ -10784,7 +10883,7 @@ private fun BlockedScreen(activity: MainActivity, onBack: () -> Unit) {
 
 /* ---------- Misc screens ---------- */
 @Composable
-private fun TopBar(title: String, onBack: () -> Unit) { Row(Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.primary).statusBarsPadding().padding(top = 6.dp).padding(horizontal = 8.dp, vertical = 9.dp), verticalAlignment = Alignment.CenterVertically) { IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back", tint = MaterialTheme.colorScheme.onPrimary) }; Text(title, fontSize = 18.sp, fontWeight = FontWeight.SemiBold, color = MaterialTheme.colorScheme.onPrimary) } }
+private fun TopBar(title: String, onBack: () -> Unit) { Row(Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.surface).statusBarsPadding().padding(top = 4.dp).padding(horizontal = 8.dp, vertical = 7.dp), verticalAlignment = Alignment.CenterVertically) { IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, lx("Back", "ফিরুন"), tint = MaterialTheme.colorScheme.onSurface) }; Text(title, fontSize = 17.sp, fontWeight = FontWeight.Bold, letterSpacing = (-0.3).sp, color = MaterialTheme.colorScheme.onSurface) } }
 
 @OptIn(ExperimentalFoundationApi::class, ExperimentalLayoutApi::class)
 @Composable
