@@ -102,11 +102,23 @@ jobs:
       - name: Publish installable APK download
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: callerx-v1.5.46
-          name: CallerX Android APK v1.5.46
+          tag_name: callerx-v1.5.47
+          name: CallerX Android APK v1.5.47
           target_commitish: ${{ github.sha }}
           body: |
             Installable CallerX Android APK.
+
+            v1.5.47 — USB-C / wired earphone call audio:
+            - core.audioDevices lists both capture and playback devices, and a USB-C headset
+              appears twice with the same name. CallerX took the first name match, so it could
+              hand a microphone to setOutputAudioDevice — the SDK ignores that silently and the
+              earpiece stayed active, which is exactly why the test tone played but the call was
+              silent. Devices are now filtered by capability (Play / Record), like the Linphone
+              app, and the matching capture device is selected too.
+            - Automatic mode picks Bluetooth, then a wired/USB headset, and only then leaves the
+              route to the SDK; the route is retried after connecting if the chosen device is not
+              the one actually in use.
+            - Audio diagnostics show play/record capability for every liblinphone device.
 
             v1.5.46 — Fully automatic audio and network handling:
             - CallerX no longer touches the audio device at all in Automatic mode (only Bluetooth
