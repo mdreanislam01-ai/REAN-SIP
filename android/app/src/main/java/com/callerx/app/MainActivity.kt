@@ -1595,6 +1595,10 @@ object SipEngine {
                AudioManager — and only for a real external device, never for the earpiece. */
             if (!handled && am != null) applyAudioManagerRoute(am, choice)
 
+            if (am != null && !prefer && forcedRoute() == "auto") {
+                try { assertExternalCommunicationDevice(am) } catch (_: Throwable) { }
+            }
+
             headsetActive = when (choice) {
                 "bluetooth", "wired", "usb" -> true
                 "speaker", "earpiece" -> false
@@ -1609,8 +1613,9 @@ object SipEngine {
                     val r = Runnable {
                         if (!callActive) return@Runnable
                         val current = try { liveCall()?.outputAudioDevice?.type?.name ?: "" } catch (_: Exception) { "" }
-                        if (!routeMatches(choice, current)) {
-                            appliedLibDevice = ""
+                        /* Retry only when the device we asked for is not the one in use — this is
+                           what catches a headset that appears a second after the call connects. */
+                        if (appliedLibDevice.isNotBlank() && !current.equals(appliedLibDevice, ignoreCase = true)) {
                             routeLinphoneDevices(choice, core, force = true)
                         }
                     }
@@ -1704,23 +1709,31 @@ object SipEngine {
         return try {
             val devices: List<AudioDevice> = try { c.audioDevices.toList() } catch (_: Exception) { emptyList() }
             if (devices.isEmpty()) return false
-            fun pick(vararg names: String): AudioDevice? =
-                devices.firstOrNull { d -> names.any { n -> d.type.name.contains(n, ignoreCase = true) } }
-            val bt = pick("Bluetooth", "HearingAid", "HearingAid", "Ble")
-            val wired = pick("Headset", "Headphone", "Wired", "Usb", "USB", "Aux", "Line")
-            val speaker = pick("Speaker")
-            val earpiece = pick("Earpiece")
+            /* core.audioDevices contains playback entries first, then capture entries, and a
+               USB-C headset appears in both halves under the same name ("Headset"). The output
+               device is therefore the FIRST name match and the capture device the LAST one —
+               taking neither distinction into account is what used to hand a microphone to
+               setOutputAudioDevice, which the SDK ignores without any error. */
+            fun pick(list: List<AudioDevice>, vararg names: String): AudioDevice? =
+                list.firstOrNull { d -> names.any { n -> d.type.name.contains(n, ignoreCase = true) } }
+            fun pickLast(list: List<AudioDevice>, vararg names: String): AudioDevice? =
+                list.lastOrNull { d -> names.any { n -> d.type.name.contains(n, ignoreCase = true) } }
+            val outs = devices
+            val ins = devices
+            val headsetNames = arrayOf("Headset", "Headphone", "Wired", "Usb", "USB", "Aux", "Line")
+            val btNames = arrayOf("Bluetooth", "HearingAid", "Ble")
+            val bt = pick(outs, *btNames)
+            val wired = pick(outs, *headsetNames)
+            val speaker = pick(outs, "Speaker")
+            val earpiece = pick(outs, "Earpiece")
             val target = when (choice) {
                 "speaker" -> speaker
                 "earpiece" -> earpiece
                 "bluetooth" -> bt
                 "usb", "wired" -> wired ?: bt
-                /* auto: CallerX only takes over Bluetooth, which is the device Android and
-                   liblinphone disagree about most often. Wired, USB-C and the earpiece are
-                   left completely alone here — Android already routes voice audio to a
-                   plugged-in headset by itself, and overriding that is exactly what used to
-                   make Type-C earphones silent during calls. */
-                else -> bt
+                /* auto: Bluetooth first, then a wired/USB headset, then nothing (the SDK's own
+                   default, i.e. the earpiece, is left untouched). */
+                else -> bt ?: wired
             } ?: return false
             val key = target.type.name
             if (!force && key == appliedLibDevice) return true
@@ -1729,16 +1742,52 @@ object SipEngine {
             if (current.equals(key, ignoreCase = true)) { appliedLibDevice = key; return true }
             if (call != null) {
                 call.outputAudioDevice = target
-                if (isExternalDeviceTypeName(key)) {
-                    try { call.inputAudioDevice = target } catch (_: Exception) { }
+                /* The capture side is a separate device object; a headset must also carry the
+                   microphone, otherwise the caller hears the phone mic (or nothing). */
+                val inputTarget = when (choice) {
+                    "bluetooth" -> pickLast(ins, *btNames) ?: target
+                    else -> if (isExternalDeviceTypeName(key)) pickLast(ins, *headsetNames) ?: target else null
+                }
+                if (inputTarget != null) {
+                    try { call.inputAudioDevice = inputTarget } catch (_: Exception) { }
                 }
             } else {
                 try { c.outputAudioDevice = target } catch (_: Exception) { }
             }
             appliedLibDevice = key
-            if (isExternalDeviceTypeName(key)) mirrorToAudioManager(key)
+            if (key.contains("Bluetooth", true) || key.contains("Hearing", true)) mirrorToAudioManager(key)
             true
         } catch (t: Throwable) { recordNonFatal("routeLinphoneDevices", t); false }
+    }
+
+    /** Android's own handle on a plugged-in wired / USB-C headset, if the phone offers one. */
+    private fun externalWiredDevice(am: AudioManager): AudioDeviceInfo? {
+        if (Build.VERSION.SDK_INT < 31) return null
+        return try {
+            val devs = am.availableCommunicationDevices
+            devs.firstOrNull { it.type == AudioDeviceInfo.TYPE_USB_HEADSET }
+                ?: devs.firstOrNull { it.type == AudioDeviceInfo.TYPE_WIRED_HEADSET }
+                ?: devs.firstOrNull { it.type == AudioDeviceInfo.TYPE_WIRED_HEADPHONES }
+                ?: devs.firstOrNull { it.type == AudioDeviceInfo.TYPE_USB_DEVICE }
+                ?: devs.firstOrNull { it.type == AudioDeviceInfo.TYPE_USB_ACCESSORY }
+        } catch (_: Exception) { null }
+    }
+
+    /**
+     * The Android audio HAL follows AudioManager's communication device, while
+     * mediastreamer2 sets that device from its own device id — which in this SDK is an AAudio
+     * *name* ("AAudio: USB-Audio … [Headset]") rather than an Android id. The HAL can therefore
+     * stay on the earpiece while the SIP stream believes it is on the headset, which is exactly
+     * "the test tone plays but the call is silent". Re-asserting the plugged-in headset while the
+     * call runs is what makes a Type-C earphone audible, and it is a no-op when nothing is
+     * plugged in.
+     */
+    private fun assertExternalCommunicationDevice(am: AudioManager) {
+        if (Build.VERSION.SDK_INT < 31) return
+        try {
+            val dev = externalWiredDevice(am) ?: return
+            if (am.communicationDevice?.id != dev.id) am.setCommunicationDevice(dev)
+        } catch (_: Exception) { }
     }
 
     /**
@@ -1802,8 +1851,11 @@ object SipEngine {
                voice path. Put it back without touching the device selection. */
             try {
                 val am = appContext?.getSystemService(AudioManager::class.java)
-                if (am != null && am.mode != AudioManager.MODE_IN_COMMUNICATION) {
-                    am.mode = AudioManager.MODE_IN_COMMUNICATION
+                if (am != null) {
+                    if (am.mode != AudioManager.MODE_IN_COMMUNICATION) am.mode = AudioManager.MODE_IN_COMMUNICATION
+                    /* Keep a plugged-in USB-C / wired headset as the HAL's communication
+                       device; mediastreamer2 may have pointed it at the earpiece. */
+                    if (!speakerPreferred && forcedRoute() == "auto") assertExternalCommunicationDevice(am)
                 }
             } catch (_: Throwable) { }
             try { routeAudio(currentSpeakerWanted()) } catch (_: Throwable) { }
