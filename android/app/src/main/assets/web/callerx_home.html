@@ -1902,8 +1902,27 @@
             if (origToast) origToast(message, undoCallback);
         };
 
+        /* "Add / Edit Contact" in the item menu opens the phone's contact editor instead of the sheet */
+        var origOpenProfile = window.openContactProfile;
+        window.openContactProfile = function (contactId, editMode) {
+            if (editMode) {
+                var c = getContactById(contactId);
+                if (c) {
+                    try { NB.openApp('contact', String(c.number || ''), String(c.name || '')); } catch (e) { }
+                    return;
+                }
+            }
+            if (origOpenProfile) return origOpenProfile.apply(this, arguments);
+        };
+
         /* native screens for the header + FAB */
         document.addEventListener('click', function (e) {
+            var editBtn = e.target && e.target.closest ? e.target.closest('#profile-edit-toggle-btn') : null;
+            if (editBtn) {
+                var pc = profileContact();
+                if (pc) { try { NB.openApp('contact', String(pc.number || ''), String(pc.name || '')); } catch (err) { } }
+                return;
+            }
             var el = e.target && e.target.closest ? e.target.closest('#profile-trigger,#balance-btn,#dialpad-fab,#view-all-freq-btn,#theme-toggle-btn,.menu-sip-chip') : null;
             if (!el) return;
             try {

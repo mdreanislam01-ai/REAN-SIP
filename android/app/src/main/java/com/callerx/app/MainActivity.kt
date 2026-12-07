@@ -5642,14 +5642,22 @@ private fun CallerXApp(activity: MainActivity) {
                                 deleteCall = { n, ts -> activity.deleteCallLogEntry(n, ts); activity.resumeTick++ },
                                 deleteHistory = { n -> activity.deleteCallLogNumber(n); activity.resumeTick++ },
                                 openApp = { app, n, email ->
-                                    val digits = n.filter { it.isDigit() }
-                                    val uri = when (app) {
-                                        "whatsapp" -> "https://wa.me/$digits"
-                                        "telegram" -> "https://t.me/+$digits"
-                                        else -> "mailto:${email.ifBlank { "" }}"
-                                    }
                                     try {
-                                        context.startActivity(android.content.Intent(android.content.Intent.ACTION_VIEW, android.net.Uri.parse(uri)))
+                                        if (app == "contact") {
+                                            val i = android.content.Intent(android.provider.ContactsContract.Intents.Insert.ACTION)
+                                                .setType(android.provider.ContactsContract.RawContacts.CONTENT_TYPE)
+                                                .putExtra(android.provider.ContactsContract.Intents.Insert.PHONE, n)
+                                            if (email.isNotBlank() && email != n) i.putExtra(android.provider.ContactsContract.Intents.Insert.NAME, email)
+                                            context.startActivity(i)
+                                        } else {
+                                            val digits = n.filter { it.isDigit() }
+                                            val uri = when (app) {
+                                                "whatsapp" -> "https://wa.me/$digits"
+                                                "telegram" -> "https://t.me/+$digits"
+                                                else -> "mailto:$email"
+                                            }
+                                            context.startActivity(android.content.Intent(android.content.Intent.ACTION_VIEW, android.net.Uri.parse(uri)))
+                                        }
                                     } catch (_: Exception) {
                                         Toast.makeText(context, lx("That app is not installed.", "অ্যাপটি ইনস্টল নেই।"), Toast.LENGTH_SHORT).show()
                                     }
