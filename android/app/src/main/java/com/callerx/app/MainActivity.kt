@@ -6513,28 +6513,7 @@ private fun HomeHeader(
                     }
                 }
                 if (balanceLabel.isNotBlank()) {
-                    Surface(
-                        onClick = onRefreshBalance,
-                        shape = RoundedCornerShape(50),
-                        color = accent.copy(alpha = 0.10f),
-                        modifier = Modifier.padding(end = 2.dp)
-                    ) {
-                        Row(
-                            Modifier.padding(horizontal = 7.dp, vertical = 3.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(3.dp)
-                        ) {
-                            if (balanceLoading) {
-                                CircularProgressIndicator(color = accent, strokeWidth = 1.4.dp, modifier = Modifier.size(9.dp))
-                            } else {
-                                Icon(Icons.Filled.AccountBalanceWallet, lx("SIP Balance", "SIP ব্যালেন্স"), tint = accent, modifier = Modifier.size(11.dp))
-                            }
-                            Text(
-                                balanceLabel, fontSize = 9.5.sp, fontWeight = FontWeight.Bold, color = accent,
-                                maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.widthIn(max = 70.dp)
-                            )
-                        }
-                    }
+                    HeaderBalanceChip(label = balanceLabel, loading = balanceLoading, onClick = onRefreshBalance)
                 }
                 Box {
                     IconButton(onClick = { menuOpen = true }, modifier = Modifier.size(32.dp)) {
@@ -6597,12 +6576,50 @@ private fun HomeHeader(
     }
 }
 
+/* ONE balance pill for every header (Calls / Favorites / Contacts / Messages / Settings /
+   sub-pages): accent tint, hairline border, 11dp wallet glyph, 9.5sp tabular text - the same
+   shape the HTML header draws, only a little smaller than the old per-page variants. */
+@Composable
+private fun HeaderBalanceChip(
+    label: String,
+    loading: Boolean = false,
+    onClick: () -> Unit
+) {
+    val accent = MaterialTheme.colorScheme.primary
+    Surface(
+        onClick = onClick,
+        shape = RoundedCornerShape(50),
+        color = accent.copy(alpha = 0.10f),
+        border = BorderStroke(1.dp, accent.copy(alpha = 0.18f)),
+        modifier = Modifier.padding(end = 2.dp)
+    ) {
+        Row(
+            Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(2.5.dp)
+        ) {
+            if (loading) {
+                CircularProgressIndicator(color = accent, strokeWidth = 1.3.dp, modifier = Modifier.size(8.dp))
+            } else {
+                Icon(
+                    Icons.Filled.AccountBalanceWallet, lx("SIP Balance", "SIP ব্যালেন্স"),
+                    tint = accent, modifier = Modifier.size(10.dp)
+                )
+            }
+            Text(
+                label, fontSize = 9.5.sp, fontWeight = FontWeight.SemiBold, color = accent,
+                maxLines = 1, overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.widthIn(max = 64.dp)
+            )
+        }
+    }
+}
+
 /* Round account avatar for the header: the initial with a soft breathing ring, a status
    light at the bottom-right (green online / amber offline / red no account) and the unseen
    missed-call count in a red bubble on the top-right. */
 @Composable
 private fun AccountBadge(online: Boolean, label: String, onClick: () -> Unit) {
-    val accent = MaterialTheme.colorScheme.primary
     val surface = MaterialTheme.colorScheme.surface
     val trimmed = label.trim()
     val dot = when {
@@ -6610,33 +6627,101 @@ private fun AccountBadge(online: Boolean, label: String, onClick: () -> Unit) {
         online -> Color(0xFF27AE60)
         else -> Color(0xFFF0A33A)
     }
-    val breathe = rememberInfiniteTransition(label = "acctBadge")
-    val ringAlpha by breathe.animateFloat(
-        initialValue = 0.10f,
-        targetValue = 0.26f,
+    /* Exactly the home screen's animated avatar (callerx_home.html `#default-animated-avatar`):
+       emerald breathing ring, blue aura, floating head, blinking eyes. The status light sits
+       OUTSIDE the disc - the old version clipped the whole 40dp box, which cut the light and
+       made the face look cropped on every Compose page. */
+    val anim = rememberInfiniteTransition(label = "acctBadge")
+    val ringAlpha by anim.animateFloat(
+        initialValue = 0.28f, targetValue = 0.55f,
         animationSpec = infiniteRepeatable(tween(1600, easing = FastOutSlowInEasing), RepeatMode.Reverse),
         label = "acctRing"
     )
-    Box(Modifier.size(40.dp).clip(CircleShape).clickable(onClick = onClick), contentAlignment = Alignment.Center) {
-        Box(Modifier.size(39.dp).clip(CircleShape).background(accent.copy(alpha = ringAlpha)))
-        /* The design's default avatar: soft blue disc, little character, blue shoulders.
-           No red missed-count bubble on the profile (the design keeps only the status light). */
-        Canvas(Modifier.size(33.dp).clip(CircleShape)) {
-            val w = size.width
-            val h = size.height
-            drawRect(Color(0xFFE8F1FF))
-            drawCircle(Color(0xFF2563EB), radius = w * 0.50f, center = Offset(w * 0.5f, h * 1.18f))
-            drawArc(
-                Color(0xFF0F172A), startAngle = 180f, sweepAngle = 180f, useCenter = true,
-                topLeft = Offset(w * 0.27f, h * 0.19f), size = Size(w * 0.46f, h * 0.34f)
+    val auraAlpha by anim.animateFloat(
+        initialValue = 0.30f, targetValue = 0.55f,
+        animationSpec = infiniteRepeatable(tween(2200, easing = FastOutSlowInEasing), RepeatMode.Reverse),
+        label = "acctAura"
+    )
+    val floatY by anim.animateFloat(
+        initialValue = -0.45f, targetValue = 0.45f,
+        animationSpec = infiniteRepeatable(tween(1800, easing = FastOutSlowInEasing), RepeatMode.Reverse),
+        label = "acctFloat"
+    )
+    val blink by anim.animateFloat(
+        initialValue = 1f, targetValue = 1f,
+        animationSpec = infiniteRepeatable(
+            animation = keyframes {
+                durationMillis = 4200
+                1f at 0
+                1f at 3820
+                0.12f at 3960
+                1f at 4080
+                1f at 4200
+            }
+        ),
+        label = "acctBlink"
+    )
+    Box(Modifier.size(40.dp).clickable(onClick = onClick), contentAlignment = Alignment.Center) {
+        Canvas(Modifier.size(40.dp)) {
+            val s = size.width / 40f
+            fun x(v: Float) = v * s
+            fun y(v: Float) = (v + floatY) * s
+            /* soft aura */
+            drawCircle(
+                Brush.radialGradient(
+                    colors = listOf(Color(0xFF38BDF8).copy(alpha = auraAlpha * 0.55f), Color(0xFF6366F1).copy(alpha = auraAlpha * 0.35f)),
+                    center = Offset(x(20f), y(20f)), radius = x(19f)
+                ),
+                radius = x(17f), center = Offset(x(20f), y(20f))
             )
-            drawCircle(Color(0xFFFDE6D2), radius = w * 0.205f, center = Offset(w * 0.5f, h * 0.46f))
-            drawCircle(Color(0xFF0F172A), radius = w * 0.024f, center = Offset(w * 0.435f, h * 0.455f))
-            drawCircle(Color(0xFF0F172A), radius = w * 0.024f, center = Offset(w * 0.565f, h * 0.455f))
+            /* shoulders (blue -> indigo) */
+            val body = Path().apply {
+                moveTo(x(9f), y(36f))
+                cubicTo(x(9f), y(29.8f), x(13.8f), y(26f), x(20f), y(26f))
+                cubicTo(x(26.2f), y(26f), x(31f), y(29.8f), x(31f), y(36f))
+                close()
+            }
+            drawPath(
+                body,
+                Brush.verticalGradient(
+                    colors = listOf(Color(0xFF2563EB), Color(0xFF4F46E5)),
+                    startY = y(26f), endY = y(36f)
+                )
+            )
+            /* face */
+            drawCircle(Color(0xFFFDE6D2), radius = x(7.2f), center = Offset(x(20f), y(17.5f)))
+            /* hair */
+            val hair = Path().apply {
+                moveTo(x(12.8f), y(16.5f))
+                cubicTo(x(13f), y(12f), x(16.2f), y(9.8f), x(20.2f), y(9.8f))
+                cubicTo(x(24.2f), y(9.8f), x(27.1f), y(12.2f), x(27.2f), y(16.5f))
+                cubicTo(x(25.5f), y(14.7f), x(23f), y(13.8f), x(20f), y(13.8f))
+                cubicTo(x(17f), y(13.8f), x(14.5f), y(14.7f), x(12.8f), y(16.5f))
+                close()
+            }
+            drawPath(hair, Color(0xFF0F172A))
+            /* eyes (blink) */
+            drawCircle(Color(0xFF0F172A), radius = x(1.05f), center = Offset(x(17.5f), y(17.5f)), alpha = blink)
+            drawCircle(Color(0xFF0F172A), radius = x(1.05f), center = Offset(x(22.5f), y(17.5f)), alpha = blink)
+            /* smile */
+            val smile = Path().apply {
+                moveTo(x(18.2f), y(20.3f))
+                cubicTo(x(19.2f), y(21.3f), x(20.8f), y(21.3f), x(21.8f), y(20.3f))
+            }
+            drawPath(
+                smile, Color(0xFFB45309),
+                style = Stroke(width = x(1.1f), cap = androidx.compose.ui.graphics.StrokeCap.Round)
+            )
         }
+        /* emerald breathing ring, drawn over the disc edge (design: ring-emerald-500/35) */
         Box(
-            Modifier.align(Alignment.BottomEnd).size(11.dp).clip(CircleShape).background(dot)
-                .border(1.6.dp, surface, CircleShape)
+            Modifier.size(40.dp).clip(CircleShape)
+                .border(2.dp, Color(0xFF27AE60).copy(alpha = ringAlpha), CircleShape)
+        )
+        /* status light - outside the clipped disc so it is never cut */
+        Box(
+            Modifier.align(Alignment.BottomEnd).offset(x = (-1).dp, y = (-1).dp).size(11.dp)
+                .clip(CircleShape).background(dot).border(2.dp, surface, CircleShape)
         )
     }
 }
@@ -10292,12 +10377,10 @@ private fun SettingsScreen(
                             AccountBadge(online = activity.registered, label = settingsAccLabel, onClick = onSip)
                             Spacer(Modifier.weight(1f))
                             if (settingsBalance.isNotBlank()) {
-                                Surface(onClick = { activity.refreshSipBalance(settingsAcc, force = true) }, shape = RoundedCornerShape(50), color = MaterialTheme.colorScheme.primary.copy(alpha = 0.10f)) {
-                                    Row(Modifier.padding(horizontal = 7.dp, vertical = 3.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(3.dp)) {
-                                        Icon(Icons.Filled.AccountBalanceWallet, null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(11.dp))
-                                        Text(settingsBalance, fontSize = 9.5.sp, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.primary, maxLines = 1, modifier = Modifier.widthIn(max = 70.dp), overflow = TextOverflow.Ellipsis)
-                                    }
-                                }
+                                HeaderBalanceChip(
+                                    label = settingsBalance,
+                                    onClick = { activity.refreshSipBalance(settingsAcc, force = true) }
+                                )
                             }
                         }
                         /* Centred in the pill, no matter how wide the avatar or the balance chip is
@@ -11444,17 +11527,7 @@ private fun DialerScreen(
             )
             Row(Modifier.align(Alignment.CenterEnd), verticalAlignment = Alignment.CenterVertically) {
             if (balanceLabel.isNotBlank()) {
-                Surface(
-                    onClick = onRefreshBalance,
-                    shape = RoundedCornerShape(50),
-                    color = MaterialTheme.colorScheme.primary.copy(alpha = 0.10f),
-                    modifier = Modifier.padding(end = 2.dp)
-                ) {
-                    Row(Modifier.padding(horizontal = 7.dp, vertical = 3.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(3.dp)) {
-                        Icon(Icons.Filled.AccountBalanceWallet, null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(11.dp))
-                        Text(balanceLabel, fontSize = 9.5.sp, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.primary, maxLines = 1, modifier = Modifier.widthIn(max = 74.dp), overflow = TextOverflow.Ellipsis)
-                    }
-                }
+                HeaderBalanceChip(label = balanceLabel, onClick = onRefreshBalance)
             }
             if (voicemailCount > 0) {
                 Surface(
