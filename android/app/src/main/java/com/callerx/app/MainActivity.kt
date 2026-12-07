@@ -158,6 +158,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.lifecycleScope
 import org.linphone.core.*
@@ -5941,7 +5942,7 @@ private fun CallerXApp(activity: MainActivity) {
         }
 
         if (showCallSheet) {
-            CallSheetDialog(activity, sheetNumber, sheetName, sheetDefault, { sheetDefault = it },
+            CallSheetDialog(activity, sheetNumber, sheetName, sheetDefault, dark, { sheetDefault = it },
                 onDismiss = { showCallSheet = false },
                 onChoose = { route ->
                     val setDef = sheetDefault
@@ -7806,8 +7807,21 @@ private fun MessagesTab(
 }
 
 /* ---------- Call method sheet ---------- */
+/* Pixel copy of the designer's HTML route sheet (assets/web/callerx_home.html -
+   #call-selector-overlay), so a call started from Contacts / Favorites / Messages / the
+   dialer looks exactly like a call started from the Calls tab: same handle, same avatar
+   header, same three route cards, same footer. */
 @Composable
-private fun CallSheetDialog(activity: MainActivity, number: String, name: String, setDefault: Boolean, onSetDefault: (Boolean) -> Unit, onDismiss: () -> Unit, onChoose: (String) -> Unit) {
+private fun CallSheetDialog(
+    activity: MainActivity,
+    number: String,
+    name: String,
+    setDefault: Boolean,
+    dark: Boolean,
+    onSetDefault: (Boolean) -> Unit,
+    onDismiss: () -> Unit,
+    onChoose: (String) -> Unit
+) {
     val sims = activity.simSlots()
     /* Same live balance as the header chip, so this sheet never shows a stale number. */
     val balAcc = activity.activeSipAccount()
@@ -7816,83 +7830,235 @@ private fun CallSheetDialog(activity: MainActivity, number: String, name: String
     val balCfg = remember(balKey, balVer) { SipPortalStore.getConfig(activity, balKey) }
     val balInfo = remember(balKey, balVer) { SipPortalStore.getBalance(activity, balKey) }
     val balBusy = activity.balanceFetchRequest?.accountKey == balKey && balKey.isNotBlank()
-    val sipBalanceLine = when {
+    val sipLine = when {
         balKey.isBlank() || (balCfg.portalUrl.isBlank() && balCfg.balanceApiUrl.isBlank() && balInfo.balanceText.isBlank()) -> "HD Voice"
         balBusy -> lx("Checking…", "দেখছে…") + " · HD Voice"
         balInfo.balanceText.isNotBlank() -> lx("Balance", "ব্যালেন্স") + ": ${balInfo.balanceText} · HD Voice"
         else -> "HD Voice"
     }
     LaunchedEffect(Unit) { activity.refreshSipBalance(force = false) }
-    Dialog(onDismissRequest = onDismiss) {
-        Surface(shape = RoundedCornerShape(28.dp), color = MaterialTheme.colorScheme.background, tonalElevation = 6.dp) {
-            Column(Modifier.fillMaxWidth().padding(start = 18.dp, end = 18.dp, top = 18.dp, bottom = 16.dp)) {
-                Text(name.ifBlank { "Dialed number" }, fontSize = 17.sp, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.onSurface)
-                Text(number, fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(top = 2.dp, bottom = 14.dp))
-                RouteCard(icon = Icons.Filled.Language, tint = MaterialTheme.colorScheme.primary, title = "SIP",
-                    pill = if (activity.registered) "Online" else "Offline", pillOk = activity.registered,
-                    subtitle = sipBalanceLine, onClick = { onChoose("SIP") })
-                /* Several SIP accounts? Offer each one as its own route. */
-                val sipAccounts = activity.accountsList().filter { it.enabled }
-                if (sipAccounts.size > 1) {
-                    Spacer(Modifier.height(8.dp))
-                    Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        sipAccounts.forEachIndexed { index, acc ->
-                            Surface(onClick = { onChoose("SIP#$index") }, shape = RoundedCornerShape(50),
-                                color = MaterialTheme.colorScheme.primary.copy(alpha = 0.10f)) {
-                                Text(
-                                    (acc.displayName.ifBlank { acc.user }).ifBlank { "Account ${index + 1}" },
-                                    fontSize = 11.5.sp, maxLines = 1, color = MaterialTheme.colorScheme.primary,
-                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
-                                )
+
+    val panelBg = if (dark) Color(0xFF151E32) else MaterialTheme.colorScheme.surface
+    val cardBg = if (dark) Color(0xFF0B1120) else Color(0xFFF8FAFC)
+    val cardEdge = if (dark) Color(0xFF334155) else Color(0xFFE2E8F0)
+    val handleColor = if (dark) Color(0xFF475569) else Color(0xFFCBD5E1)
+    val subColor = if (dark) Color(0xFF94A3B8) else Color(0xFF64748B)
+    val strongColor = if (dark) Color.White else Color(0xFF0F172A)
+    val faintColor = if (dark) Color(0xFF64748B) else Color(0xFF94A3B8)
+    val cancelBg = if (dark) Color(0xFF1E293B) else Color(0xFFF1F5F9)
+    val cancelFg = if (dark) Color(0xFFE2E8F0) else Color(0xFF334155)
+
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false)
+    ) {
+        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.BottomCenter) {
+            Surface(
+                shape = RoundedCornerShape(topStart = 30.dp, topEnd = 30.dp),
+                color = panelBg,
+                modifier = Modifier.fillMaxWidth().widthIn(max = 520.dp)
+            ) {
+                Column(
+                    Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = 20.dp)
+                        .navigationBarsPadding()
+                ) {
+                    Box(Modifier.fillMaxWidth().padding(top = 10.dp), contentAlignment = Alignment.Center) {
+                        Box(Modifier.width(40.dp).height(6.dp).clip(RoundedCornerShape(50)).background(handleColor))
+                    }
+                    Spacer(Modifier.height(16.dp))
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        val label = name.ifBlank { "Dialed number" }
+                        val tint = avatarTint(label, MaterialTheme.colorScheme.primary)
+                        Box(
+                            Modifier.size(48.dp).clip(CircleShape).background(tint.copy(alpha = 0.16f)),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(label.trim().take(1).uppercase(), fontSize = 18.sp, fontWeight = FontWeight.Bold, color = tint)
+                        }
+                        Spacer(Modifier.width(14.dp))
+                        Column(Modifier.weight(1f)) {
+                            Text(
+                                "CHOOSE CALLING LINE", fontSize = 11.sp, fontWeight = FontWeight.SemiBold,
+                                letterSpacing = 0.8.sp, color = faintColor
+                            )
+                            Text(
+                                label, fontSize = 18.sp, fontWeight = FontWeight.Bold, color = strongColor,
+                                maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 1.dp)
+                            )
+                            Text(
+                                number, fontSize = 13.sp, fontWeight = FontWeight.Medium, color = subColor,
+                                maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 1.dp)
+                            )
+                        }
+                    }
+                    Spacer(Modifier.height(20.dp))
+                    CallRouteTile(
+                        title = "SIP",
+                        pill = when {
+                            activity.registered -> "Online"
+                            activity.activeSipAccount() != null -> "Offline"
+                            else -> "No Account"
+                        },
+                        pillStrong = activity.registered,
+                        pillWarn = !activity.registered && activity.activeSipAccount() != null,
+                        pillDot = true,
+                        subtitle = sipLine,
+                        gradient = listOf(Color(0xFF10B981), Color(0xFF0D9488)),
+                        simDigit = null,
+                        dark = dark, cardBg = cardBg, cardEdge = cardEdge,
+                        strongColor = strongColor, subColor = subColor,
+                        onClick = { onChoose("SIP") }
+                    )
+                    /* Several SIP accounts? Offer each one as its own route (kept from the old sheet). */
+                    val sipAccounts = activity.accountsList().filter { it.enabled }
+                    if (sipAccounts.size > 1) {
+                        Spacer(Modifier.height(8.dp))
+                        Row(
+                            Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            sipAccounts.forEachIndexed { index, acc ->
+                                Surface(
+                                    onClick = { onChoose("SIP#$index") },
+                                    shape = RoundedCornerShape(50),
+                                    color = MaterialTheme.colorScheme.primary.copy(alpha = 0.10f)
+                                ) {
+                                    Text(
+                                        (acc.displayName.ifBlank { acc.user }).ifBlank { "Account ${index + 1}" },
+                                        fontSize = 11.5.sp, maxLines = 1,
+                                        color = MaterialTheme.colorScheme.primary,
+                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                                    )
+                                }
                             }
                         }
                     }
-                }
-                sims.forEach { (slot, carrier, _) ->
-                    if (activity.simShown(slot)) {
-                        Spacer(Modifier.height(12.dp))
-                        RouteCard(icon = Icons.Filled.Call, tint = if (slot == 0) Color(0xFF1E88E5) else Color(0xFF10B981),
-                            title = "SIM ${slot + 1}", pill = carrier.ifBlank { "SIM ${slot + 1}" }, pillOk = true, onClick = { onChoose("SIM ${slot + 1}") })
+                    sims.forEach { (slot, carrier, _) ->
+                        if (activity.simShown(slot)) {
+                            Spacer(Modifier.height(10.dp))
+                            CallRouteTile(
+                                title = "SIM ${slot + 1}",
+                                pill = carrier.ifBlank { "SIM ${slot + 1}" },
+                                pillStrong = true,
+                                pillWarn = false,
+                                pillDot = false,
+                                subtitle = "Mobile Network",
+                                gradient = if (slot == 0) listOf(Color(0xFF2563EB), Color(0xFF1D4ED8))
+                                else listOf(Color(0xFFF43F5E), Color(0xFFDC2626)),
+                                simDigit = "${slot + 1}",
+                                dark = dark, cardBg = cardBg, cardEdge = cardEdge,
+                                strongColor = strongColor, subColor = subColor,
+                                onClick = { onChoose("SIM ${slot + 1}") }
+                            )
+                        }
                     }
-                }
-                Row(Modifier.fillMaxWidth().padding(top = 14.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Checkbox(checked = setDefault, onCheckedChange = onSetDefault, colors = CheckboxDefaults.colors(checkedColor = MaterialTheme.colorScheme.primary))
-                    Text("Set default for this contact", fontSize = 15.sp, fontWeight = FontWeight.Medium, color = MaterialTheme.colorScheme.onSurface, modifier = Modifier.clickable { onSetDefault(!setDefault) })
-                }
-                Row(Modifier.fillMaxWidth().padding(top = 10.dp), horizontalArrangement = Arrangement.End) {
-                    Surface(onClick = onDismiss, shape = RoundedCornerShape(50), color = MaterialTheme.colorScheme.primary.copy(alpha = 0.14f)) {
-                        Text("Cancel", fontSize = 16.sp, fontWeight = FontWeight.SemiBold, color = MaterialTheme.colorScheme.primary, modifier = Modifier.padding(horizontal = 26.dp, vertical = 11.dp))
+                    Spacer(Modifier.height(20.dp))
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        val checkEdge = if (dark) Color(0xFF475569) else Color(0xFFCBD5E1)
+                        Box(
+                            Modifier.size(18.dp).clip(RoundedCornerShape(5.dp))
+                                .background(if (setDefault) MaterialTheme.colorScheme.primary else Color.Transparent)
+                                .border(1.5.dp, if (setDefault) MaterialTheme.colorScheme.primary else checkEdge, RoundedCornerShape(5.dp))
+                                .clickable { onSetDefault(!setDefault) },
+                            contentAlignment = Alignment.Center
+                        ) {
+                            if (setDefault) Icon(Icons.Filled.Check, null, tint = Color.White, modifier = Modifier.size(13.dp))
+                        }
+                        Spacer(Modifier.width(9.dp))
+                        Text(
+                            "Set default for this contact", fontSize = 13.sp, fontWeight = FontWeight.Medium,
+                            color = subColor, modifier = Modifier.clickable { onSetDefault(!setDefault) }
+                        )
+                        Spacer(Modifier.weight(1f))
+                        Surface(onClick = onDismiss, shape = RoundedCornerShape(50), color = cancelBg) {
+                            Text(
+                                "Cancel", fontSize = 13.5.sp, fontWeight = FontWeight.SemiBold, color = cancelFg,
+                                modifier = Modifier.padding(horizontal = 20.dp, vertical = 8.dp)
+                            )
+                        }
                     }
+                    Spacer(Modifier.height(24.dp))
                 }
             }
         }
     }
 }
 
+/* One "route" row of the call sheet: gradient tile, title + status pill, subtitle, chevron. */
 @Composable
-private fun RouteCard(icon: ImageVector, tint: Color, title: String, pill: String, pillOk: Boolean, subtitle: String? = null, onClick: () -> Unit) {
-    Surface(onClick = onClick, shape = RoundedCornerShape(24.dp), color = MaterialTheme.colorScheme.surface,
-        border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f)), modifier = Modifier.fillMaxWidth()) {
-        Row(Modifier.padding(horizontal = 14.dp, vertical = 14.dp), verticalAlignment = Alignment.CenterVertically) {
-            Box(Modifier.size(54.dp).clip(RoundedCornerShape(18.dp)).background(tint), contentAlignment = Alignment.Center) {
-                Icon(icon, null, tint = Color.White, modifier = Modifier.size(26.dp))
+private fun CallRouteTile(
+    title: String,
+    pill: String,
+    pillStrong: Boolean,
+    pillWarn: Boolean,
+    pillDot: Boolean,
+    subtitle: String,
+    gradient: List<Color>,
+    simDigit: String?,
+    dark: Boolean,
+    cardBg: Color,
+    cardEdge: Color,
+    strongColor: Color,
+    subColor: Color,
+    onClick: () -> Unit
+) {
+    val pillBg = when {
+        pillWarn -> if (dark) Color(0xFFF59E0B).copy(alpha = 0.20f) else Color(0xFFFEF3C7)
+        pillStrong -> if (dark) Color(0xFF10B981).copy(alpha = 0.20f) else Color(0xFFD1FAE5)
+        else -> if (dark) Color(0xFFF43F5E).copy(alpha = 0.20f) else Color(0xFFFFE4E6)
+    }
+    val pillFg = when {
+        pillWarn -> if (dark) Color(0xFFFCD34D) else Color(0xFFB45309)
+        pillStrong -> if (dark) Color(0xFF6EE7B7) else Color(0xFF047857)
+        else -> if (dark) Color(0xFFFB7185) else Color(0xFFBE123C)
+    }
+    Surface(
+        onClick = onClick,
+        shape = RoundedCornerShape(16.dp),
+        color = cardBg,
+        border = BorderStroke(1.dp, cardEdge),
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Row(Modifier.padding(14.dp), verticalAlignment = Alignment.CenterVertically) {
+            Box(
+                Modifier.size(44.dp).clip(RoundedCornerShape(14.dp))
+                    .background(Brush.linearGradient(if (gradient.size > 1) gradient else listOf(gradient.first(), gradient.first()))),
+                contentAlignment = Alignment.Center
+            ) {
+                if (simDigit == null) {
+                    Icon(Icons.Filled.Language, null, tint = Color.White, modifier = Modifier.size(22.dp))
+                } else {
+                    Box(
+                        Modifier.width(14.dp).height(18.dp).border(1.6.dp, Color.White, RoundedCornerShape(3.dp)),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(simDigit, fontSize = 9.5.sp, fontWeight = FontWeight.ExtraBold, color = Color.White)
+                    }
+                }
             }
             Spacer(Modifier.width(14.dp))
             Column(Modifier.weight(1f)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text(title, fontSize = 19.sp, fontWeight = FontWeight.SemiBold, color = MaterialTheme.colorScheme.onSurface)
-                    Spacer(Modifier.width(12.dp))
-                    Surface(shape = RoundedCornerShape(50), color = if (pillOk) Color(0xFF10B981).copy(alpha = 0.14f) else MaterialTheme.colorScheme.primary.copy(alpha = 0.14f), modifier = Modifier.weight(1f, fill = false)) {
-                        Text(pill, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = if (pillOk) Color(0xFF0E9F6E) else MaterialTheme.colorScheme.primary, modifier = Modifier.padding(horizontal = 14.dp, vertical = 7.dp), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text(title, fontSize = 15.5.sp, fontWeight = FontWeight.Bold, color = strongColor)
+                    Spacer(Modifier.width(8.dp))
+                    Row(
+                        Modifier.clip(RoundedCornerShape(50)).background(pillBg).padding(horizontal = 8.dp, vertical = 2.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        if (pillDot) {
+                            Box(Modifier.size(5.dp).clip(CircleShape).background(pillFg))
+                            Spacer(Modifier.width(4.dp))
+                        }
+                        Text(pill, fontSize = 11.sp, fontWeight = FontWeight.SemiBold, color = pillFg, maxLines = 1)
                     }
                 }
-                if (!subtitle.isNullOrBlank()) {
-                    Text(subtitle, fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 3.dp, start = 1.dp))
-                }
+                Text(
+                    subtitle, fontSize = 12.sp, color = subColor, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.padding(top = 2.dp)
+                )
             }
-            Spacer(Modifier.width(10.dp))
-            Icon(Icons.Filled.ChevronRight, null, tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(22.dp))
+            Spacer(Modifier.width(8.dp))
+            Icon(Icons.Filled.ChevronRight, null, tint = Color(0xFF94A3B8), modifier = Modifier.size(16.dp))
         }
     }
 }
