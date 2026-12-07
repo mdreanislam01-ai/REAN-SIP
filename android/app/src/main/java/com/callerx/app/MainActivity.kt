@@ -1042,6 +1042,9 @@ object SipEngine {
                                 stopIncomingVibration()
                                 acquireCallLocks()
                                 acquireAudioFocus()
+                                /* The audio stream is created here: apply the route once now, so a
+                                   connected USB-C / wired headset is used from the first RTP packet. */
+                                mainHandler.postDelayed({ try { reapplyAudioRoute() } catch (_: Throwable) { } }, 250L)
                                 applyMuteToCalls()
                                 autoStartPreparedRecording()
                                 maybeAutoRecord()
@@ -1449,6 +1452,14 @@ object SipEngine {
             } catch (_: Exception) { }
             sb.appendLine("inputs:")
             am.getDevices(AudioManager.GET_DEVICES_INPUTS).forEach { sb.appendLine("  • ${audioTypeName(it.type)} — ${it.productName}") }
+            sb.appendLine("liblinphone extended devices:")
+            try {
+                core?.extendedAudioDevices?.forEach { d ->
+                    sb.appendLine("  • ${d.type} driver=${d.driverName} — id=${d.id}")
+                }
+                sb.appendLine("  core output=" + (core?.outputAudioDevice?.let { "${it.type} driver=${it.driverName}" } ?: "unset"))
+                sb.appendLine("  core default out=" + (core?.defaultOutputAudioDevice?.let { "${it.type} driver=${it.driverName}" } ?: "unset"))
+            } catch (_: Exception) { }
             sb.appendLine("live call:")
             try {
                 val lc = liveCall()
@@ -1586,8 +1597,60 @@ object SipEngine {
                 }
             }
         } catch (_: Exception) { }
+        /* liblinphone has to be told as well: mediastreamer2 only routes to a device that came
+           from core.extendedAudioDevices (devices taken from core.audioDevices are ignored by
+           the setter — a documented SDK gotcha). "AAudio" devices support precise routing. */
+        try {
+            val wanted = if (key == "auto") autoHeadsetKey() else key
+            val dev = if (wanted == null || wanted == "auto") null else linphoneDeviceFor(wanted)
+            if (dev != null) {
+                val call = liveCall()
+                if (call != null) {
+                    call.outputAudioDevice = dev
+                } else {
+                    core?.outputAudioDevice = dev
+                }
+            } else if (callActive) {
+                core?.reloadSoundDevices()
+            }
+        } catch (t: Throwable) { recordNonFatal("applyAudioRoute.linphone", t) }
         headsetActive = key == "bluetooth" || key == "wired" || key == "usb" ||
             (key == "auto" && currentAudioRoute() != "earpiece" && currentAudioRoute() != "speaker")
+    }
+
+    /** Which headset is plugged in right now, as an [applyAudioRoute] key ("auto" when none). */
+    fun autoHeadsetKey(): String? {
+        val ctx = appContext ?: return null
+        val am = try { ctx.getSystemService(AudioManager::class.java) } catch (_: Exception) { null } ?: return null
+        val types = try {
+            if (Build.VERSION.SDK_INT >= 31) am.availableCommunicationDevices.map { it.type }
+            else am.getDevices(AudioManager.GET_DEVICES_OUTPUTS).map { it.type }
+        } catch (_: Exception) { emptyList() }
+        return when {
+            types.any { it == AudioDeviceInfo.TYPE_BLUETOOTH_SCO || it == AudioDeviceInfo.TYPE_BLE_HEADSET || it == AudioDeviceInfo.TYPE_HEARING_AID } -> "bluetooth"
+            types.any { it == AudioDeviceInfo.TYPE_USB_HEADSET || it == AudioDeviceInfo.TYPE_USB_DEVICE } -> "usb"
+            types.any { it == AudioDeviceInfo.TYPE_WIRED_HEADSET || it == AudioDeviceInfo.TYPE_WIRED_HEADPHONES } -> "wired"
+            else -> null
+        }
+    }
+
+    /** The liblinphone device that matches a route key, from the *extended* device list. */
+    private fun linphoneDeviceFor(key: String): AudioDevice? {
+        val c = core ?: return null
+        val all: List<AudioDevice> = try { c.extendedAudioDevices.toList() } catch (_: Exception) { emptyList() }
+        if (all.isEmpty()) return null
+        fun wantedType(name: String): Boolean = when (key) {
+            "bluetooth" -> name.contains("Bluetooth", true) || name.contains("Hearing", true)
+            "wired" -> name.contains("Headset", true) || name.contains("Headphone", true)
+            "usb" -> name.contains("Headset", true) || name.contains("Headphone", true) || name.contains("Usb", true)
+            "speaker" -> name.contains("Speaker", true)
+            "earpiece" -> name.contains("Earpiece", true)
+            else -> false
+        }
+        val candidates = all.filter { wantedType(it.type.name) }
+        if (candidates.isEmpty()) return null
+        /* AAudio can select an exact device; OpenSLES cannot. Prefer AAudio. */
+        return candidates.firstOrNull { it.driverName?.contains("AAudio", true) == true } ?: candidates.first()
     }
 
     /**
@@ -1810,6 +1873,11 @@ object SipEngine {
                 "ice_enabled=${if (iceEnabled(ctx)) 1 else 0}",
                 "",
                 "[sound]",
+                /* The SDK normally moves AudioManager's communication device behind our back
+                   (that is what kept a USB-C earphone on the earpiece while the SIP stream
+                   "thought" it was on the headset). CallerX applies the route itself in
+                   applyAudioRoute(), so the SDK is told not to interfere. */
+                "android_disable_audio_route_changes=1",
                 "ring=",              // CallerX plays the user's chosen ringtone (see startIncomingRingtone)
                 "ringback=$ringback",
                 "remote_ring=$ring",
