@@ -5525,10 +5525,12 @@ private fun CallerXApp(activity: MainActivity) {
                 fontScale = fontScale, onFontScale = { fontScale = it; activity.uiFontScale = it; prefs.edit().putFloat("font:scale", it).apply() },
                 onBack = null)
         } else {
+            /* Keeps the designer's HTML home alive across tab switches. */
+            val webHomeHolder = remember { WebHomeHolder() }
             Scaffold(
                 containerColor = MaterialTheme.colorScheme.background,
                 contentWindowInsets = WindowInsets(0, 0, 0, 0),
-                bottomBar = { NavigationBar(containerColor = MaterialTheme.colorScheme.surface) {
+                bottomBar = { if (tab != "Calls") NavigationBar(containerColor = MaterialTheme.colorScheme.surface) {
                     // missed calls from the last 24 h get a badge, like the system dialer
                     /* Badge = missed calls you have not looked at yet (last 24 h). Opening the
                        Calls tab or tapping the missed notification clears it. */
@@ -5561,6 +5563,47 @@ private fun CallerXApp(activity: MainActivity) {
                 } }
             ) { padding ->
                 Column(Modifier.fillMaxSize().padding(padding)) {
+                    if (tab == "Calls") {
+                        /* The home screen *is* the designer's own file
+                           (assets/web/callerx_home.html) rendered in a WebView - same markup,
+                           same Tailwind styling, same animations - fed with the real call log,
+                           contacts, SIP status and balance. Every tap comes back to native. */
+                        val activeAccW = remember(activity.accountsTick, activity.resumeTick) { activity.activeSipAccount() }
+                        val balVerW = SipPortalStore.version
+                        val balKeyW = activeAccW?.let { SipPortalStore.accountKey(it.user, it.domain) }.orEmpty()
+                        val balCfgW = remember(balKeyW, balVerW) { SipPortalStore.getConfig(context, balKeyW) }
+                        val balInfoW = remember(balKeyW, balVerW) { SipPortalStore.getBalance(context, balKeyW) }
+                        val balLoadingW = activity.balanceFetchRequest?.accountKey == balKeyW && balKeyW.isNotBlank()
+                        val balTextW = when {
+                            balKeyW.isBlank() || (balCfgW.portalUrl.isBlank() && balCfgW.balanceApiUrl.isBlank() && balInfoW.balanceText.isBlank()) -> ""
+                            balLoadingW -> lx("Checking…", "দেখছে…")
+                            balInfoW.balanceText.isNotBlank() -> balInfoW.balanceText
+                            else -> lx("Check balance", "ব্যালেন্স দেখুন")
+                        }
+                        val statusW = when {
+                            activeAccW == null -> "none"
+                            activity.registered -> "online"
+                            else -> "offline"
+                        }
+                        val webState = remember(recentCalls, contacts, photoByNumber, dark, statusW, balTextW) {
+                            buildWebHomeState(recentCalls, contacts, photoByNumber, statusW, balTextW, dark)
+                        }
+                        CallerXHomeWeb(
+                            holder = webHomeHolder,
+                            state = webState,
+                            actions = WebHomeActions(
+                                call = { number, name -> requestCall(number, name) },
+                                navigate = { t -> tab = t; query = "" },
+                                dialer = { screen = "dialer" },
+                                sip = { screen = "sip" },
+                                settings = { tab = "Settings"; query = "" },
+                                favorites = { tab = "Favorites"; query = "" },
+                                balance = { activity.refreshSipBalance(activeAccW, force = true) },
+                                analytics = { analyticsReturnTo = "home"; screen = "analytics" }
+                            ),
+                            modifier = Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding()
+                        )
+                    } else {
                     /* Starred contacts — used by the search counter, the Favorites tab, Contacts and the Favorites Widget. */
                     val favoriteNumbers = remember(contacts, activity.resumeTick) {
                         val favContacts = contacts.filter { c -> val norm = c.number.filter { it.isDigit() || it == '+' }; prefs.getBoolean("fav:$norm", false) }
@@ -5674,6 +5717,7 @@ private fun CallerXApp(activity: MainActivity) {
                                 fontScale = fontScale, onFontScale = { fontScale = it; activity.uiFontScale = it; prefs.edit().putFloat("font:scale", it).apply() },
                                 onBack = null)
                         }
+                    }
                     }
                 }
             }
@@ -6442,6 +6486,144 @@ private fun OnlinePill(online: Boolean, accountLabel: String, onClick: () -> Uni
                 overflow = TextOverflow.Ellipsis, modifier = Modifier.widthIn(max = 116.dp))
         }
     }
+}
+
+/* ---------------------------------------------------------------------------
+   Bridge data for the HTML home screen (assets/web/callerx_home.html).
+   The HTML expects exactly this shape, so the design file itself is untouched:
+     { id, group, name, number, direction, label, time, duration, initial, bg, text, photo }
+   --------------------------------------------------------------------------- */
+private val webAvatarStyles = listOf(
+    "bg-sky-100 dark:bg-sky-900/40" to "text-sky-700 dark:text-sky-300",
+    "bg-rose-100/90 dark:bg-rose-900/40" to "text-rose-700 dark:text-rose-300",
+    "bg-emerald-100 dark:bg-emerald-900/40" to "text-emerald-700 dark:text-emerald-300",
+    "bg-amber-100 dark:bg-amber-900/40" to "text-amber-700 dark:text-amber-300",
+    "bg-indigo-100 dark:bg-indigo-900/50" to "text-indigo-700 dark:text-indigo-300",
+    "bg-slate-200 dark:bg-slate-700" to "text-slate-600 dark:text-slate-200",
+    "bg-violet-100 dark:bg-violet-900/40" to "text-violet-700 dark:text-violet-300"
+)
+
+private fun webStyleFor(key: String): Pair<String, String> =
+    webAvatarStyles[((key.hashCode() % webAvatarStyles.size) + webAvatarStyles.size) % webAvatarStyles.size]
+
+private fun webPhotoOrEmpty(uri: String): String {
+    val u = uri.trim()
+    return if (u.startsWith("content://") || u.startsWith("file://") || u.startsWith("http")) u else ""
+}
+
+private fun webDayGroup(ts: Long): String {
+    if (ts <= 0L) return "EARLIER"
+    val now = java.util.Calendar.getInstance()
+    val then = java.util.Calendar.getInstance().apply { timeInMillis = ts }
+    val sameYear = now.get(java.util.Calendar.YEAR) == then.get(java.util.Calendar.YEAR)
+    if (sameYear && now.get(java.util.Calendar.DAY_OF_YEAR) == then.get(java.util.Calendar.DAY_OF_YEAR)) return "TODAY"
+    val y = java.util.Calendar.getInstance().apply { add(java.util.Calendar.DAY_OF_YEAR, -1) }
+    if (sameYear && y.get(java.util.Calendar.DAY_OF_YEAR) == then.get(java.util.Calendar.DAY_OF_YEAR)) return "YESTERDAY"
+    return java.text.SimpleDateFormat("dd MMM yyyy", java.util.Locale.US).format(java.util.Date(ts)).uppercase()
+}
+
+private fun webDuration(sec: Long): String = when {
+    sec <= 0L -> ""
+    sec < 60L -> "${sec}s"
+    else -> "${sec / 60}m ${sec % 60}s"
+}
+
+private fun buildWebHomeState(
+    recents: List<Person>,
+    contacts: List<Person>,
+    photos: Map<String, String>,
+    status: String,
+    balance: String,
+    dark: Boolean
+): WebHomeState {
+    val contactByKey = HashMap<String, Person>()
+    contacts.forEach { c -> contactByKey[canonicalDigits(c.number)] = c }
+    fun photoFor(p: Person): String =
+        webPhotoOrEmpty(photos[canonicalDigits(p.number)] ?: p.photoUri)
+
+    val groups = LinkedHashSet<String>()
+    val calls = JSONArray()
+    var shown = 0
+    for (p in recents) {
+        if (shown >= 300) break
+        val key = canonicalDigits(p.number)
+        val contact = contactByKey[key]
+        val display = when {
+            p.name.isNotBlank() && p.name != p.number -> p.name
+            contact != null && contact.name.isNotBlank() -> contact.name
+            else -> p.number
+        }
+        val group = webDayGroup(p.ts)
+        groups.add(group)
+        val direction = when (p.callType) {
+            CallLog.Calls.MISSED_TYPE -> "missed"
+            CallLog.Calls.OUTGOING_TYPE -> "outgoing"
+            else -> "received"
+        }
+        val dirText = when (direction) {
+            "missed" -> lx("Missed", "মিসড")
+            "outgoing" -> lx("Outgoing", "প্রেরিত")
+            else -> lx("Incoming", "আগত")
+        }
+        val src = p.source.ifBlank { "SIP" }
+        val initial = display.find { it.isLetterOrDigit() }?.uppercase() ?: "#"
+        val (bg, fg) = webStyleFor(key.ifBlank { p.number })
+        val photo = photoFor(p)
+        calls.put(JSONObject().apply {
+            put("id", p.ts)
+            put("group", group)
+            put("name", display)
+            put("number", p.number)
+            put("direction", direction)
+            put("label", "$dirText · $src")
+            put("time", if (p.ts > 0) java.text.SimpleDateFormat("h:mm a", java.util.Locale.US).format(java.util.Date(p.ts)) else "")
+            put("duration", webDuration(p.dur))
+            if (photo.isNotBlank()) put("photo", photo) else {
+                put("initial", initial)
+                put("bg", bg)
+                put("text", fg)
+            }
+        })
+        shown++
+    }
+
+    /* Frequently called: numbers with at least two calls, most called first. */
+    val countByKey = LinkedHashMap<String, Int>()
+    val newestByKey = HashMap<String, Person>()
+    recents.forEach { p ->
+        val k = canonicalDigits(p.number).ifBlank { p.number }
+        if (k.isBlank()) return@forEach
+        countByKey[k] = (countByKey[k] ?: 0) + 1
+        val cur = newestByKey[k]
+        if (cur == null || p.ts > cur.ts) newestByKey[k] = p
+    }
+    val frequent = JSONArray()
+    countByKey.entries.filter { it.value >= 2 }.sortedByDescending { it.value }.take(10).forEach { e ->
+        val base = contactByKey[e.key] ?: newestByKey[e.key] ?: return@forEach
+        val display = if (base.name.isNotBlank()) base.name else base.number
+        val initial = display.find { it.isLetterOrDigit() }?.uppercase() ?: "#"
+        val (bg, fg) = webStyleFor(e.key)
+        val photo = photoFor(base)
+        frequent.put(JSONObject().apply {
+            put("id", e.key.hashCode())
+            put("name", display)
+            put("fullNumber", base.number)
+            if (photo.isNotBlank()) put("photo", photo) else {
+                put("initial", initial)
+                put("bg", bg)
+                put("text", fg)
+            }
+        })
+    }
+
+    return WebHomeState(
+        status = status,
+        balance = balance,
+        callsJson = calls.toString(),
+        groupsJson = JSONArray(groups.toList()).toString(),
+        frequentJson = frequent.toString(),
+        dark = dark
+    )
 }
 
 @Composable
