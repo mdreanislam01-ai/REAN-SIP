@@ -100,6 +100,13 @@
            Compose header uses (statusBarsPadding + 76dp), so the heading never moves or changes
            size when you switch between Calls and the native tabs / sub-pages. */
         #app-header { height: 76px; box-sizing: border-box; }
+        /* "White" theme (Settings → Theme colour → White): every surface becomes pure white
+           instead of the slate tint, and the strip behind the status bar matches. */
+        html.cx-white body { background-color: #FFFFFF !important; }
+        html.cx-white #app-shell { background-color: #FFFFFF !important; }
+        html.cx-white #app-header { background-color: #FFFFFF !important; }
+        html.cx-white #frequently-called-section,
+        html.cx-white #call-log-container { background-color: #FFFFFF !important; }
         #dialpad-fab { position: fixed !important; right: 20px !important; bottom: 24px !important; }
         #sip-sheet-overlay,
         #contact-profile-overlay,
@@ -1852,6 +1859,10 @@
         };
         window.CX_setStatus = function (s) {
             applySipStatus(s === 'online' ? 'online' : (s === 'offline' ? 'offline' : 'none'));
+        };
+        window.CX_setWhite = function (on) {
+            var root = document.documentElement;
+            if (on) root.classList.add('cx-white'); else root.classList.remove('cx-white');
         };
         window.CX_setTheme = function (dark) {
             document.documentElement.classList.toggle('dark', !!dark);
