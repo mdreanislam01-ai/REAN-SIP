@@ -102,11 +102,27 @@ jobs:
       - name: Publish installable APK download
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: callerx-v1.5.70
-          name: CallerX Android APK v1.5.70
+          tag_name: callerx-v1.5.71
+          name: CallerX Android APK v1.5.71
           target_commitish: ${{ github.sha }}
           body: |
             Installable CallerX Android APK.
+
+            v1.5.71 — in-app update actually happens by itself:
+            - The update check used to depend only on api.github.com, which is rate limited and
+              blocked on some mobile networks; when it failed the app quietly said "you are on
+              the newest version". Detection now falls back to the plain
+              github.com/.../releases/latest redirect and builds the download URL from the tag, so
+              one reachable host is enough. The failure reason is shown in Settings instead of a
+              silent "up to date".
+            - The newer APK is downloaded and signature-checked in the background as soon as it is
+              found (on start and on resume, at most every 30 minutes), with a high-priority
+              notification "CallerX vX is ready - tap to install". Only the Android install
+              confirmation is left for the owner.
+            - "Later" now snoozes for 12 hours per version instead of hiding that version forever;
+              Install reuses the already verified file, no second download.
+            - Tapping the notification opens the installer directly (session first, intent
+              fallback) and a missing "install unknown apps" permission is offered inline.
 
             v1.5.70 — keypad rebuilt, independent of the page sheet:
             - The dialpad is now its own overlay (fixed layer, own styles, own handlers) instead of
