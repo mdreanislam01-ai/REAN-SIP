@@ -102,11 +102,19 @@ jobs:
       - name: Publish installable APK download
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: callerx-v1.5.58
-          name: CallerX Android APK v1.5.58
+          tag_name: callerx-v1.5.59
+          name: CallerX Android APK v1.5.59
           target_commitish: ${{ github.sha }}
           body: |
             Installable CallerX Android APK.
+
+            v1.5.59 — in-app update really installs:
+            - Downloads now go through a PackageInstaller session (the supported path on
+              Android 12+ and the only one that reliably opens the installer on 14/15/16),
+              with the classic install intent as a fallback.
+            - Update checks run on every start (10-minute throttle instead of 6 hours).
+            - The update dialog shows the installer status and the exact failure text.
+            - A red dot appears on the Settings tab while an update is waiting.
 
             v1.5.58 — fixes & full design parity:
             - Search works on Contacts, Favorites and Messages again: the field is always

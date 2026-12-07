@@ -2,6 +2,9 @@ package com.callerx.app
 
 import android.content.Context
 import android.content.Intent
+import android.app.PendingIntent
+import android.content.pm.PackageInfo
+import android.content.pm.PackageInstaller
 import android.content.pm.PackageManager
 import android.os.Build
 import androidx.core.content.FileProvider
@@ -19,6 +22,11 @@ import java.security.MessageDigest
  * hands it to the Android package installer. Android always asks the owner to confirm the install
  * for a sideloaded APK — that last tap cannot be removed by an app without a system/Play signature.
  */
+/** Last installer result, so the UI can say what happened. */
+object UpdateInstallState {
+    @Volatile var lastStatus: String = ""
+}
+
 data class UpdateInfo(
     val version: String,
     val tag: String,
@@ -111,7 +119,7 @@ object UpdateChecker {
         }
     }
 
-    fun updateDir(context: Context): File = File(context.cacheDir, "updates").apply { mkdirs() }
+    fun updateDir(context: Context): File = File(context.filesDir, "updates").apply { mkdirs() }
 
     /** Downloads the APK and reports 0f..1f progress (or -1f when the size is unknown). */
     fun download(context: Context, info: UpdateInfo, onProgress: (Float) -> Unit): File {
@@ -188,6 +196,41 @@ object UpdateChecker {
         android.provider.Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
         android.net.Uri.parse("package:${context.packageName}")
     ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+
+    /**
+     * Installs through a PackageInstaller session - the supported path on Android 12+ and the
+     * only one that reliably shows the system installer on 14/15/16. Returns false when the
+     * session could not be created (the caller then falls back to the classic intent).
+     */
+    fun installViaSession(context: Context, apk: File): Boolean {
+        return try {
+            val pm = context.packageManager
+            val installer = pm.packageInstaller
+            val params = PackageInstaller.SessionParams(PackageInstaller.SessionParams.MODE_FULL_INSTALL).apply {
+                setAppPackageName(context.packageName)
+                try { setInstallLocation(PackageInfo.INSTALL_LOCATION_AUTO) } catch (_: Exception) { }
+            }
+            val sessionId = installer.createSession(params)
+            installer.openSession(sessionId).use { session ->
+                apk.inputStream().use { input ->
+                    session.openWrite("callerx.apk", 0, apk.length()).use { out ->
+                        input.copyTo(out, 128 * 1024)
+                        session.fsync(out)
+                    }
+                }
+                val callback = Intent(context, UpdateInstallReceiver::class.java)
+                    .putExtra(PackageInstaller.EXTRA_SESSION_ID, sessionId)
+                val flags = PendingIntent.FLAG_UPDATE_CURRENT or
+                    (if (Build.VERSION.SDK_INT >= 31) PendingIntent.FLAG_MUTABLE else 0)
+                val pending = PendingIntent.getBroadcast(context, sessionId, callback, flags)
+                session.commit(pending.intentSender)
+            }
+            true
+        } catch (e: Exception) {
+            UpdateInstallState.lastStatus = "session: ${e.message ?: "failed"}"
+            false
+        }
+    }
 
     fun installIntent(context: Context, apk: File): Intent {
         val uri = FileProvider.getUriForFile(context, "${context.packageName}.files", apk)
