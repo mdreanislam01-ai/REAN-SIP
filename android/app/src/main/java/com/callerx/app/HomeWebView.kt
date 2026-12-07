@@ -25,23 +25,29 @@ import org.json.JSONObject
 data class WebHomeState(
     val status: String = "none",     // "online" | "offline" | "none"
     val balance: String = "",
+    val contactsJson: String = "[]",
     val callsJson: String = "[]",
     val groupsJson: String = "[]",
-    val frequentJson: String = "[]",
     val dark: Boolean = false,
-    val accent: String = "#0087FF"
+    val accent: String = "#0087FF",
+    val sim1Operator: String = "",
+    val sim2Operator: String = ""
 )
 
 class WebHomeActions(
-    val call: (number: String, name: String) -> Unit = { _, _ -> },
-    val navigate: (tab: String) -> Unit = {},
-    val dialer: () -> Unit = {},
+    val callRoute: (number: String, name: String, route: String, setDefault: Boolean) -> Unit = { _, _, _, _ -> },
+    val dialer: (number: String) -> Unit = {},
     val sip: () -> Unit = {},
-    val settings: () -> Unit = {},
     val favorites: () -> Unit = {},
     val balance: () -> Unit = {},
     val analytics: () -> Unit = {},
-    val theme: (dark: Boolean) -> Unit = {}
+    val theme: (dark: Boolean) -> Unit = {},
+    val copy: (text: String) -> Unit = {},
+    val sms: (number: String) -> Unit = {},
+    val block: (number: String, name: String, blocked: Boolean) -> Unit = { _, _, _ -> },
+    val deleteCall: (number: String, ts: Long) -> Unit = { _, _ -> },
+    val deleteHistory: (number: String) -> Unit = {},
+    val openApp: (app: String, number: String, email: String) -> Unit = { _, _, _ -> }
 )
 
 class WebHomeHolder {
@@ -67,8 +73,8 @@ class WebHomeHolder {
         send("theme", "window.CX_setTheme(${if (s.dark) "true" else "false"});")
         send("status", "window.CX_setStatus('${s.status}');")
         send("balance", "window.CX_setBalance(${JSONObject.quote(s.balance)});")
-        send("calls", "window.CX_setCalls(${JSONObject.quote(s.callsJson)}, ${JSONObject.quote(s.groupsJson)});")
-        send("freq", "window.CX_setFrequent(${JSONObject.quote(s.frequentJson)});")
+        send("data", "window.CX_setData(${JSONObject.quote(s.contactsJson)}, ${JSONObject.quote(s.callsJson)}, ${JSONObject.quote(s.groupsJson)});")
+        send("sims", "window.CX_setSimOperators(${JSONObject.quote(s.sim1Operator)}, ${JSONObject.quote(s.sim2Operator)});")
     }
 
     /** Called by the page once the bridge is alive. */
@@ -94,33 +100,58 @@ private class CallerXJsBridge(private val holder: WebHomeHolder) {
     fun ready() = run { holder.onPageReady() }
 
     @JavascriptInterface
-    fun call(number: String, name: String) {
+    fun callRoute(number: String, name: String, route: String, setDefault: Boolean) {
         val a = holder.actions ?: return
-        run { a.call(number, name) }
+        run { a.callRoute(number, name, route, setDefault) }
     }
 
     @JavascriptInterface
-    fun navigate(tab: String) {
+    fun copy(text: String) {
         val a = holder.actions ?: return
-        run { a.navigate(tab) }
+        run { a.copy(text) }
     }
 
     @JavascriptInterface
-    fun dialer() {
+    fun sms(number: String) {
         val a = holder.actions ?: return
-        run { a.dialer() }
+        run { a.sms(number) }
+    }
+
+    @JavascriptInterface
+    fun block(number: String, name: String, blocked: Boolean) {
+        val a = holder.actions ?: return
+        run { a.block(number, name, blocked) }
+    }
+
+    @JavascriptInterface
+    fun deleteCall(number: String, ts: String) {
+        val a = holder.actions ?: return
+        val stamp = ts.toDoubleOrNull()?.toLong() ?: ts.toLongOrNull() ?: 0L
+        run { a.deleteCall(number, stamp) }
+    }
+
+    @JavascriptInterface
+    fun deleteHistory(number: String) {
+        val a = holder.actions ?: return
+        run { a.deleteHistory(number) }
+    }
+
+    @JavascriptInterface
+    fun openApp(app: String, number: String, email: String) {
+        val a = holder.actions ?: return
+        run { a.openApp(app, number, email) }
+    }
+
+    @JavascriptInterface
+    fun dialer(number: String) {
+        val a = holder.actions ?: return
+        run { a.dialer(number) }
     }
 
     @JavascriptInterface
     fun sip() {
         val a = holder.actions ?: return
         run { a.sip() }
-    }
-
-    @JavascriptInterface
-    fun settings() {
-        val a = holder.actions ?: return
-        run { a.settings() }
     }
 
     @JavascriptInterface
