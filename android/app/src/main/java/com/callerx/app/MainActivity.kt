@@ -10631,25 +10631,28 @@ private fun DialerScreen(
         }
     }
     val matchName = suggestions.firstOrNull()?.name
+    val appTitle = try { context.getString(R.string.app_name) } catch (_: Exception) { "CallerX" }
 
     Column(
         Modifier.fillMaxSize().background(bgColor).navigationBarsPadding(),
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
-        /* ---- Top strip in the app theme colour (kept identical to previous heading design) ---- */
-        Row(
+        /* ---- Top strip in the app theme colour ---- */
+        Box(
             Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.primary).statusBarsPadding()
-                .padding(start = 4.dp, end = 4.dp, top = 6.dp, bottom = 6.dp),
-            verticalAlignment = Alignment.CenterVertically
+                .padding(start = 4.dp, end = 4.dp, top = 6.dp, bottom = 6.dp)
         ) {
-            IconButton(onClick = onBack) {
+            IconButton(onClick = onBack, modifier = Modifier.align(Alignment.CenterStart)) {
                 Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back", tint = MaterialTheme.colorScheme.onPrimary)
             }
+            /* The app's own name, centred in the strip. */
             Text(
-                "CallerX", Modifier.weight(1f), textAlign = TextAlign.Center,
-                fontSize = 14.sp, fontWeight = FontWeight.SemiBold, letterSpacing = 0.3.sp,
-                color = MaterialTheme.colorScheme.onPrimary.copy(alpha = 0.95f)
+                appTitle, Modifier.align(Alignment.Center).padding(horizontal = 56.dp), textAlign = TextAlign.Center,
+                fontSize = 17.sp, fontWeight = FontWeight.Bold, letterSpacing = 0.2.sp, maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                color = MaterialTheme.colorScheme.onPrimary
             )
+            Row(Modifier.align(Alignment.CenterEnd), verticalAlignment = Alignment.CenterVertically) {
             if (balanceLabel.isNotBlank()) {
                 Surface(
                     onClick = onRefreshBalance,
@@ -10684,6 +10687,7 @@ private fun DialerScreen(
                 IconButton(onClick = onScanQr) {
                     Icon(Icons.Filled.QrCodeScanner, lx("Scan QR", "কিউআর স্ক্যান"), tint = MaterialTheme.colorScheme.onPrimary, modifier = Modifier.size(20.dp))
                 }
+            }
             }
         }
 
@@ -10760,16 +10764,9 @@ private fun DialerScreen(
                     }
                 }
             } else if (suggestions.isEmpty()) {
-                Text(
-                    buildAnnotatedString {
-                        append(lx("No matching contacts for ", "কোনো কন্টাক্ট পাওয়া যায়নি: "))
-                        withStyle(SpanStyle(fontWeight = FontWeight.Bold, color = textPrimary)) { append(number) }
-                    },
-                    fontSize = 12.sp,
-                    fontWeight = FontWeight.Medium,
-                    color = textVar,
-                    textAlign = TextAlign.Center
-                )
+                /* Nothing to suggest: the area stays empty. The old "No matching contacts for
+                   018888…" line was drawn here and overlapped the number bar. */
+                Spacer(Modifier.height(1.dp))
             } else {
                 Surface(
                     shape = RoundedCornerShape(20.dp),
@@ -11165,11 +11162,11 @@ private fun NumberBar(
     onClear: () -> Unit,
     onPaste: () -> Unit
 ) {
+    /* Flat, like the Google dialer: no outline and no shadow, so a freshly typed number does
+       not look "selected"/highlighted. */
     Surface(
         shape = RoundedCornerShape(22.dp),
         color = surfaceColor,
-        border = BorderStroke(1.dp, outlineColor.copy(alpha = 0.55f)),
-        shadowElevation = 2.dp,
         modifier = Modifier
             .fillMaxWidth()
             .padding(start = 16.dp, end = 16.dp, bottom = 10.dp)
