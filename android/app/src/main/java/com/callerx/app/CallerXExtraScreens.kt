@@ -65,6 +65,8 @@ import java.util.Calendar
 import java.util.Date
 import java.util.Locale
 
+/* Same geometry as every other header in the app: 76dp below the status bar
+   (the HTML home header is 14 + 52 + 10 as well), so the page title never jumps. */
 @Composable
 private fun ExtraTopBar(title: String, onBack: () -> Unit, trailing: (@Composable () -> Unit)? = null) {
     Row(
@@ -72,7 +74,8 @@ private fun ExtraTopBar(title: String, onBack: () -> Unit, trailing: (@Composabl
             .fillMaxWidth()
             .background(MaterialTheme.colorScheme.surface)
             .statusBarsPadding()
-            .padding(horizontal = 8.dp, vertical = 10.dp),
+            .height(76.dp)
+            .padding(horizontal = 6.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
         IconButton(onClick = onBack) {
@@ -80,8 +83,9 @@ private fun ExtraTopBar(title: String, onBack: () -> Unit, trailing: (@Composabl
         }
         Text(
             title,
-            fontSize = 19.sp,
-            fontWeight = FontWeight.Bold,
+            fontSize = 18.sp,
+            fontWeight = FontWeight.Black,
+            letterSpacing = (-0.4).sp,
             color = MaterialTheme.colorScheme.onSurface,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,

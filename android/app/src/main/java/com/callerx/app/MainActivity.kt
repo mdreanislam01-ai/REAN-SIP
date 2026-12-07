@@ -6357,6 +6357,53 @@ private fun AppNavBar(tab: String, updateBadge: Boolean = false, onSelect: (Stri
     }
 }
 
+/* ---------------------------------------------------------------------------------------
+   ONE header geometry for the whole app.
+   The HTML home screen (callerx_home.html) draws its sticky header with pt-3.5 (14px),
+   a 52px pill and pb-2.5 (10px) = 76px below the status bar. Every Compose header uses the
+   same numbers, so going from Calls to Contacts / Favorites / Messages / Settings or into a
+   sub-page never moves or resizes the heading.
+   --------------------------------------------------------------------------------------- */
+private val HeaderBarHeight = 76.dp     /* 14 + 52 + 10, status bar excluded */
+private val HeaderPillHeight = 52.dp
+private val HeaderInnerPad = 14.dp
+
+/* Back-arrow bar used by every sub-page: identical height, padding and title size. */
+@Composable
+private fun AppTopBar(
+    title: String,
+    onBack: () -> Unit,
+    trailing: (@Composable () -> Unit)? = null
+) {
+    Box(
+        Modifier
+            .fillMaxWidth()
+            .background(MaterialTheme.colorScheme.surface)
+            .statusBarsPadding()
+            .height(HeaderBarHeight)
+            .padding(horizontal = 6.dp),
+        contentAlignment = Alignment.Center
+    ) {
+        IconButton(onClick = onBack, modifier = Modifier.align(Alignment.CenterStart)) {
+            Icon(Icons.AutoMirrored.Filled.ArrowBack, lx("Back", "ফিরুন"), tint = MaterialTheme.colorScheme.onSurface)
+        }
+        Text(
+            title,
+            modifier = Modifier.padding(horizontal = 56.dp),
+            textAlign = TextAlign.Center,
+            fontSize = 18.sp,
+            fontWeight = FontWeight.Black,
+            letterSpacing = (-0.4).sp,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            color = MaterialTheme.colorScheme.onSurface
+        )
+        Row(Modifier.align(Alignment.CenterEnd), verticalAlignment = Alignment.CenterVertically) {
+            trailing?.invoke()
+        }
+    }
+}
+
 @Composable
 private fun HomeHeader(
     tab: String,
@@ -6394,7 +6441,8 @@ private fun HomeHeader(
     LaunchedEffect(query) { if (query.isNotEmpty()) typing = true }
     Column(
         Modifier.fillMaxWidth().background(surface).statusBarsPadding()
-            .padding(start = 12.dp, end = 12.dp, top = 8.dp, bottom = 8.dp)
+            /* 14 + 52 + 10 = the same 76dp the HTML header uses (no drift between tabs). */
+            .padding(start = HeaderInnerPad, end = HeaderInnerPad, top = HeaderInnerPad, bottom = 10.dp)
     ) {
         Surface(
             shape = RoundedCornerShape(50),
@@ -6404,7 +6452,7 @@ private fun HomeHeader(
             modifier = Modifier.fillMaxWidth()
         ) {
             Row(
-                Modifier.fillMaxWidth().height(52.dp).padding(start = 5.dp, end = 4.dp),
+                Modifier.fillMaxWidth().height(HeaderPillHeight).padding(start = 5.dp, end = 4.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 AccountBadge(online = online, label = accountLabel, onClick = onSip)
@@ -9456,7 +9504,10 @@ private fun ContactDetailScreen(
     val digits = norm.filter { it.isDigit() }
 
     Column(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
-        Row(Modifier.fillMaxWidth().statusBarsPadding().padding(horizontal = 6.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+        Row(
+            Modifier.fillMaxWidth().statusBarsPadding().height(HeaderBarHeight).padding(horizontal = 6.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
             IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back", tint = MaterialTheme.colorScheme.onSurface) }
             Spacer(Modifier.weight(1f))
             IconButton(onClick = onShare) { Icon(Icons.Filled.Share, "Share contact", tint = MaterialTheme.colorScheme.onSurface) }
@@ -10224,7 +10275,7 @@ private fun SettingsScreen(
             val settingsBalance = settingsBalInfo.balanceText
             Column(
                 Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.surface).statusBarsPadding()
-                    .padding(start = 12.dp, end = 12.dp, top = 8.dp, bottom = 8.dp)
+                    .padding(start = HeaderInnerPad, end = HeaderInnerPad, top = HeaderInnerPad, bottom = 10.dp)
             ) {
                 Surface(
                     shape = RoundedCornerShape(50),
@@ -10233,7 +10284,7 @@ private fun SettingsScreen(
                     shadowElevation = 2.dp,
                     modifier = Modifier.fillMaxWidth()
                 ) {
-                    Box(Modifier.fillMaxWidth().height(52.dp)) {
+                    Box(Modifier.fillMaxWidth().height(HeaderPillHeight)) {
                         Row(
                             Modifier.fillMaxSize().padding(start = 5.dp, end = 8.dp),
                             verticalAlignment = Alignment.CenterVertically
@@ -11145,7 +11196,7 @@ private fun BlockedScreen(activity: MainActivity, onBack: () -> Unit) {
 
 /* ---------- Misc screens ---------- */
 @Composable
-private fun TopBar(title: String, onBack: () -> Unit) { Row(Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.surface).statusBarsPadding().padding(top = 4.dp).padding(horizontal = 8.dp, vertical = 7.dp), verticalAlignment = Alignment.CenterVertically) { IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, lx("Back", "ফিরুন"), tint = MaterialTheme.colorScheme.onSurface) }; Text(title, fontSize = 17.sp, fontWeight = FontWeight.Bold, letterSpacing = (-0.3).sp, color = MaterialTheme.colorScheme.onSurface) } }
+private fun TopBar(title: String, onBack: () -> Unit) { AppTopBar(title, onBack) }
 
 @OptIn(ExperimentalFoundationApi::class, ExperimentalLayoutApi::class)
 @Composable
@@ -11379,7 +11430,7 @@ private fun DialerScreen(
         /* ---- Top strip in the app theme colour ---- */
         Box(
             Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.surface).statusBarsPadding()
-                .padding(start = 4.dp, end = 4.dp, top = 2.dp, bottom = 2.dp)
+                .height(HeaderBarHeight).padding(start = 4.dp, end = 4.dp)
         ) {
             IconButton(onClick = onBack, modifier = Modifier.align(Alignment.CenterStart)) {
                 Icon(Icons.AutoMirrored.Filled.ArrowBack, lx("Back", "ফিরুন"), tint = MaterialTheme.colorScheme.onSurface)
