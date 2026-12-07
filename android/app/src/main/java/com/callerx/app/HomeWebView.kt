@@ -28,7 +28,8 @@ data class WebHomeState(
     val callsJson: String = "[]",
     val groupsJson: String = "[]",
     val frequentJson: String = "[]",
-    val dark: Boolean = false
+    val dark: Boolean = false,
+    val accent: String = "#0087FF"
 )
 
 class WebHomeActions(
@@ -62,6 +63,7 @@ class WebHomeHolder {
             } catch (_: Exception) {
             }
         }
+        send("accent", "window.CX_setAccent(${JSONObject.quote(s.accent)});")
         send("theme", "window.CX_setTheme(${if (s.dark) "true" else "false"});")
         send("status", "window.CX_setStatus('${s.status}');")
         send("balance", "window.CX_setBalance(${JSONObject.quote(s.balance)});")

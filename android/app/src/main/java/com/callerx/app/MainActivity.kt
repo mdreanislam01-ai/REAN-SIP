@@ -5566,8 +5566,9 @@ private fun CallerXApp(activity: MainActivity) {
                             activity.registered -> "online"
                             else -> "offline"
                         }
-                        val webState = remember(recentCalls, contacts, photoByNumber, dark, statusW, balTextW) {
-                            buildWebHomeState(recentCalls, contacts, photoByNumber, statusW, balTextW, dark)
+                        val accentHex = webColorHex(MaterialTheme.colorScheme.primary)
+                        val webState = remember(recentCalls, contacts, photoByNumber, dark, statusW, balTextW, accentHex) {
+                            buildWebHomeState(recentCalls, contacts, photoByNumber, statusW, balTextW, dark, accentHex)
                         }
                         CallerXHomeWeb(
                             holder = webHomeHolder,
@@ -6197,37 +6198,40 @@ private fun HomeHeader(
                 AccountBadge(online = online, label = accountLabel, badgeCount = badgeCount, onClick = onSip)
                 Box(
                     Modifier.weight(1f).padding(horizontal = 6.dp).clickable {
+                        /* The field is always composed - focus only works once it exists,
+                           which is why search felt dead on the other tabs. */
                         typing = true
                         try { focus.requestFocus() } catch (_: Exception) { }
                     },
                     contentAlignment = Alignment.Center
                 ) {
-                    if (typing) {
-                        BasicTextField(
-                            value = query,
-                            onValueChange = onQuery,
-                            singleLine = true,
-                            textStyle = TextStyle(fontSize = 14.5.sp, color = textMain, textAlign = TextAlign.Center),
-                            cursorBrush = SolidColor(accent),
-                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Text, imeAction = ImeAction.Search),
-                            keyboardActions = KeyboardActions(onSearch = { onSearchDone() }),
-                            modifier = Modifier.fillMaxWidth().focusRequester(focus)
-                                .onFocusChanged { st -> if (!st.isFocused && query.isBlank()) typing = false }
-                        )
-                        if (query.isEmpty()) {
+                    BasicTextField(
+                        value = query,
+                        onValueChange = onQuery,
+                        singleLine = true,
+                        textStyle = TextStyle(fontSize = 14.5.sp, color = textMain, textAlign = TextAlign.Center),
+                        cursorBrush = SolidColor(accent),
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Text, imeAction = ImeAction.Search),
+                        keyboardActions = KeyboardActions(onSearch = { onSearchDone() }),
+                        modifier = Modifier.fillMaxWidth().focusRequester(focus)
+                            .onFocusChanged { st -> if (st.isFocused) typing = true else if (query.isBlank()) typing = false }
+                    )
+                    if (query.isEmpty()) {
+                        if (!typing) {
+                            Text(
+                                appName, textAlign = TextAlign.Center,
+                                fontSize = 18.sp, fontWeight = FontWeight.Black,
+                                letterSpacing = (-0.5).sp, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                                color = textMain
+                            )
+                        } else {
                             Text(
                                 lx("Search name, number or T9", "নাম, নম্বর বা T9 খুঁজুন"),
                                 fontSize = 13.5.sp, color = textSoft, maxLines = 1,
-                                overflow = TextOverflow.Ellipsis, modifier = Modifier.fillMaxWidth()
+                                overflow = TextOverflow.Ellipsis, textAlign = TextAlign.Center,
+                                modifier = Modifier.fillMaxWidth()
                             )
                         }
-                    } else {
-                        Text(
-                            appName, textAlign = TextAlign.Center,
-                            fontSize = 18.sp, fontWeight = FontWeight.Black,
-                            letterSpacing = (-0.5).sp, maxLines = 1, overflow = TextOverflow.Ellipsis,
-                            color = textMain
-                        )
                     }
                 }
                 if (query.isNotEmpty()) {
@@ -6579,6 +6583,13 @@ private val webAvatarStyles = listOf(
     "bg-violet-100 dark:bg-violet-900/40" to "text-violet-700 dark:text-violet-300"
 )
 
+private fun webColorHex(c: Color): String = String.format(
+    "#%02X%02X%02X",
+    (c.red * 255f).toInt().coerceIn(0, 255),
+    (c.green * 255f).toInt().coerceIn(0, 255),
+    (c.blue * 255f).toInt().coerceIn(0, 255)
+)
+
 private fun webStyleFor(key: String): Pair<String, String> =
     webAvatarStyles[((key.hashCode() % webAvatarStyles.size) + webAvatarStyles.size) % webAvatarStyles.size]
 
@@ -6620,7 +6631,8 @@ private fun buildWebHomeState(
     photos: Map<String, String>,
     status: String,
     balance: String,
-    dark: Boolean
+    dark: Boolean,
+    accent: String = "#0087FF"
 ): WebHomeState {
     val contactByKey = HashMap<String, Person>()
     contacts.forEach { c -> contactByKey[canonicalDigits(c.number)] = c }
@@ -6708,7 +6720,8 @@ private fun buildWebHomeState(
         callsJson = calls.toString(),
         groupsJson = JSONArray(groups.toList()).toString(),
         frequentJson = frequent.toString(),
-        dark = dark
+        dark = dark,
+        accent = accent
     )
 }
 
@@ -9968,38 +9981,63 @@ private fun SettingsScreen(
         } else if (onBack != null) {
             TopBar(lx("Settings", "সেটিংস"), onBack)
         } else {
-            /* Same slim white strip as the rest of the app (design v1.5.54 header). */
-            val settingsAccLabel = remember(activity.accountsTick, activity.resumeTick) {
-                val list = activity.accountsList()
-                val acc = list.firstOrNull { it.isDefault } ?: list.firstOrNull { it.enabled } ?: list.firstOrNull()
-                acc?.let { a -> listOf(a.displayName, a.name, a.user).firstOrNull { it.isNotBlank() } } ?: ""
+            /* Exactly the home-screen header pill: avatar + status light, centred title,
+               balance chip and the online/offline chip. */
+            val settingsAcc = remember(activity.accountsTick, activity.resumeTick) { activity.activeSipAccount() }
+            val settingsAccLabel = remember(settingsAcc) {
+                settingsAcc?.let { a -> listOf(a.displayName, a.name, a.user).firstOrNull { it.isNotBlank() } } ?: ""
             }
-            Row(
+            val settingsBalVer = SipPortalStore.version
+            val settingsBalKey = settingsAcc?.let { SipPortalStore.accountKey(it.user, it.domain) }.orEmpty()
+            val settingsBalInfo = remember(settingsBalKey, settingsBalVer) { SipPortalStore.getBalance(context, settingsBalKey) }
+            val settingsBalance = settingsBalInfo.balanceText
+            Column(
                 Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.surface).statusBarsPadding()
-                    .padding(start = 14.dp, end = 14.dp, top = 10.dp, bottom = 8.dp),
-                verticalAlignment = Alignment.CenterVertically
+                    .padding(start = 12.dp, end = 12.dp, top = 8.dp, bottom = 8.dp)
             ) {
-                AccountBadge(online = activity.registered, label = settingsAccLabel, onClick = onSip)
-                Text(
-                    lx("Settings", "সেটিংস"), Modifier.weight(1f).padding(horizontal = 8.dp),
-                    textAlign = TextAlign.Center, fontSize = 18.sp, fontWeight = FontWeight.Black,
-                    letterSpacing = (-0.5).sp, color = MaterialTheme.colorScheme.onSurface
-                )
-                Surface(onClick = onSip, shape = RoundedCornerShape(50), color = MaterialTheme.colorScheme.primary.copy(alpha = 0.10f)) {
-                    Row(Modifier.padding(horizontal = 8.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                        Box(
-                            Modifier.size(7.dp).clip(CircleShape).background(
-                                when {
-                                    settingsAccLabel.isBlank() -> Color(0xFFE05B5B)
-                                    activity.registered -> Color(0xFF27AE60)
-                                    else -> Color(0xFFF0A33A)
-                                }
-                            )
-                        )
+                Surface(
+                    shape = RoundedCornerShape(50),
+                    color = MaterialTheme.colorScheme.surface,
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.9f)),
+                    shadowElevation = 2.dp,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Row(
+                        Modifier.fillMaxWidth().height(52.dp).padding(start = 5.dp, end = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        AccountBadge(online = activity.registered, label = settingsAccLabel, onClick = onSip)
                         Text(
-                            if (settingsAccLabel.isBlank()) lx("No SIP", "SIP নেই") else if (activity.registered) lx("Online", "অনলাইন") else lx("Offline", "অফলাইন"),
-                            fontSize = 10.sp, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.primary
+                            lx("Settings", "সেটিংস"), Modifier.weight(1f).padding(horizontal = 6.dp),
+                            textAlign = TextAlign.Center, fontSize = 18.sp, fontWeight = FontWeight.Black,
+                            letterSpacing = (-0.5).sp, color = MaterialTheme.colorScheme.onSurface
                         )
+                        if (settingsBalance.isNotBlank()) {
+                            Surface(onClick = { activity.refreshSipBalance(settingsAcc, force = true) }, shape = RoundedCornerShape(50), color = MaterialTheme.colorScheme.primary.copy(alpha = 0.10f)) {
+                                Row(Modifier.padding(horizontal = 7.dp, vertical = 3.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(3.dp)) {
+                                    Icon(Icons.Filled.AccountBalanceWallet, null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(11.dp))
+                                    Text(settingsBalance, fontSize = 9.5.sp, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.primary, maxLines = 1, modifier = Modifier.widthIn(max = 70.dp), overflow = TextOverflow.Ellipsis)
+                                }
+                            }
+                        }
+                        Spacer(Modifier.width(6.dp))
+                        Surface(onClick = onSip, shape = RoundedCornerShape(50), color = MaterialTheme.colorScheme.surfaceVariant) {
+                            Row(Modifier.padding(horizontal = 8.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                                Box(
+                                    Modifier.size(7.dp).clip(CircleShape).background(
+                                        when {
+                                            settingsAccLabel.isBlank() -> Color(0xFFE05B5B)
+                                            activity.registered -> Color(0xFF27AE60)
+                                            else -> Color(0xFFF0A33A)
+                                        }
+                                    )
+                                )
+                                Text(
+                                    if (settingsAccLabel.isBlank()) lx("No SIP", "SIP নেই") else if (activity.registered) lx("Online", "অনলাইন") else lx("Offline", "অফলাইন"),
+                                    fontSize = 10.sp, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
                     }
                 }
             }
