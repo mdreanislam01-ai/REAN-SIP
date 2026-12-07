@@ -102,11 +102,24 @@ jobs:
       - name: Publish installable APK download
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: callerx-v1.5.69
-          name: CallerX Android APK v1.5.69
+          tag_name: callerx-v1.5.70
+          name: CallerX Android APK v1.5.70
           target_commitish: ${{ github.sha }}
           body: |
             Installable CallerX Android APK.
+
+            v1.5.70 — keypad rebuilt, independent of the page sheet:
+            - The dialpad is now its own overlay (fixed layer, own styles, own handlers) instead of
+              reusing the design page's bottom sheet, which needs Tailwind's translate-y-full, a
+              requestAnimationFrame tick, a backdrop-filter blur layer and a vh max-height - the
+              combination that left the sheet off screen or collapsed to a sliver on this WebView.
+            - Keys, backspace, Paste (reads the real clipboard through the bridge) and the drag
+              handle are drawn and wired by the keypad itself; taps act on touchend, so a moving
+              layer cannot swallow them.
+            - Contact suggestions while typing (digits from the start / inside / tail of the
+              number, plus T9 name match); tapping a row fills the number.
+            - The green call button closes the keypad and opens the SIP / SIM chooser with a forced
+              transform, so the chooser is always on screen - first tap, every time.
 
             v1.5.69 — keypad sheet actually slides up:
             - Tapping the dialpad button showed the blurred backdrop but the sheet itself stayed

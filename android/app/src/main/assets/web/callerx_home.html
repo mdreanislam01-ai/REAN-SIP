@@ -134,8 +134,7 @@
         .cx-dial-back { justify-self: end; width: 44px; height: 44px; display: flex; align-items: center; justify-content: center;
             border-radius: 999px; color: #4A5563; }
         html.dark .cx-dial-back { color: #C7D0DA; }
-        #dialpad-panel { padding-bottom: calc(22px + env(safe-area-inset-bottom, 0px)) !important;
-            max-height: 94vh; overflow-y: auto; }
+        #dialpad-panel { padding-bottom: calc(22px + env(safe-area-inset-bottom, 0px)) !important; }
         .cx-dial-foot { margin-bottom: 2px; }
         .cx-dial-suggest { max-height: 150px; overflow-y: auto; margin: -6px 0 14px; border-top: 1px solid #EEF1F5; }
         html.dark .cx-dial-suggest { border-top-color: #232B3A; }
@@ -2206,181 +2205,354 @@
         })();
 
         /* =====================================================================
-           DIALPAD: contact suggestions while typing + a call button that works first tap
+           KEYPAD v2 — a keypad that owns its overlay, styles and handlers.
+
+           The design page's sheet depended on Tailwind's `translate-y-full`, a
+           requestAnimationFrame tick, a `backdrop-filter` blur layer and (since
+           1.5.68) a `94vh` max-height on the panel. On this device's WebView that
+           combination showed the blur with the sheet stuck below the screen or
+           collapsed to a sliver. This keypad only uses fixed positioning,
+           percentages, CSS keyframes and direct style writes — nothing that can
+           mis-resolve, and no frame callback that can be skipped.
            ===================================================================== */
-        var CX_T9 = { a:'2', b:'2', c:'2', d:'3', e:'3', f:'3', g:'4', h:'4', i:'4',
-                      j:'5', k:'5', l:'5', m:'6', n:'6', o:'6', p:'7', q:'7', r:'7', s:'7',
-                      t:'8', u:'8', v:'8', w:'9', x:'9', y:'9', z:'9' };
-        function cxT9(name) {
-            var out = '';
-            String(name || '').toLowerCase().split('').forEach(function (ch) {
-                if (CX_T9[ch]) out += CX_T9[ch];
-                else if (/[0-9]/.test(ch)) out += ch;
-            });
-            return out;
-        }
-        function cxDialQuery() {
-            var disp = document.getElementById('dialpad-display');
-            return cxDigits(disp ? disp.value : '');
-        }
-        function cxRenderDialSuggest() {
-            var box = document.getElementById('cx-dial-suggest');
-            if (!box) return;
-            var q = cxDialQuery();
-            if (q.length < 2) { box.classList.add('hidden'); box.innerHTML = ''; return; }
+        (function cxKeypadV2() {
+            try {
 
-            var hits = [], i, c;
-            for (i = 0; i < contacts.length; i++) {
-                c = contacts[i];
-                if (!c || !c.id) continue;
-                var nd = cxDigits(c.number);
-                var score = -1;
-                if (nd.indexOf(q) === 0) score = 0;                       /* typed from the start */
-                else if (nd.indexOf(q) > 0) score = 1;                    /* anywhere in the number */
-                else if (nd.length >= q.length && nd.slice(-q.length) === q) score = 2;
-                else if (q.length >= 3 && cxT9(c.name).indexOf(q) >= 0) score = 3;   /* T9 name */
-                if (score >= 0) hits.push({ c: c, score: score, num: nd });
+            if (document.getElementById('cx-key-root')) return;
+
+            var CSS = '\n' +
+'#cx-key-root{position:fixed;inset:0;z-index:2147483000;display:none;align-items:flex-end;justify-content:center;}\n' +
+'#cx-key-root.open{display:flex;}\n' +
+'#cx-key-scrim{position:absolute;inset:0;background:rgba(15,23,42,.42);animation:cxKeyFade .18s ease both;}\n' +
+'#cx-key-sheet{position:relative;width:100%;max-width:520px;background:#FFFFFF;border-radius:26px 26px 0 0;' +
+'padding:10px 18px 18px;padding-bottom:calc(18px + env(safe-area-inset-bottom,0px));' +
+'box-shadow:0 -18px 44px -14px rgba(15,23,42,.38);max-height:calc(100% - 8px);overflow-y:auto;' +
+'-webkit-overflow-scrolling:touch;animation:cxKeyUp .26s cubic-bezier(.22,1,.36,1) both;font-family:inherit;}\n' +
+'#cx-key-sheet *{box-sizing:border-box;}\n' +
+'html.dark #cx-key-sheet{background:#151E32;}\n' +
+'@keyframes cxKeyUp{from{transform:translateY(102%);}to{transform:translateY(0);}}\n' +
+'@keyframes cxKeyFade{from{opacity:0;}to{opacity:1;}}\n' +
+'#cx-key-handle{width:42px;height:5px;border-radius:99px;background:#D6DEE7;margin:0 auto 12px;}\n' +
+'html.dark #cx-key-handle{background:#3A4351;}\n' +
+'.cx-key-head{display:grid;grid-template-columns:66px 1fr 46px;align-items:center;gap:4px;}\n' +
+'#cx-key-paste{background:transparent;border:0;padding:6px 2px;text-align:left;font-size:14px;font-weight:600;' +
+'color:var(--cx-accent,#2563EB);}\n' +
+'#cx-key-input{width:100%;min-width:0;border:0;outline:none;background:transparent;text-align:center;' +
+'font-size:25px;letter-spacing:.02em;color:#101828;font-variant-numeric:tabular-nums;padding:4px 0;}\n' +
+'#cx-key-input::placeholder{color:#C3CAD3;font-size:18px;}\n' +
+'html.dark #cx-key-input{color:#F2F5F8;}\n' +
+'html.dark #cx-key-input::placeholder{color:#566173;}\n' +
+'#cx-key-back{background:transparent;border:0;height:44px;border-radius:99px;color:#4A5563;' +
+'display:flex;align-items:center;justify-content:center;}\n' +
+'html.dark #cx-key-back{color:#C7D0DA;}\n' +
+'#cx-key-sug{display:none;max-height:128px;overflow-y:auto;margin:2px 0 10px;border-top:1px solid #EEF1F5;}\n' +
+'html.dark #cx-key-sug{border-top-color:#232B3A;}\n' +
+'.cx-sug-row{width:100%;display:flex;align-items:center;gap:10px;padding:8px 2px;background:transparent;' +
+'border:0;text-align:left;}\n' +
+'.cx-sug-row + .cx-sug-row{border-top:1px solid #F3F5F8;}\n' +
+'html.dark .cx-sug-row + .cx-sug-row{border-top-color:#1F2734;}\n' +
+'.cx-sug-dot{width:30px;height:30px;border-radius:99px;background:#EEF2F7;color:#5B6673;display:flex;' +
+'align-items:center;justify-content:center;font-size:13px;font-weight:700;flex:0 0 auto;}\n' +
+'html.dark .cx-sug-dot{background:#232C3C;color:#C7D0DA;}\n' +
+'.cx-sug-txt{flex:1 1 auto;min-width:0;}\n' +
+'.cx-sug-name{display:block;font-size:13.5px;font-weight:600;color:#101828;white-space:nowrap;overflow:hidden;' +
+'text-overflow:ellipsis;}\n' +
+'html.dark .cx-sug-name{color:#F2F5F8;}\n' +
+'.cx-sug-num{display:block;font-size:11.5px;color:#8B95A1;font-variant-numeric:tabular-nums;white-space:nowrap;' +
+'overflow:hidden;text-overflow:ellipsis;}\n' +
+'#cx-key-grid{display:grid;grid-template-columns:repeat(3,1fr);gap:10px;}\n' +
+'.cx-key{height:64px;border:0;border-radius:18px;background:#F4F6F9;display:flex;flex-direction:column;' +
+'align-items:center;justify-content:center;-webkit-tap-highlight-color:transparent;' +
+'transition:transform .1s ease,background .15s ease;}\n' +
+'.cx-key:active{transform:scale(.95);background:#E9EDF3;}\n' +
+'html.dark .cx-key{background:#1C2432;}\n' +
+'html.dark .cx-key:active{background:#232C3C;}\n' +
+'.cx-key-digit{font-size:23px;font-weight:500;line-height:1;color:#101828;}\n' +
+'html.dark .cx-key-digit{color:#F2F5F8;}\n' +
+'.cx-key-sub{font-size:9px;font-weight:600;letter-spacing:.18em;margin-top:6px;color:#9AA5B1;}\n' +
+'html.dark .cx-key-sub{color:#6B7889;}\n' +
+'#cx-key-foot{display:grid;grid-template-columns:1fr 1fr 1fr;align-items:center;margin-top:16px;min-height:64px;}\n' +
+'#cx-key-hide{justify-self:center;width:52px;height:52px;border-radius:99px;background:#F1F4F8;border:0;' +
+'color:#5B6673;display:flex;align-items:center;justify-content:center;}\n' +
+'html.dark #cx-key-hide{background:#1C2432;color:#C7D0DA;}\n' +
+'#cx-key-call{justify-self:center;width:66px;height:66px;border-radius:99px;border:0;background:#00C853;' +
+'color:#FFFFFF;display:flex;align-items:center;justify-content:center;' +
+'box-shadow:0 12px 26px -8px rgba(0,200,83,.6);}\n';
+
+            var style = document.createElement('style');
+            style.id = 'cx-key-style';
+            style.textContent = CSS;
+            document.head.appendChild(style);
+
+            var root = document.createElement('div');
+            root.id = 'cx-key-root';
+            root.innerHTML =
+                '<div id="cx-key-scrim"></div>' +
+                '<div id="cx-key-sheet" role="dialog" aria-label="Keypad">' +
+                    '<div id="cx-key-handle"></div>' +
+                    '<div class="cx-key-head">' +
+                        '<button type="button" id="cx-key-paste">Paste</button>' +
+                        '<input id="cx-key-input" type="tel" inputmode="tel" autocomplete="off" ' +
+                            'spellcheck="false" placeholder="Enter number" readonly>' +
+                        '<button type="button" id="cx-key-back" aria-label="Backspace">' +
+                            '<svg width="25" height="25" viewBox="0 0 24 24" fill="none" stroke="currentColor" ' +
+                            'stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">' +
+                            '<path d="M20 5H9.7a2 2 0 0 0-1.5.7l-4.2 5.6a1 1 0 0 0 0 1.4l4.2 5.6a2 2 0 0 0 1.5.7H20a2 2 0 0 0 2-2V7a2 2 0 0 0-2-2z"/>' +
+                            '<path d="M17 9l-5 6M12 9l5 6"/></svg>' +
+                        '</button>' +
+                    '</div>' +
+                    '<div id="cx-key-sug"></div>' +
+                    '<div id="cx-key-grid"></div>' +
+                    '<div id="cx-key-foot">' +
+                        '<button type="button" id="cx-key-hide" aria-label="Hide keypad">' +
+                            '<svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" ' +
+                            'stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M6 9l6 6 6-6"/></svg>' +
+                        '</button>' +
+                        '<button type="button" id="cx-key-call" aria-label="Call">' +
+                            '<svg width="26" height="26" viewBox="0 0 24 24" fill="currentColor">' +
+                            '<path d="M6.6 10.8c1.4 2.8 3.8 5.1 6.6 6.6l2.2-2.2c.3-.3.7-.4 1-.2 1.1.4 2.3.6 3.5.6.6 0 1.1.5 1.1 1.1V20c0 .6-.5 1.1-1.1 1.1C10.5 21.1 3 13.6 3 4.4 3 3.8 3.5 3.3 4.1 3.3H7c.6 0 1.1.5 1.1 1.1 0 1.2.2 2.4.6 3.5.1.4 0 .8-.2 1l-2.2 2.2z"/>' +
+                            '</svg>' +
+                        '</button>' +
+                        '<span></span>' +
+                    '</div>' +
+                '</div>';
+            document.body.appendChild(root);
+
+            var input = document.getElementById('cx-key-input');
+            var sugBox = document.getElementById('cx-key-sug');
+            var grid = document.getElementById('cx-key-grid');
+
+            /* ---------------- helpers ---------------- */
+            var T9 = { a: '2', b: '2', c: '2', d: '3', e: '3', f: '3', g: '4', h: '4', i: '4',
+                       j: '5', k: '5', l: '5', m: '6', n: '6', o: '6', p: '7', q: '7', r: '7', s: '7',
+                       t: '8', u: '8', v: '8', w: '9', x: '9', y: '9', z: '9' };
+
+            function digitsOf(v) { return String(v == null ? '' : v).replace(/[^0-9]/g, ''); }
+
+            function t9Of(name) {
+                var out = '';
+                String(name || '').toLowerCase().split('').forEach(function (ch) {
+                    if (T9[ch]) out += T9[ch];
+                    else if (ch >= '0' && ch <= '9') out += ch;
+                });
+                return out;
             }
-            hits.sort(function (a, b) {
-                if (a.score !== b.score) return a.score - b.score;
-                return String(a.c.name || '').localeCompare(String(b.c.name || ''));
-            });
-            if (!hits.length) { box.classList.add('hidden'); box.innerHTML = ''; return; }
 
-            box.classList.remove('hidden');
-            box.innerHTML = hits.slice(0, 6).map(function (h) {
-                var name = h.c.name || h.c.number || '';
-                var initial = h.c.initial || String(name).trim().charAt(0).toUpperCase() || '#';
-                return '<button type="button" class="cx-dial-sug" data-cx-number="' + cxEsc(h.c.number) + '">' +
-                    '<span class="cx-dial-sug-dot">' + cxEsc(initial) + '</span>' +
-                    '<span class="cx-dial-sug-main">' +
-                        '<span class="cx-dial-sug-name">' + cxEsc(name) + '</span>' +
-                        '<span class="cx-dial-sug-num">' + cxEsc(h.c.number || '') + '</span>' +
-                    '</span>' +
-                    '<span class="cx-dial-sug-line">' + cxEsc(h.c.carrier || '') + '</span>' +
-                '</button>';
+            function esc(v) {
+                return String(v == null ? '' : v).replace(/[&<>"']/g, function (c) {
+                    return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c];
+                });
+            }
+
+            function safeToast(msg) {
+                try { showToast(msg); } catch (e) { }
+            }
+
+            /* The native bridge lives in a second <script> tag, so `NB` is not visible here. */
+            function bridge() {
+                return window.AndroidBridge || window.NB || null;
+            }
+
+            /* ---------------- contact suggestions ---------------- */
+            function renderSuggest() {
+                var q = digitsOf(input.value);
+                if (!sugBox) return;
+                if (q.length < 2) { sugBox.style.display = 'none'; sugBox.innerHTML = ''; return; }
+
+                var list = [];
+                try { list = Array.isArray(contacts) ? contacts : []; } catch (e) { list = []; }
+
+                var hits = [];
+                for (var i = 0; i < list.length; i++) {
+                    var c = list[i];
+                    if (!c || !c.id) continue;
+                    var nd = digitsOf(c.number);
+                    var score = -1;
+                    if (nd.indexOf(q) === 0) score = 0;
+                    else if (nd.indexOf(q) > 0) score = 1;
+                    else if (nd.length >= q.length && nd.slice(-q.length) === q) score = 2;
+                    else if (q.length >= 3 && t9Of(c.name).indexOf(q) >= 0) score = 3;
+                    if (score >= 0) hits.push({ c: c, s: score });
+                }
+                hits.sort(function (a, b) {
+                    if (a.s !== b.s) return a.s - b.s;
+                    return String(a.c.name || '').localeCompare(String(b.c.name || ''));
+                });
+
+                if (!hits.length) { sugBox.style.display = 'none'; sugBox.innerHTML = ''; return; }
+
+                sugBox.innerHTML = hits.slice(0, 6).map(function (h) {
+                    var name = h.c.name || h.c.number || '';
+                    var initial = h.c.initial || String(name).trim().charAt(0).toUpperCase() || '#';
+                    return '<button type="button" class="cx-sug-row" data-num="' + esc(h.c.number) + '">' +
+                        '<span class="cx-sug-dot">' + esc(initial) + '</span>' +
+                        '<span class="cx-sug-txt">' +
+                            '<span class="cx-sug-name">' + esc(name) + '</span>' +
+                            '<span class="cx-sug-num">' + esc(h.c.number || '') + '</span>' +
+                        '</span>' +
+                    '</button>';
+                }).join('');
+                sugBox.style.display = 'block';
+            }
+
+            /* ---------------- keypad state ---------------- */
+            function setValue(v) {
+                var clean = String(v == null ? '' : v).replace(/[^0-9*#+]/g, '').slice(0, 22);
+                input.value = clean;
+                renderSuggest();
+            }
+
+            function open(num) {
+                setValue(num == null ? '' : num);
+                root.classList.add('open');
+                try { root.scrollTop = 0; } catch (e) { }
+            }
+
+            function close() {
+                root.classList.remove('open');
+            }
+
+            /* ---------------- keys ---------------- */
+            var KEYS = [
+                ['1', ''], ['2', 'ABC'], ['3', 'DEF'],
+                ['4', 'GHI'], ['5', 'JKL'], ['6', 'MNO'],
+                ['7', 'PQRS'], ['8', 'TUV'], ['9', 'WXYZ'],
+                ['*', ''], ['0', '+'], ['#', '']
+            ];
+            grid.innerHTML = KEYS.map(function (k) {
+                return '<button type="button" class="cx-key" data-digit="' + k[0] + '">' +
+                    '<span class="cx-key-digit">' + k[0] + '</span>' +
+                    (k[1] ? '<span class="cx-key-sub">' + k[1] + '</span>' : '') +
+                    '</button>';
             }).join('');
-        }
-        window.CX_renderDialSuggest = cxRenderDialSuggest;
 
-        (function cxInitDialpad() {
-            var panel = document.getElementById('dialpad-panel');
-            var callBtn = document.getElementById('dialpad-call-btn');
-            var disp = document.getElementById('dialpad-display');
-
-            /* suggestions refresh after every key / backspace / paste / programmatic fill */
-            if (panel) {
-                panel.addEventListener('click', function () { setTimeout(cxRenderDialSuggest, 0); });
-                panel.addEventListener('touchend', function () { setTimeout(cxRenderDialSuggest, 30); }, { passive: true });
+            /* Tap helper: act on touchend so a moving/animated layer cannot swallow the tap,
+               with the follow-up synthetic click de-duplicated. */
+            function bindTap(el, fn) {
+                if (!el) return;
+                var last = 0;
+                el.addEventListener('touchend', function (ev) {
+                    var now = Date.now();
+                    if (now - last < 300) { ev.preventDefault(); return; }
+                    last = now;
+                    if (ev.cancelable) ev.preventDefault();
+                    fn(ev);
+                }, { passive: false });
+                el.addEventListener('click', function (ev) {
+                    if (Date.now() - last < 700) { ev.preventDefault(); return; }
+                    last = Date.now();
+                    fn(ev);
+                });
             }
-            /* The page's generic openSheet() relies on a requestAnimationFrame tick to drop the
-               `translate-y-full` class; on the device that tick can be skipped, which left the
-               sheet parked below the screen (only the drag handle peeking out). The dialpad now
-               opens and closes with explicit inline styles - no frame callback, no class race. */
-            function cxOpenDialpad(num) {
-                var overlay = document.getElementById('dialpad-overlay');
-                var panel = document.getElementById('dialpad-panel');
-                var backdrop = document.getElementById('dialpad-backdrop');
-                var field = document.getElementById('dialpad-display');
+
+            grid.addEventListener('click', function (ev) {
+                var btn = ev.target && ev.target.closest ? ev.target.closest('.cx-key') : null;
+                if (!btn) return;
+                ev.preventDefault();
+                setValue(input.value + btn.getAttribute('data-digit'));
+            });
+
+            bindTap(document.getElementById('cx-key-back'), function () {
+                setValue(input.value.slice(0, -1));
+            });
+
+            bindTap(document.getElementById('cx-key-paste'), function () {
+                var text = '';
+                try {
+                    var b = bridge();
+                    if (b && b.pasteNumber) text = b.pasteNumber() || '';
+                } catch (e) { text = ''; }
+                var clean = String(text || '').replace(/[^0-9*#+]/g, '');
+                if (!clean) {
+                    if (navigator.clipboard && navigator.clipboard.readText) {
+                        navigator.clipboard.readText().then(function (t) {
+                            var c2 = String(t || '').replace(/[^0-9*#+]/g, '');
+                            if (c2) setValue(c2); else safeToast('Clipboard is empty');
+                        }, function () { safeToast('Clipboard is empty'); });
+                    } else {
+                        safeToast('Clipboard is empty');
+                    }
+                    return;
+                }
+                setValue(clean);
+            });
+
+            sugBox.addEventListener('click', function (ev) {
+                var row = ev.target && ev.target.closest ? ev.target.closest('[data-num]') : null;
+                if (!row) return;
+                ev.preventDefault();
+                setValue(row.getAttribute('data-num'));
+                sugBox.style.display = 'none';
+                sugBox.innerHTML = '';
+            });
+
+            bindTap(document.getElementById('cx-key-hide'), close);
+            document.getElementById('cx-key-scrim').addEventListener('click', close);
+
+            /* Make sure a sheet the page opens is really on screen (the page's openSheet relies
+               on a requestAnimationFrame tick that this WebView can skip). */
+            function forceSheetOpen(overlayId, backdropId, panelId) {
+                var overlay = document.getElementById(overlayId);
+                var panel = document.getElementById(panelId);
+                var backdrop = document.getElementById(backdropId);
                 if (!overlay || !panel) return;
-                if (field) field.value = num == null ? '' : String(num);
                 overlay.classList.remove('hidden');
                 panel.classList.remove('translate-y-full');
-                panel.style.transition = 'transform .26s cubic-bezier(0.22, 1, 0.36, 1)';
+                panel.style.transition = 'transform .26s cubic-bezier(.22,1,.36,1)';
                 panel.style.transform = 'translateY(0)';
                 if (backdrop) {
-                    backdrop.style.transition = 'opacity .2s ease';
-                    backdrop.style.opacity = '1';
                     backdrop.classList.remove('opacity-0');
+                    backdrop.style.opacity = '1';
                 }
-                panel.style.pointerEvents = 'auto';
-                try { panel.scrollTop = 0; } catch (err2) { }
-                setTimeout(cxRenderDialSuggest, 60);
             }
-            function cxCloseDialpad() {
-                var overlay = document.getElementById('dialpad-overlay');
-                var panel = document.getElementById('dialpad-panel');
-                var backdrop = document.getElementById('dialpad-backdrop');
-                if (!overlay || !panel) return;
-                panel.style.transition = 'transform .24s ease-in';
-                panel.style.transform = 'translateY(100%)';
-                if (backdrop) backdrop.style.opacity = '0';
+
+            bindTap(document.getElementById('cx-key-call'), function () {
+                var num = String(input.value || '').trim();
+                if (!num) { safeToast('Enter a phone number first'); return; }
+                close();
                 setTimeout(function () {
-                    overlay.classList.add('hidden');
-                    panel.style.transform = '';
-                    panel.style.transition = '';
-                    if (backdrop) {
-                        backdrop.style.opacity = '';
-                        backdrop.classList.add('opacity-0');
-                    }
-                }, 240);
-            }
-            window.CX_openDialpad = cxOpenDialpad;
-            window.CX_closeDialpad = cxCloseDialpad;
-
-            /* single entry point for the FAB, the item menu and the script API */
-            window.openDialpadWithNumber = function (num) { cxOpenDialpad(num == null ? '' : num); };
-            var fab = document.getElementById('dialpad-fab');
-            if (fab) {
-                fab.addEventListener('click', function (e) {
-                    e.preventDefault(); e.stopPropagation();
-                    if (e.stopImmediatePropagation) e.stopImmediatePropagation();
-                    cxOpenDialpad('');
-                }, true);
-            }
-            var hideBtn = document.getElementById('close-dialpad-btn');
-            if (hideBtn) hideBtn.addEventListener('click', function (e) {
-                e.preventDefault(); e.stopPropagation();
-                if (e.stopImmediatePropagation) e.stopImmediatePropagation();
-                cxCloseDialpad();
-            }, true);
-            var back = document.getElementById('dialpad-backdrop');
-            if (back) back.addEventListener('click', function (e) {
-                e.preventDefault(); e.stopPropagation();
-                if (e.stopImmediatePropagation) e.stopImmediatePropagation();
-                cxCloseDialpad();
-            }, true);
-            /* tap a suggestion -> fill the number (no accidental call) */
-            var sug = document.getElementById('cx-dial-suggest');
-            if (sug) sug.addEventListener('click', function (e) {
-                var row = e.target && e.target.closest ? e.target.closest('[data-cx-number]') : null;
-                if (!row) return;
-                e.preventDefault(); e.stopPropagation();
-                var num = row.getAttribute('data-cx-number') || '';
-                if (disp) disp.value = num.replace(/[^0-9*#+]/g, '').slice(0, 20);
-                sug.classList.add('hidden');
-                sug.innerHTML = '';
-            });
-
-            /* The call button used to rely on a synthetic `click`, which the WebView drops
-               while the sheet is still sliding in (the element moves under the finger), so it
-               took several taps. Act on touchend, de-duplicated with click, and close the
-               keypad instantly so its invisible backdrop cannot eat the tap on the chooser. */
-            if (callBtn) {
-                var fresh = callBtn.cloneNode(true);
-                callBtn.parentNode.replaceChild(fresh, callBtn);
-                var lastTap = 0;
-                var doCall = function (ev) {
-                    var now = Date.now();
-                    if (now - lastTap < 700) { if (ev && ev.preventDefault) ev.preventDefault(); return; }
-                    lastTap = now;
-                    if (ev && ev.preventDefault) ev.preventDefault();
-                    var num = disp ? String(disp.value || '').trim() : '';
-                    if (!num) { try { showToast('Enter a phone number first'); } catch (err) { } return; }
-                    try { cxCloseDialpad(); } catch (err) { }
-                    var overlay = document.getElementById('dialpad-overlay');
-                    if (overlay) overlay.classList.add('hidden');       /* no lingering invisible layer */
                     try {
                         initiateCallFlow({
                             id: 'dialed-number', name: 'Dialed number', number: num,
                             initial: num.charAt(0) || '#', bg: 'bg-slate-100', text: 'text-slate-600'
                         }, true);
-                    } catch (err) { try { NB.callRoute(num, 'Dialed number', 'SIP', false); } catch (e2) { } }
-                };
-                fresh.addEventListener('touchend', doCall, { passive: false });
-                fresh.addEventListener('click', doCall);
+                    } catch (e) {
+                        try {
+                            var b = bridge();
+                            if (b && b.callRoute) b.callRoute(num, 'Dialed number', 'SIP', false);
+                        } catch (e2) { }
+                    }
+                    forceSheetOpen('call-selector-overlay', 'call-selector-backdrop', 'call-selector-panel');
+                }, 40);
+            });
+
+            /* ---------------- wiring ---------------- */
+            window.CX_keyOpen = open;
+            window.CX_keyClose = close;
+            window.CX_keyForceSheetOpen = forceSheetOpen;
+
+            /* every caller (FAB, item menu, native bridge) goes through here */
+            window.openDialpadWithNumber = function (num) { open(num == null ? '' : num); };
+
+            var fab = document.getElementById('dialpad-fab');
+            if (fab) {
+                fab.addEventListener('click', function (ev) {
+                    ev.preventDefault();
+                    ev.stopPropagation();
+                    if (ev.stopImmediatePropagation) ev.stopImmediatePropagation();
+                    open('');
+                }, true);
             }
-            try { cxRenderDialSuggest(); } catch (e) { }
+
+            /* the old sheet must never come up half-open again */
+            var oldOverlay = document.getElementById('dialpad-overlay');
+            if (oldOverlay) oldOverlay.classList.add('hidden');
+
+            try { window.__cxKeypadV2 = true; } catch (e) { }
+
+            } catch (err) {
+                try { console.error('keypad v2 init failed', err); } catch (e2) { }
+            }
         })();
 
         /* Never leave a blank home screen: if the shell somehow ends up without height,
