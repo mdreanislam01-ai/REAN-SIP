@@ -91,6 +91,23 @@
             transition: transform 0.26s cubic-bezier(0.22, 1, 0.36, 1);
         }
 
+        /* ---- App-host fixes -------------------------------------------------
+           On phones the page is taller than the viewport and the document
+           scrolls, so `absolute inset-0` sheets ended up at the bottom of the
+           whole document (invisible) and the FAB was parked below every row.
+           Pinning them to the viewport keeps them on screen. */
+        #dialpad-fab { position: fixed !important; right: 20px !important; bottom: 24px !important; }
+        #sip-sheet-overlay,
+        #contact-profile-overlay,
+        #item-menu-overlay,
+        #call-selector-overlay,
+        #dialpad-overlay,
+        #calling-overlay { position: fixed !important; }
+        /* room so the last call-log row can scroll clear of the FAB */
+        #app-shell { padding-bottom: 96px; }
+        /* demo-only entries have no meaning with real data */
+        #reset-demo-btn { display: none !important; }
+
         /* Active Call Ripple */
         @keyframes callRipple {
             0% { transform: scale(0.95); opacity: 0.7; }
@@ -1917,6 +1934,22 @@
 
         /* native screens for the header + FAB */
         document.addEventListener('click', function (e) {
+            /* SIP status chips in the top menu: the page only fakes a status, so hand it
+               to the native SIP screen where the account can really be (de)registered. */
+            var sipChip = e.target && e.target.closest ? e.target.closest('.menu-sip-chip') : null;
+            if (sipChip) {
+                e.stopPropagation(); e.preventDefault();
+                try { NB.sip(); } catch (err) { }
+                return;
+            }
+            /* the profile sheet's inline "edit" form only changed JS objects -> native editor */
+            var inlineEdit = e.target && e.target.closest ? e.target.closest('button[onclick*="isProfileEditing=true"]') : null;
+            if (inlineEdit) {
+                e.stopPropagation(); e.preventDefault();
+                var ec = profileContact();
+                if (ec) { try { NB.openApp('contact', String(ec.number || ''), String(ec.name || '')); } catch (err) { } }
+                return;
+            }
             var editBtn = e.target && e.target.closest ? e.target.closest('#profile-edit-toggle-btn') : null;
             if (editBtn) {
                 var pc = profileContact();
