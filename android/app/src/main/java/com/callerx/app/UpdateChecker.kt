@@ -45,6 +45,11 @@ object UpdateChecker {
     // Persistent CI debug signing certificate SHA-256 (used from v1.5.41 onward so all future in-app updates share one key)
     private const val PERSISTENT_DEBUG_SHA256 = "77f1262ee172b51f1c55415d8ca4e491b3009c637deea3bca22016c16e808f0b"
 
+    /** Why the last check came back empty ("api 403", "offline", ...). Empty when a check worked. */
+    @Volatile
+    var lastError: String = ""
+        private set
+
     fun currentVersion(context: Context): String = try {
         context.packageManager.getPackageInfo(context.packageName, 0).versionName ?: "0"
     } catch (_: Exception) { "0" }
@@ -77,22 +82,77 @@ object UpdateChecker {
         return conn
     }
 
-    /** Returns the newest release when it is newer than the installed build, otherwise null. */
+    /**
+     * Returns the newest release when it is newer than the installed build, otherwise null.
+     *
+     * Detection has two independent sources because `api.github.com` is rate limited (60/hour per
+     * IP) and is blocked outright on some mobile networks - when that happened the app silently
+     * reported "you are on the newest version" and the in-app updater looked dead:
+     *   1. the JSON API (gives exact asset names and sizes),
+     *   2. the plain `github.com/.../releases/latest` redirect (one request, no API quota) whose
+     *      tag then maps to the deterministic asset names produced by the CI workflow.
+     */
     fun check(context: Context): UpdateInfo? {
+        val current = currentVersion(context)
+        try {
+            val viaApi = apiRelease(current)
+            if (viaApi != null) { lastError = ""; return viaApi }
+            if (lastError.isEmpty()) return null          /* API answered: nothing newer */
+        } catch (e: Exception) {
+            lastError = "api: ${e.javaClass.simpleName}"
+        }
+        val apiError = lastError
+        val fallback = try {
+            val tag = tagFromRedirect() ?: return null
+            if (!tag.startsWith(TAG_PREFIX)) return null
+            val version = tag.removePrefix(TAG_PREFIX)
+            if (!isNewer(version, current)) return null
+            val arm64 = Build.SUPPORTED_ABIS.any { it.lowercase().contains("arm64") }
+            val asset = if (arm64) "CallerX-v$version-arm64-v8a.apk" else "CallerX-v$version.apk"
+            lastError = ""
+            UpdateInfo(
+                version = version,
+                tag = tag,
+                notes = "",
+                apkUrl = "https://github.com/$REPO/releases/download/$tag/$asset",
+                apkName = asset,
+                apkSize = 0L,
+                pageUrl = "https://github.com/$REPO/releases/tag/$tag"
+            )
+        } catch (e: Exception) {
+            if (lastError.isEmpty()) lastError = "github: ${e.javaClass.simpleName}"
+            null
+        }
+        if (fallback == null && lastError.isEmpty() && apiError.isNotEmpty()) lastError = apiError
+        return fallback
+    }
+
+    /** JSON API path. Leaves [lastError] set when the API itself refused the request. */
+    private fun apiRelease(current: String): UpdateInfo? {
         var conn: HttpURLConnection? = null
-        return try {
+        try {
             conn = http(API_LATEST)
-            if (conn.responseCode != 200) return null
+            if (conn.responseCode != 200) {
+                lastError = "api ${conn.responseCode}"
+                return null
+            }
             val body = conn.inputStream.bufferedReader().use { it.readText() }
             val root = JSONObject(body)
             val tag = root.optString("tag_name")
-            if (!tag.startsWith(TAG_PREFIX)) return null
+            if (!tag.startsWith(TAG_PREFIX)) {
+                lastError = ""
+                return null
+            }
             val version = tag.removePrefix(TAG_PREFIX)
-            if (!isNewer(version, currentVersion(context))) return null
-            val assets = root.optJSONArray("assets") ?: return null
+            if (!isNewer(version, current)) {
+                lastError = ""
+                return null
+            }
+            val assets = root.optJSONArray("assets")
             val abis = Build.SUPPORTED_ABIS.map { it.lowercase() }
             val wantArm64 = abis.any { it.contains("arm64") }
             fun find(predicate: (String) -> Boolean): JSONObject? {
+                if (assets == null) return null
                 for (i in 0 until assets.length()) {
                     val o = assets.optJSONObject(i) ?: continue
                     if (predicate(o.optString("name"))) return o
@@ -102,8 +162,16 @@ object UpdateChecker {
             val asset = find { n -> wantArm64 && n.contains("arm64-v8a") && n.endsWith(".apk") }
                 ?: find { n -> n == "app-debug.apk" }
                 ?: find { n -> n.endsWith(".apk") }
-                ?: return null
-            UpdateInfo(
+                ?: run {
+                    /* release exists but has no asset yet (CI still uploading): keep the tag */
+                    val name = if (wantArm64) "CallerX-v$version-arm64-v8a.apk" else "CallerX-v$version.apk"
+                    return UpdateInfo(
+                        version, tag, root.optString("body").take(1500),
+                        "https://github.com/$REPO/releases/download/$tag/$name", name, 0L,
+                        root.optString("html_url")
+                    )
+                }
+            return UpdateInfo(
                 version = version,
                 tag = tag,
                 notes = root.optString("body").take(1500),
@@ -112,10 +180,31 @@ object UpdateChecker {
                 apkSize = asset.optLong("size"),
                 pageUrl = root.optString("html_url")
             )
-        } catch (_: Exception) {
-            null
         } finally {
             try { conn?.disconnect() } catch (_: Exception) { }
+        }
+    }
+
+    /** Tag of the newest release, read from the redirect of /releases/latest (no API quota). */
+    private fun tagFromRedirect(): String? {
+        val conn = URL("https://github.com/$REPO/releases/latest").openConnection() as HttpURLConnection
+        try {
+            conn.instanceFollowRedirects = false
+            conn.connectTimeout = 12000
+            conn.readTimeout = 12000
+            conn.setRequestProperty("User-Agent", "CallerX-Android")
+            conn.setRequestProperty("Accept", "text/html")
+            val code = conn.responseCode
+            if (code in 300..399) {
+                val location = conn.getHeaderField("Location") ?: return null
+                val mark = "/releases/tag/"
+                val at = location.indexOf(mark)
+                if (at >= 0) return location.substring(at + mark.length).trim('/').substringBefore('?')
+            }
+            if (code != 200) lastError = "github $code"
+            return null
+        } finally {
+            try { conn.disconnect() } catch (_: Exception) { }
         }
     }
 
@@ -124,7 +213,8 @@ object UpdateChecker {
     /** Downloads the APK and reports 0f..1f progress (or -1f when the size is unknown). */
     fun download(context: Context, info: UpdateInfo, onProgress: (Float) -> Unit): File {
         val target = File(updateDir(context), "callerx-${info.version}.apk")
-        if (target.exists() && target.length() == info.apkSize && info.apkSize > 0) { onProgress(1f); return target }
+        if (target.exists() && target.length() > 1_000_000L &&
+            (info.apkSize <= 0L || target.length() == info.apkSize)) { onProgress(1f); return target }
         val tmp = File(target.absolutePath + ".part")
         var conn: HttpURLConnection? = null
         try {

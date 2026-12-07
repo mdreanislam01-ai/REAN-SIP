@@ -3441,6 +3441,10 @@ class MainActivity : FragmentActivity() {
     var updateProgress by mutableStateOf(0f)
     var showUpdateDialog by mutableStateOf(false)
     var updateNeedsPermission by mutableStateOf(false)
+    /* Path of an APK that is already downloaded + signature-verified on the device. */
+    var updateReadyApk by mutableStateOf("")
+    /* Reason string of the last update check ("api 403", "offline", ...) so failures are visible. */
+    var updateDiag by mutableStateOf("")
     /* Global text scale (Settings → Text size), applied to the whole Compose tree. */
     var uiFontScale by mutableFloatStateOf(1f)
     var dialerRoleTick by mutableIntStateOf(0)
@@ -4636,6 +4640,7 @@ class MainActivity : FragmentActivity() {
         maybeFolderAutoBackup()
         handleWidgetIntent(intent)
         maybeCheckForUpdates()
+        offerPendingUpdateInstall(intent)
         uiFontScale = prefs().getFloat("font:scale", 1f)
         registerDataObservers()
         refreshData()
@@ -4663,6 +4668,7 @@ class MainActivity : FragmentActivity() {
 
     override fun onResume() {
         super.onResume(); resumeTick++; CallBridge.activity = this; scheduleDataRefresh(150); SipEngine.refreshRegisters()
+        try { maybeCheckForUpdates() } catch (_: Exception) { }
         /* Coming back to the app while a call runs (notification tap, recents, unlock) must
            land on the call screen instead of the last tab. */
         if (SipEngine.callActive) {
@@ -4688,6 +4694,20 @@ class MainActivity : FragmentActivity() {
         intent.data?.schemeSpecificPart?.let { dialIntentNumber = it }
         callUiRequested = intent.getBooleanExtra("callerx_open_call", false)
         handleWidgetIntent(intent)
+        offerPendingUpdateInstall(intent)
+    }
+
+    /** Notification tap ("Update ready") carries the verified APK path. */
+    private fun offerPendingUpdateInstall(intent: Intent?) {
+        val path = intent?.getStringExtra("installApk").orEmpty()
+        if (path.isBlank()) return
+        val f = File(path)
+        if (!f.exists() || f.length() < 1_000_000L) return
+        updateReadyApk = path
+        updateStatus = "Downloaded · tap Install"
+        mainHandler.postDelayed({
+            if (!UpdateChecker.canInstall(this)) updateNeedsPermission = true else launchInstaller(f)
+        }, 900L)
     }
 
     override fun onDestroy() {
@@ -4814,12 +4834,93 @@ class MainActivity : FragmentActivity() {
 
     fun installedVersion(): String = UpdateChecker.currentVersion(this)
 
-    /** Once every six hours on app start; the manual row always checks. */
+    /** Every app start / resume, at most once per 30 minutes; the manual row always checks. */
     fun maybeCheckForUpdates() {
         if (!autoUpdateEnabled()) return
         val last = prefs().getLong("update:lastCheck", 0L)
-        if (System.currentTimeMillis() - last < 6L * 3600 * 1000) return
+        if (System.currentTimeMillis() - last < 30L * 60 * 1000) return
         checkForUpdates(manual = false)
+    }
+
+    /**
+     * Background auto-update: as soon as a newer build is detected the APK is downloaded and
+     * signature-checked without any tap, then a notification ("Update ready - tap to install")
+     * is posted and the dialog offers Install. Only the final Android install confirmation is
+     * left for the owner - that one tap cannot be automated for a sideloaded app.
+     */
+    fun autoDownloadUpdate(info: UpdateInfo) {
+        if (updateBusy || updateDownloading) return
+        /* Download even before "install unknown apps" is granted: the APK is then ready and
+           only the permission tap is left when the owner presses Install. */
+        if (updateReadyApk.isNotBlank() && File(updateReadyApk).exists()) return
+        updateDownloading = true
+        updateProgress = 0f
+        lifecycleScope.launch {
+            val path = withContext(Dispatchers.IO) {
+                try {
+                    UpdateChecker.prune(this@MainActivity)
+                    val file = UpdateChecker.download(this@MainActivity, info) { p -> updateProgress = p }
+                    val problem = UpdateChecker.verify(this@MainActivity, file, info)
+                    if (problem == null) file.absolutePath else ""
+                } catch (_: Exception) { "" }
+            }
+            updateDownloading = false
+            if (path.isNotBlank()) {
+                updateReadyApk = path
+                updateProgress = 1f
+                updateStatus = "Downloaded · tap Install"
+                notifyUpdateReady(info.version)
+                if (!showUpdateDialog) showUpdateDialog = true
+            }
+        }
+    }
+
+    /** Notification with one action: open CallerX and hand the APK to the system installer. */
+    fun notifyUpdateReady(version: String) {
+        try {
+            if (Build.VERSION.SDK_INT >= 33 &&
+                ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) return
+            ensureNotificationChannels(this)
+            val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && nm.getNotificationChannel("callerx_update") == null) {
+                nm.createNotificationChannel(NotificationChannel("callerx_update", "App updates", NotificationManager.IMPORTANCE_HIGH))
+            }
+            val open = Intent(this, MainActivity::class.java)
+                .putExtra("installApk", updateReadyApk)
+                .addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP)
+            val pi = PendingIntent.getActivity(
+                this, 7301, open,
+                PendingIntent.FLAG_UPDATE_CURRENT or (if (Build.VERSION.SDK_INT >= 31) PendingIntent.FLAG_IMMUTABLE else 0)
+            )
+            val notif = androidx.core.app.NotificationCompat.Builder(this, "callerx_update")
+                .setSmallIcon(android.R.drawable.stat_sys_download_done)
+                .setContentTitle("CallerX v$version is ready")
+                .setContentText("Tap to install - accounts and call history stay untouched.")
+                .setStyle(androidx.core.app.NotificationCompat.BigTextStyle()
+                    .bigText("CallerX v$version has been downloaded and verified. Tap to open the Android installer; accounts, recordings and settings stay as they are."))
+                .setPriority(androidx.core.app.NotificationCompat.PRIORITY_HIGH)
+                .setAutoCancel(true)
+                .setContentIntent(pi)
+                .build()
+            androidx.core.app.NotificationManagerCompat.from(this).notify(7401, notif)
+        } catch (_: Exception) { }
+    }
+
+    /** Hands an already verified APK to the system installer (session first, intent fallback). */
+    fun launchInstaller(apk: File) {
+        UpdateInstallState.lastStatus = ""
+        val sessionStarted = try { UpdateChecker.installViaSession(this, apk) } catch (_: Exception) { false }
+        if (sessionStarted) {
+            updateStatus = "Opening the Android installer…"
+            return
+        }
+        try {
+            startActivity(UpdateChecker.installIntent(this, apk))
+            updateStatus = "Opening the Android installer…"
+        } catch (e: Exception) {
+            updateStatus = ""
+            errorMessage = "Could not open the installer: ${e.message}. Use “Release page” to install manually."
+        }
     }
 
     fun checkForUpdates(manual: Boolean) {
@@ -4829,20 +4930,30 @@ class MainActivity : FragmentActivity() {
             val found = withContext(Dispatchers.IO) { try { UpdateChecker.check(this@MainActivity) } catch (_: Exception) { null } }
             prefs().edit().putLong("update:lastCheck", System.currentTimeMillis()).apply()
             updateBusy = false
+            updateDiag = UpdateChecker.lastError
             if (found == null) {
-                updateInfo = null
-                if (manual) errorMessage = "You are on the newest version (v${installedVersion()})."
+                val reason = UpdateChecker.lastError
+                if (reason.isBlank()) updateInfo = null       /* really nothing newer */
+                if (manual) {
+                    errorMessage = if (reason.isBlank())
+                        "You are on the newest version (v${installedVersion()})."
+                    else
+                        "Could not reach the update server ($reason). The APK links in the release page still work."
+                }
             } else {
                 updateInfo = found
-                val snoozed = prefs().getString("update:snoozed", "").orEmpty()
-                showUpdateDialog = snoozed != found.version
+                val snoozedAt = prefs().getLong("update:snooze:" + found.version, 0L)
+                val snoozedRecently = System.currentTimeMillis() - snoozedAt < 12L * 3600 * 1000
+                showUpdateDialog = manual || !snoozedRecently
                 if (manual) showUpdateDialog = true
+                if (autoUpdateEnabled()) autoDownloadUpdate(found)
             }
         }
     }
 
     fun snoozeUpdate() {
-        prefs().edit().putString("update:snoozed", updateInfo?.version.orEmpty()).apply()
+        val v = updateInfo?.version.orEmpty()
+        if (v.isNotEmpty()) prefs().edit().putLong("update:snooze:$v", System.currentTimeMillis()).apply()
         showUpdateDialog = false
     }
 
@@ -4857,6 +4968,13 @@ class MainActivity : FragmentActivity() {
         val info = updateInfo ?: return
         if (updateBusy || updateDownloading) return
         if (!UpdateChecker.canInstall(this)) { updateNeedsPermission = true; return }
+        /* already fetched + verified by autoDownloadUpdate(): install without downloading again */
+        val ready = updateReadyApk
+        if (ready.isNotBlank()) {
+            val f = File(ready)
+            if (f.exists() && f.length() > 1_000_000L) { launchInstaller(f); return }
+            updateReadyApk = ""
+        }
         updateDownloading = true
         updateProgress = 0f
         lifecycleScope.launch {
@@ -4873,22 +4991,10 @@ class MainActivity : FragmentActivity() {
             updateDownloading = false
             if (result.endsWith(".apk")) {
                 updateProgress = 1f
-                val apk = java.io.File(result)
-                UpdateInstallState.lastStatus = ""
+                updateReadyApk = result
                 /* PackageInstaller session first: it is the supported path on Android 12+ and
                    the one that actually shows the install screen on 14/15/16. */
-                val sessionStarted = try { UpdateChecker.installViaSession(this@MainActivity, apk) } catch (_: Exception) { false }
-                if (sessionStarted) {
-                    updateStatus = "Opening the Android installer…"
-                } else {
-                    try {
-                        startActivity(UpdateChecker.installIntent(this@MainActivity, apk))
-                        updateStatus = "Opening the Android installer…"
-                    } catch (e: Exception) {
-                        updateStatus = ""
-                        errorMessage = "Could not open the installer: ${e.message}. Use “Release page” to install manually."
-                    }
-                }
+                launchInstaller(java.io.File(result))
             } else {
                 updateStatus = ""
                 errorMessage = result.removePrefix("KEY_MIGRATION:")
@@ -6032,6 +6138,13 @@ private fun CallerXApp(activity: MainActivity) {
                             Spacer(Modifier.height(8.dp))
                             Text(activity.updateStatus, fontSize = 11.5.sp, color = MaterialTheme.colorScheme.primary)
                         }
+                        if (activity.updateReadyApk.isNotBlank() && !activity.updateDownloading) {
+                            Spacer(Modifier.height(6.dp))
+                            Text(
+                                "Downloaded and verified on this phone - only the Android install confirmation is left.",
+                                fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
                         if (UpdateInstallState.lastStatus.startsWith("failed")) {
                             Spacer(Modifier.height(6.dp))
                             Text(UpdateInstallState.lastStatus, fontSize = 11.sp, color = Color(0xFFD64545))
@@ -6040,7 +6153,13 @@ private fun CallerXApp(activity: MainActivity) {
                 },
                 confirmButton = {
                     TextButton(enabled = !activity.updateDownloading, onClick = { activity.startUpdateDownload() }) {
-                        Text(if (activity.updateDownloading) "Downloading…" else "Update now")
+                        Text(
+                            when {
+                                activity.updateDownloading -> "Downloading…"
+                                activity.updateReadyApk.isNotBlank() -> "Install now"
+                                else -> "Update now"
+                            }
+                        )
                     }
                 },
                 dismissButton = {
@@ -10936,12 +11055,16 @@ private fun SettingsScreen(
                     SettingRow(Icons.Filled.SystemUpdate, Palette[0], lx("App updates", "অ্যাপ আপডেট"), when {
                         activity.updateDownloading -> "${lx("Downloading…", "ডাউনলোড হচ্ছে…")} ${(activity.updateProgress * 100).toInt()}%"
                         activity.updateBusy -> lx("Checking for updates…", "আপডেট খোঁজা হচ্ছে…")
+                        upd != null && activity.updateReadyApk.isNotBlank() ->
+                            "v${upd.version} ${lx("downloaded · tap to install", "ডাউনলোড হয়েছে · ইনস্টল করতে ট্যাপ")}"
                         upd != null -> "v${upd.version} ${lx("available · tap to update", "পাওয়া গেছে · আপডেট করতে ট্যাপ করুন")}"
+                        activity.updateDiag.isNotBlank() ->
+                            "v${activity.installedVersion()} · ${lx("check blocked", "যাচাই ব্যর্থ")}: ${activity.updateDiag}"
                         else -> "v${activity.installedVersion()} · ${lx("tap to check for updates", "আপডেট খুঁজতে ট্যাপ করুন")}"
                     }, onClick = {
                         if (activity.updateInfo != null) activity.showUpdateDialog = true else activity.checkForUpdates(manual = true)
                     })
-                    SettingRow(Icons.Filled.WifiTethering, Palette[1], lx("Check for updates automatically", "স্বয়ংক্রিয় আপডেট যাচাই"), if (activity.autoUpdateEnabled()) lx("On · checked on start", "চালু · অ্যাপ চালু হলেই পরীক্ষা করে") else lx("Off · manual only", "বন্ধ · শুধু ম্যানুয়াল"), onClick = {
+                    SettingRow(Icons.Filled.WifiTethering, Palette[1], lx("Check for updates automatically", "স্বয়ংক্রিয় আপডেট যাচাই"), if (activity.autoUpdateEnabled()) lx("On · checks and downloads in the background", "চালু · নিজে থেকেই যাচাই ও ডাউনলোড করে") else lx("Off · manual only", "বন্ধ · শুধু ম্যানুয়াল"), onClick = {
                         activity.setAutoUpdate(!activity.autoUpdateEnabled())
                     })
                     SettingRow(Icons.Filled.Troubleshoot, Palette[6], lx("Audio diagnostics", "অডিও ডায়াগনস্টিকস"), lx("Speaker / USB-C / Bluetooth devices report", "স্পিকার / USB-C / ব্লুটুথ ডিভাইস রিপোর্ট"), onClick = { showAudioDiag = true })
