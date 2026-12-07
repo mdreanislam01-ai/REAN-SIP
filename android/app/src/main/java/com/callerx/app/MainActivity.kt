@@ -1078,6 +1078,7 @@ object SipEngine {
                                     }
                                     activeSipLogTs = 0L
                                     sipCallLogged = true
+                                    releaseMicMute()
                                     /* Make the open Activity show the new row immediately. */
                                     CallBridge.activity?.let { act -> act.resumeTick = act.resumeTick + 1 }
                                 }
@@ -1436,6 +1437,9 @@ object SipEngine {
             sb.appendLine("Android ${Build.VERSION.RELEASE} (API ${Build.VERSION.SDK_INT}) · ${Build.MANUFACTURER} ${Build.MODEL}")
             sb.appendLine("preferred route: ${forcedRoute()} · speaker toggle: $speakerPreferred")
             sb.appendLine("mode: ${am.mode} · speakerphone: ${am.isSpeakerphoneOn}")
+            sb.appendLine("mic: wanted=$muteWanted call=" + (try { liveCall()?.microphoneMuted?.toString() } catch (_: Exception) { null } ?: "-") +
+                " coreEnabled=" + (try { core?.isMicEnabled?.toString() } catch (_: Exception) { null } ?: "-") +
+                " halMute=" + (try { am.isMicrophoneMute.toString() } catch (_: Exception) { "-" }) + " retries=$muteRetries")
             sb.appendLine("call volume: ${am.getStreamVolume(AudioManager.STREAM_VOICE_CALL)}/${am.getStreamMaxVolume(AudioManager.STREAM_VOICE_CALL)}")
             sb.appendLine("bluetooth: connected=${bluetoothConnected()} hfpReady=${bluetoothCallAudioReady()}")
             if (Build.VERSION.SDK_INT >= 31) {
@@ -1632,6 +1636,22 @@ object SipEngine {
             types.any { it == AudioDeviceInfo.TYPE_WIRED_HEADSET || it == AudioDeviceInfo.TYPE_WIRED_HEADPHONES } -> "wired"
             else -> null
         }
+    }
+
+    /**
+     * Fixes the audio device in the call parameters *before* the call is created. This is the
+     * only moment that is guaranteed to be applied by mediastreamer2: once a connected call is
+     * running the sound card is already open, and asking for a device afterwards is a re-route
+     * that several ROMs simply ignore. Used together with applyAudioRoute().
+     */
+    private fun prepareCallAudioRoute(params: CallParams?) {
+        if (params == null) return
+        try {
+            val pref = forcedRoute()
+            val key = if (pref.isNotBlank() && pref != "auto") pref else autoHeadsetKey() ?: return
+            val dev = linphoneDeviceFor(key) ?: return
+            params.outputAudioDevice = dev
+        } catch (_: Throwable) { }
     }
 
     /** The liblinphone device that matches a route key, from the *extended* device list. */
@@ -2206,6 +2226,7 @@ object SipEngine {
             val lowBw = appContext?.let { SipCodecConfig.isLowBandwidth(it) } ?: false
             val params = try { c.createCallParams(null) } catch (_: Throwable) { null }
             if (params != null) {
+                prepareCallAudioRoute(params)
                 try {
                     if (video) {
                         c.isVideoCaptureEnabled = true
@@ -2332,6 +2353,7 @@ object SipEngine {
             val params = try { c.createCallParams(call) } catch (_: Exception) { null }
             if (params != null) {
                 if (encryptMedia) try { params.setMediaEncryption(MediaEncryption.SRTP) } catch (_: Exception) { }
+                prepareCallAudioRoute(params)
                 prepareRecordingForNewCall(answerNumber, CallBridge.activity?.activeCallName.orEmpty(), params)
                 try { answered = call.acceptWithParams(params) == 0 } catch (_: Exception) { answered = false }
             }
@@ -2391,18 +2413,47 @@ object SipEngine {
     private fun applyMuteToCalls() {
         val c = core ?: return
         try {
+            /* Every call, in every state: a stream that is still being built keeps the flag and
+               applies it the moment the microphone opens. The old code skipped calls that were
+               not yet StreamsRunning, so muting during "Connecting…" did nothing. */
             c.calls.forEach { call ->
                 try {
-                    val st = call.state
-                    if (st == Call.State.StreamsRunning || st == Call.State.Connected ||
-                        st == Call.State.Paused || st == Call.State.Pausing || st == Call.State.Resuming
-                    ) call.microphoneMuted = muteWanted
+                    call.microphoneMuted = muteWanted
                     try { call.conference?.let { conf -> conf.microphoneMuted = muteWanted } } catch (_: Exception) { }
                 } catch (_: Throwable) { }
             }
-            /* Belt and braces: this also covers a stream liblinphone is about to build. */
             try { c.isMicEnabled = !muteWanted } catch (_: Throwable) { }
         } catch (t: Throwable) { recordNonFatal("applyMuteToCalls", t) }
+        /* Hard stop for ROMs where the SDK flag is not enough: a muted microphone at the HAL.
+           Restored the moment the call is unmuted or ends. */
+        try {
+            val am = appContext?.getSystemService(AudioManager::class.java)
+            if (am != null) am.isMicrophoneMute = muteWanted
+        } catch (_: Throwable) { }
+        /* Verify after the stream has had time to react; retry once if the SDK refused. */
+        if (muteWanted) {
+            mainHandler.postDelayed({
+                try {
+                    val call = liveCall() ?: return@postDelayed
+                    if (!call.microphoneMuted) {
+                        call.microphoneMuted = true
+                        muteRetries++
+                        try {
+                            appContext?.getSystemService(AudioManager::class.java)?.isMicrophoneMute = true
+                        } catch (_: Throwable) { }
+                    }
+                } catch (_: Throwable) { }
+            }, 700L)
+        }
+    }
+
+    /* How many times the SDK had to be reminded about a mute request (shown in diagnostics). */
+    private var muteRetries = 0
+
+    /** Leaves the microphone in a clean state when a call ends. */
+    private fun releaseMicMute() {
+        try { appContext?.getSystemService(AudioManager::class.java)?.isMicrophoneMute = false } catch (_: Throwable) { }
+        try { core?.isMicEnabled = true } catch (_: Throwable) { }
     }
     fun toggleHold(held: Boolean) {
         try {
