@@ -105,6 +105,13 @@
         #calling-overlay { position: fixed !important; }
         /* room so the last call-log row can scroll clear of the FAB */
         #app-shell { padding-bottom: 96px; }
+        /* Swipe reveal: soft tints instead of the loud green/red blocks, icon only - no text.
+           (Own rules, not Tailwind utilities, so nothing depends on the compiled CSS.) */
+        .swipe-bg-call { background-color: #EAF8F1; color: #12A469; }
+        .swipe-bg-del  { background-color: #FCEDEE; color: #E2606B; }
+        html.dark .swipe-bg-call { background-color: rgba(18, 164, 105, 0.14); color: #6FD3A6; }
+        html.dark .swipe-bg-del  { background-color: rgba(226, 96, 107, 0.14); color: #F0A3AA; }
+
         /* demo-only entries have no meaning with real data */
         #reset-demo-btn { display: none !important; }
         /* The shell is the scroll container (the design assumed a fixed-height phone
@@ -1048,12 +1055,10 @@
                                     <div class="swipe-row-wrapper" data-log-id="${log.id}" data-contact-id="${contact.id}">
                                         <!-- Swipe Background Actions -->
                                         <div class="absolute inset-0 flex items-center justify-between">
-                                            <div class="flex items-center gap-2 pl-5 w-1/2 h-full bg-emerald-500 text-white font-semibold text-[13.5px]">
+                                            <div class="swipe-bg-call flex items-center gap-2 pl-5 w-1/2 h-full">
                                                 <svg class="w-5 h-5" fill="currentColor" viewBox="0 0 24 24"><path d="M6.62 10.79a15.05 15.05 0 006.59 6.59l2.2-2.2a1 1 0 011.01-.24c1.12.37 2.33.57 3.58.57a1 1 0 011 1V20a1 1 0 01-1 1C10.61 21 3 13.39 3 4a1 1 0 011-1h3.5a1 1 0 011 1c0 1.25.2 2.46.57 3.58a1 1 0 01-.25 1.01l-2.2 2.2z"/></svg>
-                                                <span>Call</span>
                                             </div>
-                                            <div class="flex items-center justify-end gap-2 pr-5 w-1/2 h-full bg-rose-500 text-white font-semibold text-[13.5px]">
-                                                <span>Delete</span>
+                                            <div class="swipe-bg-del flex items-center justify-end gap-2 pr-5 w-1/2 h-full">
                                                 <svg class="w-5 h-5" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16"/></svg>
                                             </div>
                                         </div>
@@ -1148,7 +1153,8 @@
                     if (!isHorizontal) return;
                     if (e && e.cancelable) e.preventDefault();
 
-                    currentX = Math.max(-140, Math.min(140, dx));
+                    /* a light tap must not flash the swipe colours: only start moving after 10px */
+                    currentX = Math.abs(dx) < 10 ? 0 : Math.max(-140, Math.min(140, dx));
                     content.style.transform = `translateX(${currentX}px)`;
                 };
 
