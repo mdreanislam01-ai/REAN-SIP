@@ -102,11 +102,19 @@ jobs:
       - name: Publish installable APK download
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: callerx-v1.5.61
-          name: CallerX Android APK v1.5.61
+          tag_name: callerx-v1.5.62
+          name: CallerX Android APK v1.5.62
           target_commitish: ${{ github.sha }}
           body: |
             Installable CallerX Android APK.
+
+            v1.5.62 — uninstall really resets the app:
+            - Android Auto Backup was restoring the Preferences file into every fresh
+              install, so the old SIP account (and its portal password) came back after an
+              uninstall. Backups and phone-to-phone transfers are now disabled
+              (allowBackup=false + data-extraction rules), and a first-run guard clears any
+              SIP account / portal credential / routing data that a clone tool still copied
+              over. A normal in-place update keeps all settings.
 
             v1.5.61 — fixes from the v1.5.60 design port:
             - The dial keypad button is back on the call log (it used to be parked below the
