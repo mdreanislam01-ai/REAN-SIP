@@ -2273,14 +2273,73 @@
                 panel.addEventListener('click', function () { setTimeout(cxRenderDialSuggest, 0); });
                 panel.addEventListener('touchend', function () { setTimeout(cxRenderDialSuggest, 30); }, { passive: true });
             }
-            var origOpenDial = window.openDialpadWithNumber;
-            if (typeof origOpenDial === 'function') {
-                window.openDialpadWithNumber = function () {
-                    var out = origOpenDial.apply(this, arguments);
-                    setTimeout(cxRenderDialSuggest, 40);
-                    return out;
-                };
+            /* The page's generic openSheet() relies on a requestAnimationFrame tick to drop the
+               `translate-y-full` class; on the device that tick can be skipped, which left the
+               sheet parked below the screen (only the drag handle peeking out). The dialpad now
+               opens and closes with explicit inline styles - no frame callback, no class race. */
+            function cxOpenDialpad(num) {
+                var overlay = document.getElementById('dialpad-overlay');
+                var panel = document.getElementById('dialpad-panel');
+                var backdrop = document.getElementById('dialpad-backdrop');
+                var field = document.getElementById('dialpad-display');
+                if (!overlay || !panel) return;
+                if (field) field.value = num == null ? '' : String(num);
+                overlay.classList.remove('hidden');
+                panel.classList.remove('translate-y-full');
+                panel.style.transition = 'transform .26s cubic-bezier(0.22, 1, 0.36, 1)';
+                panel.style.transform = 'translateY(0)';
+                if (backdrop) {
+                    backdrop.style.transition = 'opacity .2s ease';
+                    backdrop.style.opacity = '1';
+                    backdrop.classList.remove('opacity-0');
+                }
+                panel.style.pointerEvents = 'auto';
+                try { panel.scrollTop = 0; } catch (err2) { }
+                setTimeout(cxRenderDialSuggest, 60);
             }
+            function cxCloseDialpad() {
+                var overlay = document.getElementById('dialpad-overlay');
+                var panel = document.getElementById('dialpad-panel');
+                var backdrop = document.getElementById('dialpad-backdrop');
+                if (!overlay || !panel) return;
+                panel.style.transition = 'transform .24s ease-in';
+                panel.style.transform = 'translateY(100%)';
+                if (backdrop) backdrop.style.opacity = '0';
+                setTimeout(function () {
+                    overlay.classList.add('hidden');
+                    panel.style.transform = '';
+                    panel.style.transition = '';
+                    if (backdrop) {
+                        backdrop.style.opacity = '';
+                        backdrop.classList.add('opacity-0');
+                    }
+                }, 240);
+            }
+            window.CX_openDialpad = cxOpenDialpad;
+            window.CX_closeDialpad = cxCloseDialpad;
+
+            /* single entry point for the FAB, the item menu and the script API */
+            window.openDialpadWithNumber = function (num) { cxOpenDialpad(num == null ? '' : num); };
+            var fab = document.getElementById('dialpad-fab');
+            if (fab) {
+                fab.addEventListener('click', function (e) {
+                    e.preventDefault(); e.stopPropagation();
+                    if (e.stopImmediatePropagation) e.stopImmediatePropagation();
+                    cxOpenDialpad('');
+                }, true);
+            }
+            var hideBtn = document.getElementById('close-dialpad-btn');
+            if (hideBtn) hideBtn.addEventListener('click', function (e) {
+                e.preventDefault(); e.stopPropagation();
+                if (e.stopImmediatePropagation) e.stopImmediatePropagation();
+                cxCloseDialpad();
+            }, true);
+            var back = document.getElementById('dialpad-backdrop');
+            if (back) back.addEventListener('click', function (e) {
+                e.preventDefault(); e.stopPropagation();
+                if (e.stopImmediatePropagation) e.stopImmediatePropagation();
+                cxCloseDialpad();
+            }, true);
             /* tap a suggestion -> fill the number (no accidental call) */
             var sug = document.getElementById('cx-dial-suggest');
             if (sug) sug.addEventListener('click', function (e) {
@@ -2308,8 +2367,8 @@
                     if (ev && ev.preventDefault) ev.preventDefault();
                     var num = disp ? String(disp.value || '').trim() : '';
                     if (!num) { try { showToast('Enter a phone number first'); } catch (err) { } return; }
+                    try { cxCloseDialpad(); } catch (err) { }
                     var overlay = document.getElementById('dialpad-overlay');
-                    try { closeSheet('dialpad-overlay', 'dialpad-backdrop', 'dialpad-panel'); } catch (err) { }
                     if (overlay) overlay.classList.add('hidden');       /* no lingering invisible layer */
                     try {
                         initiateCallFlow({

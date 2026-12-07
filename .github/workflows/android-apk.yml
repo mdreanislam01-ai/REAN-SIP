@@ -102,11 +102,20 @@ jobs:
       - name: Publish installable APK download
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: callerx-v1.5.68
-          name: CallerX Android APK v1.5.68
+          tag_name: callerx-v1.5.69
+          name: CallerX Android APK v1.5.69
           target_commitish: ${{ github.sha }}
           body: |
             Installable CallerX Android APK.
+
+            v1.5.69 — keypad sheet actually slides up:
+            - Tapping the dialpad button showed the blurred backdrop but the sheet itself stayed
+              parked below the screen (only the drag handle peeked out). The page relied on a
+              requestAnimationFrame tick to drop the `translate-y-full` class; that tick can be
+              skipped on the device. The keypad now opens/closes with explicit inline styles and
+              no frame callback, so the panel is always on screen.
+            - Same takeover for the hide button, the backdrop and the "Edit number before call"
+              path; the panel scroll resets on open and the call button closes it instantly.
 
             v1.5.68 — dialpad improvements:
             - Contact suggestions appear under the number as you type (digit match from the
