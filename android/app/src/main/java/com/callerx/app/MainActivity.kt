@@ -102,6 +102,7 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
@@ -5597,7 +5598,15 @@ private fun CallerXApp(activity: MainActivity) {
                             "Messages" -> messages.count { matchesQuery(it.first, it.first, debouncedQuery) || it.second.contains(debouncedQuery, true) }
                             else -> recentCalls.count { matchesQuery(it.name, it.number, debouncedQuery) }
                         }
+                        /* Unseen missed calls (last 24 h) -> red bubble on the header avatar. */
+                        val hdrMissedSeen = remember(activity.resumeTick, recentCalls) { activity.missedSeenAt() }
+                        val hdrMissed = remember(recentCalls, hdrMissedSeen) {
+                            val dayAgo = System.currentTimeMillis() - 24L * 3600 * 1000
+                            recentCalls.count { it.callType == CallLog.Calls.MISSED_TYPE && it.ts >= dayAgo && it.ts > hdrMissedSeen }
+                        }
                         HomeHeader(
+                            badgeCount = hdrMissed,
+                            onSettings = { tab = "Settings"; query = "" },
                             tab = tab,
                             online = activity.registered,
                             accountLabel = sipAccountLabel,
@@ -6069,81 +6078,167 @@ private fun HomeHeader(
     onPickRecent: (String) -> Unit,
     onClearRecent: () -> Unit = {},
     onDialer: () -> Unit = {},
-    onSip: () -> Unit
+    onSip: () -> Unit,
+    badgeCount: Int = 0,
+    onSettings: () -> Unit = {}
 ) {
-    /* Three lines, Google-Dialer style:
-         1. CallerX
-         2. SIM 1 · SIM 2 · SIP
-         3. one full-width pill search bar   */
-    val subtitle = when (tab) {
-        "Calls" -> lx("SIM 1 · SIM 2 · SIP", "SIM ১ · SIM ২ · SIP")
-        "Favorites" -> lx("Pinned quick-dial contacts", "পিন করা প্রিয় কন্টাক্ট")
-        "Contacts" -> lx("SIM 1 · SIM 2 · SIP · contacts", "SIM ১ · SIM ২ · SIP · কন্টাক্ট")
-        "Messages" -> lx("SIP Chat · SIM 1 · SIM 2 · SMS", "SIP চ্যাট · SIM ১ · SIM ২ · SMS")
-        else -> lx("SIM 1 · SIM 2 · SIP", "SIM ১ · SIM ২ · SIP")
-    }
-    // dark mode keeps the accent but a couple of steps darker, so white text still pops
-    val headerColor = if (dark) shade(MaterialTheme.colorScheme.primary, 0.72f) else MaterialTheme.colorScheme.primary
-    val headerText = MaterialTheme.colorScheme.onPrimary
+    /* Truecaller-style compact strip:
+         1. one slim white row - account avatar (with the online/offline light and the
+            unseen-missed badge) on the left, the app's own name as a centred wordmark,
+            a small balance chip + overflow menu on the right;
+         2. one search box under it - identical on Calls / Favorites / Contacts / Messages. */
+    val context = LocalContext.current
+    val appName = try { context.getString(R.string.app_name) } catch (_: Exception) { "CallerX" }
+    val surface = MaterialTheme.colorScheme.surface
+    val textMain = MaterialTheme.colorScheme.onSurface
+    val textSoft = MaterialTheme.colorScheme.onSurfaceVariant
+    val accent = MaterialTheme.colorScheme.primary
+    var menuOpen by remember { mutableStateOf(false) }
     Column(
-        Modifier.fillMaxWidth().background(headerColor).statusBarsPadding()
-            .padding(start = 18.dp, end = 14.dp, top = 10.dp, bottom = 12.dp)
+        Modifier.fillMaxWidth().background(surface).statusBarsPadding()
+            .padding(start = 12.dp, end = 8.dp, top = 4.dp, bottom = 6.dp)
     ) {
-        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-            Column(Modifier.weight(1f)) {
-                Text("CallerX", fontSize = 23.sp, fontWeight = FontWeight.Bold, letterSpacing = (-0.4).sp, color = headerText)
-                Text(subtitle, fontSize = 11.sp, color = headerText.copy(alpha = 0.85f), maxLines = 1,
-                    overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 1.dp))
-            }
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                if (balanceLabel.isNotBlank()) {
-                    Surface(onClick = onRefreshBalance, shape = RoundedCornerShape(50), color = Color.White.copy(alpha = 0.22f)) {
-                        Row(
-                            Modifier.padding(horizontal = 9.dp, vertical = 6.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(4.dp)
-                        ) {
-                            if (balanceLoading) {
-                                CircularProgressIndicator(color = Color.White, strokeWidth = 1.8.dp, modifier = Modifier.size(11.dp))
-                            } else {
-                                Icon(Icons.Filled.AccountBalanceWallet, lx("SIP Balance", "SIP ব্যালেন্স"), tint = Color(0xFF9DF7C4), modifier = Modifier.size(13.dp))
-                            }
-                            Text(balanceLabel, fontSize = 11.sp, fontWeight = FontWeight.Bold, color = Color.White, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.widthIn(max = 92.dp))
+        Row(
+            Modifier.fillMaxWidth().height(42.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            AccountBadge(online = online, label = accountLabel, badgeCount = badgeCount, onClick = onSip)
+            Text(
+                appName,
+                Modifier.weight(1f).padding(horizontal = 6.dp),
+                textAlign = TextAlign.Center,
+                fontSize = 19.sp,
+                fontWeight = FontWeight.Black,
+                letterSpacing = (-0.6).sp,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                color = textMain
+            )
+            if (balanceLabel.isNotBlank()) {
+                Surface(
+                    onClick = onRefreshBalance,
+                    shape = RoundedCornerShape(50),
+                    color = accent.copy(alpha = 0.10f),
+                    modifier = Modifier.padding(end = 2.dp)
+                ) {
+                    Row(
+                        Modifier.padding(horizontal = 7.dp, vertical = 3.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(3.dp)
+                    ) {
+                        if (balanceLoading) {
+                            CircularProgressIndicator(color = accent, strokeWidth = 1.4.dp, modifier = Modifier.size(9.dp))
+                        } else {
+                            Icon(Icons.Filled.AccountBalanceWallet, lx("SIP Balance", "SIP ব্যালেন্স"), tint = accent, modifier = Modifier.size(11.dp))
                         }
+                        Text(
+                            balanceLabel, fontSize = 9.5.sp, fontWeight = FontWeight.Bold, color = accent,
+                            maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.widthIn(max = 74.dp)
+                        )
                     }
                 }
-                OnlinePill(online, accountLabel, onSip)
+            }
+            Box {
+                IconButton(onClick = { menuOpen = true }, modifier = Modifier.size(32.dp)) {
+                    Icon(Icons.Filled.MoreVert, lx("More options", "আরও অপশন"), tint = textSoft, modifier = Modifier.size(19.dp))
+                }
+                DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
+                    DropdownMenuItem(
+                        leadingIcon = { Icon(Icons.Filled.AccountCircle, null, modifier = Modifier.size(18.dp)) },
+                        text = { Text(lx("SIP account", "SIP একাউন্ট")) },
+                        onClick = { menuOpen = false; onSip() }
+                    )
+                    if (balanceLabel.isNotBlank()) {
+                        DropdownMenuItem(
+                            leadingIcon = { Icon(Icons.Filled.AccountBalanceWallet, null, modifier = Modifier.size(18.dp)) },
+                            text = { Text(lx("Refresh balance", "ব্যালেন্স রিফ্রেশ")) },
+                            onClick = { menuOpen = false; onRefreshBalance() }
+                        )
+                    }
+                    DropdownMenuItem(
+                        leadingIcon = { Icon(Icons.Filled.Dialpad, null, modifier = Modifier.size(18.dp)) },
+                        text = { Text(lx("Keypad", "কীপ্যাড")) },
+                        onClick = { menuOpen = false; onDialer() }
+                    )
+                    DropdownMenuItem(
+                        leadingIcon = { Icon(Icons.Filled.Settings, null, modifier = Modifier.size(18.dp)) },
+                        text = { Text(lx("Settings", "সেটিংস")) },
+                        onClick = { menuOpen = false; onSettings() }
+                    )
+                }
             }
         }
-        Spacer(Modifier.height(10.dp))
-        SearchField(query, onQuery, focus, onSearchDone, headerColor, dark, onDialer)
+        Spacer(Modifier.height(6.dp))
+        SearchField(query, onQuery, focus, onSearchDone, accent, dark, onDialer)
         /* Last searches, one tap away (only while the field is empty). */
         if (query.isBlank() && recentSearches.isNotEmpty()) {
             Row(
-                Modifier.fillMaxWidth().padding(top = 8.dp).horizontalScroll(rememberScrollState()),
+                Modifier.fillMaxWidth().padding(top = 6.dp).horizontalScroll(rememberScrollState()),
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 recentSearches.take(4).forEach { q ->
-                    Surface(onClick = { onPickRecent(q) }, shape = RoundedCornerShape(50), color = Color.White.copy(alpha = 0.16f)) {
-                        Row(Modifier.padding(horizontal = 10.dp, vertical = 5.dp), verticalAlignment = Alignment.CenterVertically) {
-                            Icon(Icons.Filled.History, null, tint = headerText.copy(alpha = 0.85f), modifier = Modifier.size(12.dp))
+                    Surface(onClick = { onPickRecent(q) }, shape = RoundedCornerShape(50), color = accent.copy(alpha = 0.08f)) {
+                        Row(Modifier.padding(horizontal = 9.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+                            Icon(Icons.Filled.History, null, tint = textSoft, modifier = Modifier.size(11.dp))
                             Spacer(Modifier.width(4.dp))
-                            Text(q, fontSize = 11.sp, color = headerText, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                            Text(q, fontSize = 10.5.sp, color = textSoft, maxLines = 1, overflow = TextOverflow.Ellipsis,
                                 modifier = Modifier.widthIn(max = 110.dp))
                         }
                     }
                 }
-                Surface(onClick = onClearRecent, shape = RoundedCornerShape(50), color = Color.White.copy(alpha = 0.10f)) {
-                    Row(Modifier.padding(horizontal = 9.dp, vertical = 5.dp), verticalAlignment = Alignment.CenterVertically) {
-                        Icon(Icons.Filled.Close, "Clear history", tint = headerText.copy(alpha = 0.80f), modifier = Modifier.size(12.dp))
+                Surface(onClick = onClearRecent, shape = RoundedCornerShape(50), color = surface) {
+                    Row(Modifier.padding(horizontal = 8.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Icon(Icons.Filled.Close, lx("Clear history", "হিস্টরি মুছুন"), tint = textSoft.copy(alpha = 0.8f), modifier = Modifier.size(11.dp))
                     }
                 }
             }
         }
         if (resultText.isNotBlank()) {
-            Text(resultText, fontSize = 10.5.sp, color = headerText.copy(alpha = 0.88f),
-                modifier = Modifier.padding(start = 6.dp, top = 6.dp), maxLines = 1)
+            Text(resultText, fontSize = 10.5.sp, color = textSoft,
+                modifier = Modifier.padding(start = 6.dp, top = 4.dp), maxLines = 1)
+        }
+    }
+}
+
+/* Round account avatar for the header: the SIP account's own picture when it has one,
+   otherwise the initial with a soft breathing ring. A small light at the bottom-right
+   shows online (green) / offline (amber) / no account (red), and the unseen missed-call
+   count sits in a red bubble on the top-right, exactly like Truecaller's profile button. */
+@Composable
+private fun AccountBadge(online: Boolean, label: String, badgeCount: Int = 0, onClick: () -> Unit) {
+    val accent = MaterialTheme.colorScheme.primary
+    val surface = MaterialTheme.colorScheme.surface
+    val trimmed = label.trim()
+    val initial = trimmed.take(1).uppercase().ifBlank { "?" }
+    val dot = when {
+        trimmed.isBlank() -> Color(0xFFE05B5B)
+        online -> Color(0xFF27AE60)
+        else -> Color(0xFFF0A33A)
+    }
+    val breathe = rememberInfiniteTransition(label = "acctBadge")
+    val ringAlpha by breathe.animateFloat(
+        initialValue = 0.10f,
+        targetValue = 0.26f,
+        animationSpec = infiniteRepeatable(tween(1600, easing = FastOutSlowInEasing), RepeatMode.Reverse),
+        label = "acctRing"
+    )
+    Box(Modifier.size(40.dp).clip(CircleShape).clickable(onClick = onClick), contentAlignment = Alignment.Center) {
+        Box(Modifier.size(38.dp).clip(CircleShape).background(accent.copy(alpha = ringAlpha)))
+        Box(Modifier.size(32.dp).clip(CircleShape).background(accent.copy(alpha = 0.15f)), contentAlignment = Alignment.Center) {
+            Text(initial, color = accent, fontWeight = FontWeight.Bold, fontSize = 14.sp)
+        }
+        Box(
+            Modifier.align(Alignment.BottomEnd).size(11.dp).clip(CircleShape).background(dot)
+                .border(1.6.dp, surface, CircleShape)
+        )
+        if (badgeCount > 0) {
+            Box(
+                Modifier.align(Alignment.TopEnd).size(16.dp).clip(CircleShape).background(Color(0xFFE0453D)),
+                contentAlignment = Alignment.Center
+            ) {
+                Text(if (badgeCount > 99) "99" else "$badgeCount", color = Color.White, fontSize = 8.5.sp, fontWeight = FontWeight.Bold)
+            }
         }
     }
 }
@@ -6160,15 +6255,16 @@ private fun SearchField(
     dark: Boolean = false,
     onDialer: () -> Unit = {}
 ) {
-    val fieldBg = if (dark) MaterialTheme.colorScheme.surface else Color.White
+    /* The same box on every tab (Truecaller keeps one search field for the whole app):
+       soft grey pill, no heavy shadow, search glyph on the left, keypad on the right. */
+    val fieldBg = if (dark) MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f) else Color(0xFFF1F3F6)
     val fieldText = if (dark) MaterialTheme.colorScheme.onSurface else Color(0xFF141A21)
     val hintColor = if (dark) MaterialTheme.colorScheme.onSurfaceVariant else Color(0xFF8B95A1)
     val iconColor = if (dark) MaterialTheme.colorScheme.onSurfaceVariant else Color(0xFF6B7681)
     Surface(
-        shape = RoundedCornerShape(50),
+        shape = RoundedCornerShape(14.dp),
         color = fieldBg,
-        shadowElevation = if (dark) 0.dp else 2.dp,
-        modifier = Modifier.fillMaxWidth().height(46.dp)
+        modifier = Modifier.fillMaxWidth().height(42.dp)
     ) {
         Row(
             Modifier.fillMaxSize().padding(start = 14.dp, end = 8.dp),
@@ -6462,7 +6558,34 @@ private fun CallsTab(
                 }
             }
             val savedDigits = remember(contacts) { contacts.map { canonicalDigits(it.number) }.toSet() }
+            /* Truecaller's "Frequently called" strip: the numbers you call most, newest
+               entry first per number, only numbers that were called at least twice. */
+            val frequent = remember(recents, contacts) {
+                val countByKey = LinkedHashMap<String, Int>()
+                val newestByKey = HashMap<String, Person>()
+                recents.forEach { p ->
+                    val k = canonicalDigits(p.number).ifBlank { p.number }
+                    if (k.isBlank()) return@forEach
+                    countByKey[k] = (countByKey[k] ?: 0) + 1
+                    val cur = newestByKey[k]
+                    if (cur == null || p.ts > cur.ts) newestByKey[k] = p
+                }
+                val contactByKey = contacts.associateBy { canonicalDigits(it.number) }
+                countByKey.entries
+                    .filter { it.value >= 2 }
+                    .sortedByDescending { it.value }
+                    .take(8)
+                    .mapNotNull { e ->
+                        val base = contactByKey[e.key] ?: newestByKey[e.key] ?: return@mapNotNull null
+                        base.copy(photoUri = photos[canonicalDigits(base.number)] ?: base.photoUri) to e.value
+                    }
+            }
             LazyColumn(Modifier.weight(1f), contentPadding = PaddingValues(bottom = 90.dp)) {
+                if (query.isBlank() && filter == "All" && frequent.isNotEmpty()) {
+                    item(key = "frequently-called") {
+                        FrequentCalledRow(frequent, photoMap = photos, onAvatar = onAvatar, onCall = onCall)
+                    }
+                }
                 if (grouped.isEmpty() && contactHits.isEmpty()) item {
                     Column(Modifier.fillMaxWidth().padding(horizontal = 28.dp, vertical = 48.dp), horizontalAlignment = Alignment.CenterHorizontally) {
                         Box(Modifier.size(64.dp).clip(CircleShape).background(MaterialTheme.colorScheme.primary.copy(alpha = 0.10f)), contentAlignment = Alignment.Center) {
@@ -6544,6 +6667,68 @@ private fun CallsTab(
             }
         }
         FloatingActionButton(onClick = onKeypad, modifier = Modifier.align(Alignment.BottomEnd).padding(end = 18.dp, bottom = 14.dp), shape = RoundedCornerShape(16.dp), containerColor = MaterialTheme.colorScheme.primary, contentColor = Color.White) { Icon(Icons.Filled.Dialpad, "Open keypad", modifier = Modifier.size(23.dp)) }
+    }
+}
+
+/* Horizontal "Frequently called" strip (Truecaller home): one circle per number with
+   the contact photo or initial, a small count bubble and the call count under the name. */
+@Composable
+private fun FrequentCalledRow(
+    people: List<Pair<Person, Int>>,
+    photoMap: Map<String, String>,
+    onAvatar: (Person) -> Unit,
+    onCall: (Person) -> Unit
+) {
+    val accent = MaterialTheme.colorScheme.primary
+    val textMain = MaterialTheme.colorScheme.onSurface
+    val textSoft = MaterialTheme.colorScheme.onSurfaceVariant
+    Column(Modifier.fillMaxWidth().padding(bottom = 4.dp)) {
+        Row(Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, top = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+            Text(
+                lx("Frequently called", "বেশি কল করা"),
+                fontSize = 12.5.sp, fontWeight = FontWeight.Bold, letterSpacing = 0.2.sp, color = textSoft
+            )
+        }
+        LazyRow(
+            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
+            horizontalArrangement = Arrangement.spacedBy(14.dp)
+        ) {
+            items(people, key = { "freq-${canonicalDigits(it.first.number)}-${it.first.number}" }) { entry ->
+                val person = entry.first
+                val count = entry.second
+                Column(
+                    Modifier.width(74.dp).clip(RoundedCornerShape(14.dp)).clickable { onCall(person) }
+                        .padding(vertical = 4.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally
+                ) {
+                    Box(contentAlignment = Alignment.TopEnd) {
+                        PersonAvatar(
+                            person,
+                            photoMap[canonicalDigits(person.number)] ?: person.photoUri,
+                            avatarTint(person.name.ifBlank { person.number }, accent),
+                            54.dp
+                        ) { onAvatar(person) }
+                        Box(
+                            Modifier.size(17.dp).clip(CircleShape).background(accent),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text("$count", color = Color.White, fontSize = 9.sp, fontWeight = FontWeight.Bold)
+                        }
+                    }
+                    Text(
+                        person.name.ifBlank { person.number },
+                        fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold,
+                        color = textMain, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                        textAlign = TextAlign.Center,
+                        modifier = Modifier.padding(top = 6.dp)
+                    )
+                    Text(
+                        if (count == 1) lx("1 call", "১ কল") else lx("$count calls", "$count কল"),
+                        fontSize = 9.5.sp, color = textSoft, maxLines = 1
+                    )
+                }
+            }
+        }
     }
 }
 
@@ -10639,30 +10824,30 @@ private fun DialerScreen(
     ) {
         /* ---- Top strip in the app theme colour ---- */
         Box(
-            Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.primary).statusBarsPadding()
-                .padding(start = 4.dp, end = 4.dp, top = 6.dp, bottom = 6.dp)
+            Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.surface).statusBarsPadding()
+                .padding(start = 4.dp, end = 4.dp, top = 2.dp, bottom = 2.dp)
         ) {
             IconButton(onClick = onBack, modifier = Modifier.align(Alignment.CenterStart)) {
-                Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back", tint = MaterialTheme.colorScheme.onPrimary)
+                Icon(Icons.AutoMirrored.Filled.ArrowBack, lx("Back", "ফিরুন"), tint = MaterialTheme.colorScheme.onSurface)
             }
-            /* The app's own name, centred in the strip. */
+            /* The app's own name, centred in the strip (same wordmark as the home header). */
             Text(
                 appTitle, Modifier.align(Alignment.Center).padding(horizontal = 56.dp), textAlign = TextAlign.Center,
-                fontSize = 17.sp, fontWeight = FontWeight.Bold, letterSpacing = 0.2.sp, maxLines = 1,
+                fontSize = 18.sp, fontWeight = FontWeight.Black, letterSpacing = (-0.6).sp, maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
-                color = MaterialTheme.colorScheme.onPrimary
+                color = MaterialTheme.colorScheme.onSurface
             )
             Row(Modifier.align(Alignment.CenterEnd), verticalAlignment = Alignment.CenterVertically) {
             if (balanceLabel.isNotBlank()) {
                 Surface(
                     onClick = onRefreshBalance,
                     shape = RoundedCornerShape(50),
-                    color = Color.White.copy(alpha = 0.20f),
-                    modifier = Modifier.padding(end = 4.dp)
+                    color = MaterialTheme.colorScheme.primary.copy(alpha = 0.10f),
+                    modifier = Modifier.padding(end = 2.dp)
                 ) {
-                    Row(Modifier.padding(horizontal = 8.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                        Icon(Icons.Filled.AccountBalanceWallet, null, tint = Color(0xFF9DF7C4), modifier = Modifier.size(13.dp))
-                        Text(balanceLabel, fontSize = 11.sp, fontWeight = FontWeight.Bold, color = Color.White, maxLines = 1)
+                    Row(Modifier.padding(horizontal = 7.dp, vertical = 3.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(3.dp)) {
+                        Icon(Icons.Filled.AccountBalanceWallet, null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(11.dp))
+                        Text(balanceLabel, fontSize = 9.5.sp, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.primary, maxLines = 1, modifier = Modifier.widthIn(max = 74.dp), overflow = TextOverflow.Ellipsis)
                     }
                 }
             }
@@ -10670,22 +10855,22 @@ private fun DialerScreen(
                 Surface(
                     onClick = onVoicemail,
                     shape = RoundedCornerShape(50),
-                    color = Color(0xFFFFB74D).copy(alpha = 0.28f),
-                    modifier = Modifier.padding(end = 4.dp)
+                    color = Color(0xFFF0A33A).copy(alpha = 0.18f),
+                    modifier = Modifier.padding(end = 2.dp)
                 ) {
-                    Row(Modifier.padding(horizontal = 8.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                        Icon(Icons.Filled.Voicemail, null, tint = MaterialTheme.colorScheme.onPrimary, modifier = Modifier.size(14.dp))
-                        Text("$voicemailCount", fontSize = 11.sp, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.onPrimary)
+                    Row(Modifier.padding(horizontal = 7.dp, vertical = 3.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(3.dp)) {
+                        Icon(Icons.Filled.Voicemail, null, tint = Color(0xFFB26A12), modifier = Modifier.size(12.dp))
+                        Text("$voicemailCount", fontSize = 9.5.sp, fontWeight = FontWeight.Bold, color = Color(0xFFB26A12))
                     }
                 }
             }
             if (number.isNotBlank()) {
-                IconButton(onClick = { openAddContact(context, number) }) {
-                    Icon(Icons.Filled.PersonAdd, "Save contact", tint = MaterialTheme.colorScheme.onPrimary, modifier = Modifier.size(20.dp))
+                IconButton(onClick = { openAddContact(context, number) }, modifier = Modifier.size(34.dp)) {
+                    Icon(Icons.Filled.PersonAdd, lx("Save contact", "কন্টাক্ট সেভ"), tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(19.dp))
                 }
             } else {
-                IconButton(onClick = onScanQr) {
-                    Icon(Icons.Filled.QrCodeScanner, lx("Scan QR", "কিউআর স্ক্যান"), tint = MaterialTheme.colorScheme.onPrimary, modifier = Modifier.size(20.dp))
+                IconButton(onClick = onScanQr, modifier = Modifier.size(34.dp)) {
+                    Icon(Icons.Filled.QrCodeScanner, lx("Scan QR", "কিউআর স্ক্যান"), tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(19.dp))
                 }
             }
             }
