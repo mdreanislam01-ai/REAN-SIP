@@ -119,6 +119,8 @@ jobs:
               is open (freshness gate lowered from 5 minutes to 1 minute).
             - Watchdogs: a fetch that never reports back is cleared after 45 s and "Checking…" is
               cleared after 25 s, so the chip can never get stuck again.
+            - The Calls page no longer shows a demo toast with a made-up "37.46 BDT" when the chip
+              is tapped; the tap goes straight to the real refresh.
 
             v1.5.79 — the balance can no longer turn into a call charge:
             - The portal text parser used to take the FIRST "balance ... number" it found, so a
