@@ -5599,7 +5599,8 @@ private fun CallerXApp(activity: MainActivity) {
                                 settings = { tab = "Settings"; query = "" },
                                 favorites = { tab = "Favorites"; query = "" },
                                 balance = { activity.refreshSipBalance(activeAccW, force = true) },
-                                analytics = { analyticsReturnTo = "home"; screen = "analytics" }
+                                analytics = { analyticsReturnTo = "home"; screen = "analytics" },
+                                theme = { isDark -> dark = isDark; prefs.edit().putBoolean("dark", isDark).apply() }
                             ),
                             modifier = Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding()
                         )
@@ -6506,6 +6507,16 @@ private val webAvatarStyles = listOf(
 private fun webStyleFor(key: String): Pair<String, String> =
     webAvatarStyles[((key.hashCode() % webAvatarStyles.size) + webAvatarStyles.size) % webAvatarStyles.size]
 
+/* The design puts names inside inline onclick="triggerCall('name','number')" handlers,
+   so an apostrophe in a saved contact name would break that row. Neutralise the few
+   characters that can end a JS string or an HTML attribute. */
+private fun webSafe(text: String): String = text
+    .replace("\\", "/")
+    .replace("'", "\u2019")
+    .replace("\"", "\u201D")
+    .replace("<", "\u2039")
+    .replace(">", "\u203A")
+
 private fun webPhotoOrEmpty(uri: String): String {
     val u = uri.trim()
     return if (u.startsWith("content://") || u.startsWith("file://") || u.startsWith("http")) u else ""
@@ -6572,7 +6583,7 @@ private fun buildWebHomeState(
         calls.put(JSONObject().apply {
             put("id", p.ts)
             put("group", group)
-            put("name", display)
+            put("name", webSafe(display))
             put("number", p.number)
             put("direction", direction)
             put("label", "$dirText · $src")
@@ -6606,7 +6617,7 @@ private fun buildWebHomeState(
         val photo = photoFor(base)
         frequent.put(JSONObject().apply {
             put("id", e.key.hashCode())
-            put("name", display)
+            put("name", webSafe(display))
             put("fullNumber", base.number)
             if (photo.isNotBlank()) put("photo", photo) else {
                 put("initial", initial)

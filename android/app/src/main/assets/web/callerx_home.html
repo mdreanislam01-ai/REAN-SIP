@@ -1141,7 +1141,7 @@
 
         /* ---- native screens ---- */
         document.addEventListener('click', function (e) {
-            var el = e.target && e.target.closest ? e.target.closest('#profile-trigger,#balance-btn,#analytics-btn,#menu-settings-btn,#view-all-freq-btn,.nav-tab,#dialpad-fab') : null;
+            var el = e.target && e.target.closest ? e.target.closest('#profile-trigger,#balance-btn,#analytics-btn,#menu-settings-btn,#view-all-freq-btn,.nav-tab,#dialpad-fab,#theme-toggle-btn') : null;
             if (!el) return;
             var id = el.id;
             try {
@@ -1152,6 +1152,12 @@
                 else if (id === 'view-all-freq-btn') { e.stopPropagation(); NB.favorites(); }
                 else if (id === 'dialpad-fab') { e.stopPropagation(); NB.dialer(); }
                 else if (el.classList && el.classList.contains('nav-tab')) { NB.navigate(el.dataset.tab || 'Calls'); }
+                else if (id === 'theme-toggle-btn') {
+                    /* their handler toggles the class first, then we persist it natively */
+                    setTimeout(function () {
+                        try { NB.theme(document.documentElement.classList.contains('dark')); } catch (e) { }
+                    }, 30);
+                }
             } catch (err) { }
         }, true);
 

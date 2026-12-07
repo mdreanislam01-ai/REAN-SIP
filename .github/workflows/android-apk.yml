@@ -102,11 +102,13 @@ jobs:
       - name: Publish installable APK download
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: callerx-v1.5.55
-          name: CallerX Android APK v1.5.55
+          tag_name: callerx-v1.5.56
+          name: CallerX Android APK v1.5.56
           target_commitish: ${{ github.sha }}
           body: |
             Installable CallerX Android APK.
+
+            v1.5.56 — (same as 1.5.55, plus native dark-mode sync and apostrophe-safe names)
 
             v1.5.55 — Home screen is now the designer's own HTML file:
             - assets/web/callerx_home.html is the supplied mock, rendered 1:1 in a WebView

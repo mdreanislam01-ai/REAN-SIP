@@ -39,7 +39,8 @@ class WebHomeActions(
     val settings: () -> Unit = {},
     val favorites: () -> Unit = {},
     val balance: () -> Unit = {},
-    val analytics: () -> Unit = {}
+    val analytics: () -> Unit = {},
+    val theme: (dark: Boolean) -> Unit = {}
 )
 
 class WebHomeHolder {
@@ -136,6 +137,12 @@ private class CallerXJsBridge(private val holder: WebHomeHolder) {
     fun analytics() {
         val a = holder.actions ?: return
         run { a.analytics() }
+    }
+
+    @JavascriptInterface
+    fun theme(dark: Boolean) {
+        val a = holder.actions ?: return
+        run { a.theme(dark) }
     }
 }
 
