@@ -102,11 +102,20 @@ jobs:
       - name: Publish installable APK download
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: callerx-v1.5.75
-          name: CallerX Android APK v1.5.75
+          tag_name: callerx-v1.5.76
+          name: CallerX Android APK v1.5.76
           target_commitish: ${{ github.sha }}
           body: |
             Installable CallerX Android APK.
+
+            v1.5.76 — the Calls balance pill is now the reference for every page:
+            - The Calls page pill is pinned to exactly 18px tall with 6px side padding, a 3px gap,
+              a 10px wallet glyph and 10px semibold tabular text, and its colour follows the theme
+              accent (it used to keep a fixed blue text colour even with a green theme).
+            - HeaderBalanceChip now uses those exact numbers - 18dp height, 6dp side padding,
+              3dp gap, 10dp glyph, 10sp/10 text with -0.2 tracking, accent tint at 14% with the
+              same hairline border - so Favorites, Contacts, Messages, Settings and the dialer
+              strip look identical to the Calls page.
 
             v1.5.75 — the balance pill is the same everywhere again:
             - The wallet glyph in the Calls header blew up to ~34px and the value wrapped onto two
