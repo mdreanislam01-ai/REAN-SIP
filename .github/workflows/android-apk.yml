@@ -102,11 +102,21 @@ jobs:
       - name: Publish installable APK download
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: callerx-v1.5.67
-          name: CallerX Android APK v1.5.67
+          tag_name: callerx-v1.5.68
+          name: CallerX Android APK v1.5.68
           target_commitish: ${{ github.sha }}
           body: |
             Installable CallerX Android APK.
+
+            v1.5.68 — dialpad improvements:
+            - Contact suggestions appear under the number as you type (digit match from the
+              start / inside the number / number tail, plus T9 name match - e.g. 82642 finds
+              "Tanha"). Tapping a suggestion fills the number.
+            - The green call button now reacts on the first tap: it acts on touchend and closes
+              the keypad instantly, so the sheet's invisible backdrop can no longer swallow the
+              tap that opens the SIP / SIM 1 / SIM 2 chooser.
+            - The call row sits clear of the bottom edge (safe-area padding, max 94% sheet
+              height, scrollable if the screen is short).
 
             v1.5.67 — new dial keypad (per the reference screenshot) + name search:
             - The dialpad is now the bottom sheet from the screenshot: drag handle, "Paste" on
