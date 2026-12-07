@@ -102,11 +102,16 @@ jobs:
       - name: Publish installable APK download
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: callerx-v1.5.63
-          name: CallerX Android APK v1.5.63
+          tag_name: callerx-v1.5.64
+          name: CallerX Android APK v1.5.64
           target_commitish: ${{ github.sha }}
           body: |
             Installable CallerX Android APK.
+
+            v1.5.64 —
+            - Swipe reveal no longer shows loud green/red blocks with "Call"/"Delete" text. The
+              background is now a soft mint / soft rose tint with just the icon (light and dark
+              theme), and a light tap no longer flashes it at all (10px dead zone).
 
             v1.5.63 —
             - Home header stays fixed while the call log scrolls (the page is now the scroll
