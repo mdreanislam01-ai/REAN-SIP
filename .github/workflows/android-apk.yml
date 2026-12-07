@@ -102,11 +102,22 @@ jobs:
       - name: Publish installable APK download
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: callerx-v1.5.56
-          name: CallerX Android APK v1.5.56
+          tag_name: callerx-v1.5.57
+          name: CallerX Android APK v1.5.57
           target_commitish: ${{ github.sha }}
           body: |
             Installable CallerX Android APK.
+
+            v1.5.57 — the new design everywhere:
+            - Bottom navigation is now the design's own bar (white, soft blue pill behind the
+              selected icon, blue label) on Contacts / Messages / Favorites / Settings.
+            - Those tabs use the design's unified search bar: one rounded pill with the account
+              avatar + status light + missed badge, the app wordmark (or the search field once
+              tapped), the small balance chip and the overflow menu.
+            - Settings got the same header (avatar + centred title + online/offline chip) instead
+              of the old tall blue block; every settings sub-page bar is white too.
+            - Theme colours now match the design: brand blue #0087FF, page background slate-100,
+              white cards; dark mode uses the design's #0F1115 / #191D24 surfaces.
 
             v1.5.56 — (same as 1.5.55, plus native dark-mode sync and apostrophe-safe names)
 
