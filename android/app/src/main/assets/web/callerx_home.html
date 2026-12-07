@@ -1983,6 +1983,164 @@
             } catch (err) { }
         }, true);
 
+        /* =====================================================================
+           CALLS SEARCH  -  matches saved contacts *and* call-log numbers
+           The design only filtered the log rows with a raw substring test, so a number
+           typed in local form ("017...") never matched a stored "+88017..." and contacts
+           without a call in the log never appeared at all. This renders a dedicated
+           result list (Contacts + Call log) with digit-normalised matching.
+           ===================================================================== */
+        function cxEsc(v) {
+            return String(v == null ? '' : v)
+                .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+                .replace(/"/g, '&quot;').replace(/'/g, '&#39;');
+        }
+        function cxDigits(v) { return String(v == null ? '' : v).replace(/[^\d]/g, ''); }
+        function cxPhoneSvg(cls) {
+            return '<svg class="' + cls + '" fill="currentColor" viewBox="0 0 24 24"><path d="M6.62 10.79a15.05 15.05 0 006.59 6.59l2.2-2.2a1 1 0 011.01-.24c1.12.37 2.33.57 3.58.57a1 1 0 011 1V20a1 1 0 01-1 1C10.61 21 3 13.39 3 4a1 1 0 011-1h3.5a1 1 0 011 1c0 1.25.2 2.46.57 3.58a1 1 0 01-.25 1.01l-2.2 2.2z"/></svg>';
+        }
+        function cxSearchMatch(number, name, rawQuery) {
+            var q = String(rawQuery == null ? '' : rawQuery).trim();
+            if (!q) return false;
+            if (name && String(name).toLowerCase().indexOf(q.toLowerCase()) >= 0) return true;
+            var qd = cxDigits(q);
+            if (!qd) return false;
+            var nd = cxDigits(number);
+            if (!nd) return false;
+            if (nd.indexOf(qd) >= 0) return true;
+            /* country code / operator prefix differences: compare the tails (and heads) */
+            var tail = Math.min(qd.length, 10);
+            if (tail >= 3 && nd.length >= tail) {
+                if (nd.slice(-tail) === qd.slice(-tail)) return true;
+                if (nd.slice(0, tail) === qd.slice(0, tail)) return true;
+            }
+            return false;
+        }
+        function cxActiveFilter() {
+            var chips = document.querySelectorAll('.filter-chip');
+            for (var i = 0; i < chips.length; i++) {
+                var cl = chips[i].className || '';
+                if (cl.indexOf('bg-blue-50') >= 0 || cl.indexOf('bg-blue-500/20') >= 0) {
+                    return chips[i].getAttribute('data-filter') || 'all';
+                }
+            }
+            return 'all';
+        }
+        function cxResultRow(contact, subLine, rightText, extraHtml) {
+            var name = contact.name || contact.number || '';
+            return '<div class="flex items-center justify-between gap-2.5 px-4 py-3 bg-white dark:bg-[#0B1120]">' +
+                '<button type="button" onclick="openContactProfile(\'' + cxEsc(contact.id) + '\')" class="flex items-center gap-3.5 min-w-0 flex-1 text-left focus:outline-none">' +
+                    renderAvatarHTML(contact, 'w-11 h-11', 'text-[16px]') +
+                    '<span class="min-w-0 flex-1">' +
+                        '<span class="block text-[14.5px] font-semibold text-slate-900 dark:text-slate-100 truncate">' + cxEsc(name) + '</span>' +
+                        '<span class="block text-[12.5px] truncate ' + (extraHtml || 'text-slate-500 dark:text-slate-400') + '">' + subLine + '</span>' +
+                        '<span class="block text-[11.5px] text-slate-400 dark:text-slate-500 mt-0.5 tabular-nums truncate">' + cxEsc(contact.number || '') + '</span>' +
+                    '</span>' +
+                '</button>' +
+                (rightText ? '<span class="text-[11.5px] font-medium text-slate-400 dark:text-slate-500 tabular-nums flex-shrink-0">' + cxEsc(rightText) + '</span>' : '') +
+                '<button type="button" onclick="initiateCallFlow(\'' + cxEsc(contact.id) + '\', false)" aria-label="Call" class="w-9 h-9 rounded-full flex items-center justify-center text-[#2563EB] dark:text-blue-400 hover:bg-blue-50 dark:hover:bg-blue-950/50 active:scale-90 transition-all flex-shrink-0">' +
+                    cxPhoneSvg('w-[18px] h-[18px]') +
+                '</button>' +
+            '</div>';
+        }
+        function cxRenderSearch() {
+            var box = document.getElementById('cx-search-results');
+            if (!box) return;
+            var q = String((typeof searchQuery === 'string' ? searchQuery : '') || '').trim();
+            var listEl = document.getElementById('call-log-container');
+            var emptyEl = document.getElementById('empty-state');
+            if (!q) {
+                box.classList.add('hidden');
+                box.innerHTML = '';
+                if (listEl) listEl.classList.remove('hidden');
+                if (emptyEl && callLogs.length === 0) emptyEl.classList.remove('hidden');
+                return;
+            }
+            box.classList.remove('hidden');
+            if (listEl) listEl.classList.add('hidden');
+            if (emptyEl) emptyEl.classList.add('hidden');
+
+            var seenContact = {}, contactHits = [], i, c;
+            for (i = 0; i < contacts.length; i++) {
+                c = contacts[i];
+                if (!c || !c.id) continue;
+                if (!cxSearchMatch(c.number, c.name, q)) continue;
+                if (seenContact[c.id]) continue;
+                seenContact[c.id] = 1;
+                contactHits.push(c);
+            }
+            contactHits.sort(function (a, b) {
+                return String(a.name || '').localeCompare(String(b.name || ''));
+            });
+
+            var flt = cxActiveFilter(), logHits = [];
+            for (i = 0; i < callLogs.length; i++) {
+                var log = callLogs[i];
+                if (!log) continue;
+                if (flt !== 'all' && log.direction !== flt) continue;
+                c = getContactById(log.contactId);
+                if (!c) c = { id: log.contactId, name: log.number, number: log.number, initial: '#', bg: 'bg-slate-100', text: 'text-slate-600' };
+                if (!cxSearchMatch(c.number || log.number, c.name, q)) continue;
+                logHits.push({ log: log, contact: c });
+            }
+
+            var html = '';
+            if (contactHits.length) {
+                html += '<div class="px-4 py-1.5 text-[11px] font-bold tracking-wider uppercase text-slate-400 dark:text-slate-500">Contacts &middot; ' + contactHits.length + '</div>';
+                html += '<div class="divide-y divide-slate-100/90 dark:divide-slate-800/60">';
+                for (i = 0; i < contactHits.length && i < 40; i++) {
+                    c = contactHits[i];
+                    html += cxResultRow(c, cxEsc(c.carrier || 'Contact'), '');
+                }
+                html += '</div>';
+            }
+            if (logHits.length) {
+                html += '<div class="px-4 py-1.5 mt-1 text-[11px] font-bold tracking-wider uppercase text-slate-400 dark:text-slate-500">Call log &middot; ' + logHits.length + '</div>';
+                html += '<div class="divide-y divide-slate-100/90 dark:divide-slate-800/60">';
+                for (i = 0; i < logHits.length && i < 80; i++) {
+                    var hit = logHits[i], lg = hit.log, ct = hit.contact;
+                    var label = lg.direction === 'outgoing' ? 'Outgoing' : (lg.direction === 'missed' ? 'Missed' : 'Incoming');
+                    var cls = lg.direction === 'missed' ? 'text-rose-500 dark:text-rose-400 font-medium' : 'text-slate-500 dark:text-slate-400';
+                    html += cxResultRow(ct, cxEsc(label) + ' &middot; ' + cxEsc(lg.route || 'SIP'), lg.time || '', cls);
+                }
+                html += '</div>';
+            }
+            if (!html) {
+                html = '<div class="px-6 py-12 text-center">' +
+                    '<p class="text-[14px] font-semibold text-slate-500 dark:text-slate-400">No contact or call-log number matches</p>' +
+                    '<p class="text-[12.5px] text-slate-400 dark:text-slate-500 mt-1 tabular-nums">' + cxEsc(q) + '</p>' +
+                    '</div>';
+            }
+            box.innerHTML = html;
+        }
+        window.CX_renderSearch = cxRenderSearch;
+
+        (function cxInitSearch() {
+            var listEl = document.getElementById('call-log-container');
+            if (listEl && !document.getElementById('cx-search-results')) {
+                var box = document.createElement('div');
+                box.id = 'cx-search-results';
+                box.className = 'hidden';
+                listEl.parentNode.insertBefore(box, listEl);
+            }
+            var input = document.getElementById('search-input');
+            if (input) input.addEventListener('input', function () { setTimeout(cxRenderSearch, 0); });
+            var clearBtn = document.getElementById('clear-search-btn');
+            if (clearBtn) clearBtn.addEventListener('click', function () { setTimeout(cxRenderSearch, 0); });
+            var backBtn = document.getElementById('search-back-btn');
+            if (backBtn) backBtn.addEventListener('click', function () { setTimeout(cxRenderSearch, 0); });
+            /* every re-render of the log (input, chips, data pushes) refreshes the results */
+            var origRender = window.renderCallLogs;
+            if (typeof origRender === 'function') {
+                window.renderCallLogs = function () {
+                    var out = origRender.apply(this, arguments);
+                    try { cxRenderSearch(); } catch (e) { }
+                    return out;
+                };
+            }
+            try { cxRenderSearch(); } catch (e) { }
+        })();
+
         /* Never leave a blank home screen: if the shell somehow ends up without height,
            drop back to a plain document-scrolling layout. */
         function cxEnsureLayout() {
