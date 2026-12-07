@@ -1114,6 +1114,25 @@
         window.CX_setStatus = function (s) {
             applySipStatus(s === 'online' ? 'online' : (s === 'offline' ? 'offline' : 'none'));
         };
+        window.CX_setAccent = function (hex) {
+            if (!hex) { return; }
+            document.documentElement.style.setProperty('--cx-accent', hex);
+            var st = document.getElementById('cx-accent-style');
+            if (!st) { st = document.createElement('style'); st.id = 'cx-accent-style'; document.head.appendChild(st); }
+            var a = 'var(--cx-accent)';
+            var soft = 'color-mix(in srgb, ' + a + ' 14%, transparent)';
+            var faint = 'color-mix(in srgb, ' + a + ' 8%, transparent)';
+            st.textContent = [
+                '.text-blue-600,.text-blue-700,.text-sky-600,.text-sky-700{color:' + a + ' !important}',
+                '.dark .dark\\:text-blue-300,.dark .dark\\:text-blue-400,.dark .dark\\:text-sky-300,.dark .dark\\:text-sky-400{color:' + a + ' !important}',
+                '.bg-blue-50,.bg-blue-100,.bg-sky-50,.bg-sky-100{background-color:' + soft + ' !important}',
+                '.bg-blue-500,.bg-blue-600{background-color:' + a + ' !important}',
+                '.border-blue-200\\/80{border-color:' + soft + ' !important}',
+                '.bg-sky-50,.dark .dark\\:bg-sky-950\\/50{background-color:' + faint + ' !important}',
+                '#dialpad-fab{background-image:none !important;background-color:' + a + ' !important;box-shadow:0 10px 24px -6px ' + soft + ' !important}',
+                '.nav-pill.bg-blue-100{background-color:' + soft + ' !important}'
+            ].join('\n');
+        };
         window.CX_setTheme = function (dark) {
             document.documentElement.classList.toggle('dark', !!dark);
         };

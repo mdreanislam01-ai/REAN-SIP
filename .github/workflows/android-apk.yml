@@ -102,11 +102,20 @@ jobs:
       - name: Publish installable APK download
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: callerx-v1.5.57
-          name: CallerX Android APK v1.5.57
+          tag_name: callerx-v1.5.58
+          name: CallerX Android APK v1.5.58
           target_commitish: ${{ github.sha }}
           body: |
             Installable CallerX Android APK.
+
+            v1.5.58 — fixes & full design parity:
+            - Search works on Contacts, Favorites and Messages again: the field is always
+              composed, so tapping the header pill really focuses it and the keyboard appears
+              (it used to be created only after focus was requested, so it never got focus).
+            - The HTML home now takes the app's accent colour, so the home screen and every
+              native screen always use the same colour (green theme = green home, blue = blue).
+            - Settings now uses exactly the same header pill as home: avatar with status light,
+              centred title, balance chip and online/offline chip.
 
             v1.5.57 — the new design everywhere:
             - Bottom navigation is now the design's own bar (white, soft blue pill behind the
