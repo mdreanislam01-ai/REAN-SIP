@@ -1635,6 +1635,12 @@ private fun buildPortalProbeScript(user: String, pass: String, autoLogin: Boolea
     """.trimIndent()
 }
 
+/** Remembers the last balance reading from the portal probe so it can be confirmed twice. */
+private class BalanceReading {
+    var value: String? = null
+    var count: Int = 0
+}
+
 @SuppressLint("SetJavaScriptEnabled")
 @Composable
 fun SipBalanceBackgroundWorker(
@@ -1687,6 +1693,11 @@ fun SipBalanceBackgroundWorker(
         val effectiveUser = remember(request.requestId) { request.config.portalUser.ifBlank { request.sipUser } }
         val effectivePass = remember(request.requestId) { request.config.portalPass.ifBlank { request.sipPass } }
         val portalUrl = remember(request.requestId) { normalizePortalUrl(request.config.portalUrl) }
+        /* The portal is polled every ~1.1 s while it renders. A single reading is not trustworthy:
+           a half-drawn page can show a call charge or an adjustment ("-30.00") instead of the
+           wallet figure. A value is therefore only accepted once two consecutive readings agree
+           (three when it is negative), and the previous good balance is kept otherwise. */
+        val confirm = remember(request.requestId) { BalanceReading() }
 
         fun completeWith(bal: String?, err: String = "") {
             if (finished) return
@@ -1709,9 +1720,21 @@ fun SipBalanceBackgroundWorker(
             onFinished()
         }
 
+        fun considerText(parsed: String?) {
+            if (finished || parsed.isNullOrBlank()) return
+            if (confirm.value == parsed) confirm.count += 1 else { confirm.value = parsed; confirm.count = 1 }
+            val needed = if (Regex("-\\s*\\d").containsMatchIn(parsed)) 3 else 2
+            if (confirm.count >= needed) mainHandler.post { completeWith(parsed) }
+        }
+
         DisposableEffect(request.requestId) {
             val timeoutRunnable = Runnable {
-                completeWith(null, lx("Timed out reading balance · open portal once to sign in", "সময় শেষ · একবার পোর্টাল খুলে লগইন করুন"))
+                val seen = confirm.value
+                if (!seen.isNullOrBlank() && confirm.count >= 2) {
+                    completeWith(seen)
+                } else {
+                    completeWith(null, lx("Timed out reading balance · open portal once to sign in", "সময় শেষ · একবার পোর্টাল খুলে লগইন করুন"))
+                }
             }
             mainHandler.postDelayed(timeoutRunnable, 20_000L)
             onDispose {
@@ -1762,11 +1785,7 @@ fun SipBalanceBackgroundWorker(
                                 fun onTextSnapshot(text: String, hasPasswordInput: Boolean) {
                                     if (finished) return
                                     if (!hasPasswordInput) {
-                                        val parsed = extractBalanceFromText(text, request.config.currencyHint)
-                                        if (!parsed.isNullOrBlank()) {
-                                            mainHandler.post { completeWith(parsed) }
-                                            return
-                                        }
+                                        considerText(extractBalanceFromText(text, request.config.currencyHint))
                                     } else {
                                         val low = text.lowercase(Locale.US)
                                         if (low.contains("invalid username") || low.contains("invalid password") ||

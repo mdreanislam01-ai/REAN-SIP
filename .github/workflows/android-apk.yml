@@ -102,11 +102,23 @@ jobs:
       - name: Publish installable APK download
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: callerx-v1.5.78
-          name: CallerX Android APK v1.5.78
+          tag_name: callerx-v1.5.79
+          name: CallerX Android APK v1.5.79
           target_commitish: ${{ github.sha }}
           body: |
             Installable CallerX Android APK.
+
+            v1.5.79 — the balance can no longer turn into a call charge:
+            - The portal text parser used to take the FIRST "balance ... number" it found, so a
+              charge / adjustment row ("-30.00") could win. It now scores every candidate (currency
+              symbol, explicit wallet label, undated line, non-negative) and rejects negative
+              figures that sit on a dated or charge-related line.
+            - A reading must now be confirmed by two consecutive portal probes before it is saved
+              (three when it is negative), so a half-rendered page can no longer store a wrong
+              number; on timeout the previous good balance is kept.
+            - "Checking…" no longer replaces a balance you already have - the chip, the dialer
+              strip, the account rows and the call sheet keep showing the known value and simply
+              update when a confirmed reading arrives.
 
             v1.5.78 — one call-route sheet everywhere:
             - Calls started from Contacts, Favorites, Messages or the dialer used the old native
