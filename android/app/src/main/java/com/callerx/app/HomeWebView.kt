@@ -31,6 +31,7 @@ data class WebHomeState(
     val callsJson: String = "[]",
     val groupsJson: String = "[]",
     val dark: Boolean = false,
+    val white: Boolean = false,          /* "White" theme: pure white surfaces, no slate tint */
     val accent: String = "#0087FF",
     val sim1Operator: String = "",
     val sim2Operator: String = ""
@@ -73,6 +74,7 @@ class WebHomeHolder {
         }
         send("accent", "window.CX_setAccent(${JSONObject.quote(s.accent)});")
         send("theme", "window.CX_setTheme(${if (s.dark) "true" else "false"});")
+        send("white", "if (window.CX_setWhite) window.CX_setWhite(${if (s.white) "true" else "false"});")
         send("status", "window.CX_setStatus('${s.status}');")
         send("balance", "window.CX_setBalance(${JSONObject.quote(s.balance)});")
         send("data", "window.CX_setData(${JSONObject.quote(s.contactsJson)}, ${JSONObject.quote(s.callsJson)}, ${JSONObject.quote(s.groupsJson)});")
@@ -200,6 +202,12 @@ fun CallerXHomeWeb(
     holder: WebHomeHolder,
     state: WebHomeState,
     actions: WebHomeActions,
+    /* false while another tab covers the home page: the WebView keeps its rendered content but
+       stops taking touches, so it never eats a tap meant for the tab drawn above it. */
+    interactive: Boolean = true,
+    /* false hides the view without detaching it - the rendered page (scroll position, layout,
+       animations) survives, so returning to the Calls tab is instant instead of a white repaint. */
+    visible: Boolean = true,
     modifier: Modifier = Modifier
 ) {
     AndroidView(
@@ -231,6 +239,8 @@ fun CallerXHomeWeb(
         update = { wv ->
             holder.webView = wv
             holder.actions = actions
+            wv.isEnabled = interactive
+            wv.visibility = if (visible) android.view.View.VISIBLE else android.view.View.INVISIBLE
             holder.push(state)
         }
     )

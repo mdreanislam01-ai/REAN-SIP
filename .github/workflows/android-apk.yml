@@ -102,11 +102,25 @@ jobs:
       - name: Publish installable APK download
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: callerx-v1.5.73
-          name: CallerX Android APK v1.5.73
+          tag_name: callerx-v1.5.74
+          name: CallerX Android APK v1.5.74
           target_commitish: ${{ github.sha }}
           body: |
             Installable CallerX Android APK.
+
+            v1.5.74 — instant Calls tab, calm Settings, White theme:
+            - Returning to Calls / call log from Contacts, Favorites, Messages or Settings used to
+              flash white for a few milliseconds first. The HTML home was torn down and re-attached
+              to the view hierarchy on every switch, and a Crossfade animated the outgoing page
+              over the incoming one. The home WebView now stays mounted (hidden, not destroyed)
+              and tabs switch with a plain `when` - no re-attach, no repaint, no cross-fade.
+            - Same cause fixed in Settings: the tab no longer cross-fades with the previous page,
+              so nothing shuffles at the top for a second when you open it.
+            - New White theme (Settings -> Theme color -> White theme): every surface becomes pure
+              white - headers, lists, the home page and the strip behind the status bar - as the
+              light counterpart of the AMOLED black option.
+            - The status-bar strip on the Calls page is now the same white as its header instead of
+              the grey window background, so it matches every other page.
 
             v1.5.73 — the same avatar and the same balance pill in every header:
             - The Calls page drew the animated avatar from the design, but every other page used a

@@ -5428,9 +5428,12 @@ private fun CallerXApp(activity: MainActivity) {
     val color = Palette[accent.coerceIn(Palette.indices)]
     /* AMOLED: pure black background so OLED pixels switch off (Settings → AMOLED black). */
     var amoled by remember { mutableStateOf(prefs.getBoolean("theme:amoled", false)) }
+    /* "White" theme: pure white surfaces everywhere (the light counterpart of AMOLED black). */
+    var pureWhite by remember { mutableStateOf(prefs.getBoolean("theme:white", false)) }
     var fontScale by remember { mutableFloatStateOf(activity.uiFontScale) }
     val scheme = if (dark && amoled) darkColorScheme(primary = color, onPrimary = Color.White, secondary = color, background = Color.Black, surface = Color(0xFF0B0B0D), surfaceVariant = Color(0xFF16171A), onSurface = Color(0xFFF2F5F8), onSurfaceVariant = Color(0xFF9AA6B2), outlineVariant = Color(0xFF2A2D33))
     else if (dark) darkColorScheme(primary = color, onPrimary = Color.White, secondary = color, background = Color(0xFF0F1115), surface = Color(0xFF191D24), surfaceVariant = Color(0xFF232A33), onSurface = Color(0xFFF2F5F8), onSurfaceVariant = Color(0xFF9AA6B2), outlineVariant = Color(0xFF333A45))
+    else if (pureWhite) lightColorScheme(primary = color, onPrimary = Color.White, secondary = color, background = Color.White, surface = Color.White, surfaceVariant = Color(0xFFF7F9FC), onSurface = Color(0xFF101828), onSurfaceVariant = Color(0xFF64748B), outlineVariant = Color(0xFFE6EBF1))
     else lightColorScheme(primary = color, onPrimary = Color.White, secondary = color, background = Color(0xFFF1F5F9), surface = Color.White, surfaceVariant = Color(0xFFF1F5F9), onSurface = Color(0xFF141A21), onSurfaceVariant = Color(0xFF64748B), outlineVariant = Color(0xFFE2E8F0))
 
     /* Paint the status bar (clock / wifi / battery strip) with the app theme
@@ -5647,7 +5650,15 @@ private fun CallerXApp(activity: MainActivity) {
         } else if (screen == "profile") {
             ProfileScreen(activity, onBack = { screen = "settings" }, onTheme = { screen = "theme" }, onSettings = { screen = "settings" }, onNotifications = { activity.openNotificationSettings() })
         } else if (screen == "theme") {
-            ThemeScreen(accent, { accent = it; prefs.edit().putInt("accent", it).apply() }, dark, { dark = it; prefs.edit().putBoolean("dark", it).apply() }, onBack = { screen = "settings" })
+            ThemeScreen(
+                selected = accent,
+                onSelect = { accent = it; prefs.edit().putInt("accent", it).apply() },
+                dark = dark,
+                onDark = { dark = it; prefs.edit().putBoolean("dark", it).apply() },
+                white = pureWhite,
+                onWhite = { pureWhite = it; prefs.edit().putBoolean("theme:white", it).apply() },
+                onBack = { screen = "settings" }
+            )
         } else if (screen == "blocked") {
             BlockedScreen(activity, onBack = { screen = "settings" })
         } else if (screen == "speeddial") {
@@ -5682,7 +5693,15 @@ private fun CallerXApp(activity: MainActivity) {
                 bottomBar = { }
             ) { padding ->
                 Column(Modifier.fillMaxSize().padding(padding)) {
-                    if (tab == "Calls") {
+                    /* The designer's HTML home stays MOUNTED the whole time: leaving the Calls tab
+                       only covers it, so coming back is instant - no WebView re-attach and no
+                       white repaint. The tab body is a plain `when` now: the old Crossfade
+                       animated two full screens over each other, which is exactly what flashed
+                       white for a few milliseconds and made the top of the page look shaky. */
+                    val headerBarColor = if (dark) Color(0xFF0B1120) else Color.White
+                    Box(Modifier.fillMaxWidth().weight(1f)) {
+                    /* ---- Calls layer: always alive, painted behind every other tab ---- */
+                    Box(Modifier.fillMaxSize().background(headerBarColor)) {
                         /* The home screen *is* the designer's own file
                            (assets/web/callerx_home.html) rendered in a WebView - same markup,
                            same Tailwind styling, same animations - fed with the real call log,
@@ -5713,9 +5732,10 @@ private fun CallerXApp(activity: MainActivity) {
                             activity.blockedNumbers().toSet()
                         }
                         val webState = remember(
-                            recentCalls, contacts, photoByNumber, dark, statusW, balTextW, accentHex, simOps, blockedSnapshot
+                            recentCalls, contacts, photoByNumber, dark, pureWhite, statusW, balTextW, accentHex, simOps, blockedSnapshot
                         ) {
                             buildWebHomeState(
+                                white = pureWhite && !dark,
                                 recents = recentCalls,
                                 contacts = contacts,
                                 photos = photoByNumber,
@@ -5777,9 +5797,14 @@ private fun CallerXApp(activity: MainActivity) {
                                     }
                                 }
                             ),
-                            modifier = Modifier.fillMaxWidth().weight(1f).statusBarsPadding()
+                            interactive = tab == "Calls",
+                            visible = tab == "Calls",
+                            modifier = Modifier.fillMaxSize().statusBarsPadding()
                         )
-                    } else {
+                    }
+                    /* ---- any other tab is drawn on top of the (still running) home page ---- */
+                    if (tab != "Calls") {
+                        Column(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
                     /* Starred contacts — used by the search counter, the Favorites tab, Contacts and the Favorites Widget. */
                     val favoriteNumbers = remember(contacts, activity.resumeTick) {
                         val favContacts = contacts.filter { c -> val norm = c.number.filter { it.isDigit() || it == '+' }; prefs.getBoolean("fav:$norm", false) }
@@ -5845,8 +5870,8 @@ private fun CallerXApp(activity: MainActivity) {
                             onSip = { showSipInfo = true }
                         )
                     }
-                    Crossfade(targetState = tab, animationSpec = tween(180), modifier = Modifier.weight(1f), label = "HomeTabs") { activeTab ->
-                        when (activeTab) {
+                    Box(Modifier.fillMaxWidth().weight(1f)) {
+                        when (tab) {
                             "Calls" -> CallsTab(recentCalls, contacts, photoByNumber, filter, { filter = it }, debouncedQuery,
                                 onAvatar = { p -> selected = p; screen = "contact" },
                                 onCall = { p -> requestCall(p.number, p.name) },
@@ -5894,7 +5919,10 @@ private fun CallerXApp(activity: MainActivity) {
                                 onBack = null)
                         }
                     }
+                        }
                     }
+                    }
+
                     AppNavBar(tab = tab, updateBadge = activity.updateInfo != null) { key -> tab = key; query = "" }
                 }
             }
@@ -6993,6 +7021,7 @@ private fun buildWebHomeState(
     status: String,
     balance: String,
     dark: Boolean,
+    white: Boolean = false,
     accent: String,
     sim1: String,
     sim2: String
@@ -7083,6 +7112,7 @@ private fun buildWebHomeState(
         callsJson = callsJson.toString(),
         groupsJson = JSONArray(groups.toList()).toString(),
         dark = dark,
+        white = white,
         accent = accent,
         sim1Operator = sim1,
         sim2Operator = sim2
@@ -12724,7 +12754,15 @@ private fun SpeedDialScreen(onBack: () -> Unit) {
 }
 
 @Composable
-private fun ThemeScreen(selected: Int, onSelect: (Int) -> Unit, dark: Boolean, onDark: (Boolean) -> Unit, onBack: () -> Unit) {
+private fun ThemeScreen(
+    selected: Int,
+    onSelect: (Int) -> Unit,
+    dark: Boolean,
+    onDark: (Boolean) -> Unit,
+    white: Boolean = false,
+    onWhite: (Boolean) -> Unit = {},
+    onBack: () -> Unit
+) {
     Column(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
         TopBar(lx("Theme color", "থিম রঙ"), onBack)
         Text(lx("The selected accent is applied to every screen, including settings and the call UI.", "নির্বাচিত রঙ সেটিংস ও কল স্ক্রিনসহ পুরো অ্যাপে ব্যবহার হবে।"), Modifier.padding(horizontal = 18.dp, vertical = 8.dp), fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -12741,6 +12779,17 @@ private fun ThemeScreen(selected: Int, onSelect: (Int) -> Unit, dark: Boolean, o
                 }
             }
             Spacer(Modifier.height(8.dp))
+            /* White theme: the whole app turns pure white (headers, lists, status-bar strip).
+               It is the light counterpart of the AMOLED black option. */
+            SettingRow(
+                Icons.Filled.LightMode,
+                Color(0xFF9AA6B2),
+                lx("White theme", "সাদা থিম"),
+                if (white && !dark) lx("On · every surface pure white", "চালু · সব জায়গা সাদা")
+                else lx("Off · keep the soft slate tint", "বন্ধ · হালকা ধূসর আভা থাকবে"),
+                toggle = true, checked = white && !dark,
+                onClick = { onWhite(!(white && !dark)) }
+            )
             SettingRow(Icons.Filled.DarkMode, MaterialTheme.colorScheme.primary, lx("Dark Mode", "ডার্ক মোড"), if (dark) lx("On", "চালু") else lx("Off", "বন্ধ"), toggle = true, checked = dark, onClick = { onDark(!dark) })
         }
     }
