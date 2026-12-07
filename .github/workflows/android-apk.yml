@@ -102,11 +102,24 @@ jobs:
       - name: Publish installable APK download
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: callerx-v1.5.59
-          name: CallerX Android APK v1.5.59
+          tag_name: callerx-v1.5.60
+          name: CallerX Android APK v1.5.60
           target_commitish: ${{ github.sha }}
           body: |
             Installable CallerX Android APK.
+
+            v1.5.60 — the new home design with live data & gestures:
+            - Call log: swipe right to call, swipe left to delete with Undo (the delete is only
+              written to the phone's call log after the Undo window, so Undo really restores it).
+            - Tap an avatar/name to open the contact profile sheet (drag down to dismiss): Call,
+              Message, Edit, WhatsApp/Telegram/Gmail, that contact's full call history, Copy,
+              Block and Delete history.
+            - The three-dot menu opens the item sheet: Call, SMS, View profile, Copy, Edit number,
+              Add/Edit contact, Block and Delete call log.
+            - New SIP / SIM 1 / SIM 2 selector sheet with live SIP status + balance, real SIM
+              operator badges, "set default for this contact" and Cancel.
+            - Everything is wired to the real engine (placeCall, openSms, setBlocked, call-log
+              delete, clipboard, WhatsApp/Telegram/Gmail), not the demo toasts.
 
             v1.5.59 — in-app update really installs:
             - Downloads now go through a PackageInstaller session (the supported path on

@@ -4471,6 +4471,19 @@ class MainActivity : FragmentActivity() {
         return null
     }
     fun defaultRoute(): String = prefs().getString("route:default", "") ?: ""
+
+    /** Only the per-number default (no smart rules) - used by the HTML call selector. */
+    fun defaultRouteFor(number: String): String? =
+        prefs().getString("route:$number", null)?.takeIf { routeAvailable(it) }
+
+    /** Carrier names for SIM 1 / SIM 2, in slot order. */
+    fun simOperators(): List<String> {
+        val out = ArrayList<String>()
+        try {
+            simSlots().forEach { t -> out.add(t.second) }
+        } catch (_: Exception) { }
+        return out
+    }
     fun setDefaultRoute(number: String?, route: String) {
         val e = prefs().edit().putString("route:default", route)
         if (number != null) e.putString("route:$number", route)
@@ -5544,7 +5557,7 @@ private fun CallerXApp(activity: MainActivity) {
                 contentWindowInsets = WindowInsets(0, 0, 0, 0),
                 bottomBar = {
                     /* Hidden on the Home tab: there the designer's own HTML nav is used. */
-                    if (tab != "Calls") {
+                    run {
                         val missedSeen = remember(activity.resumeTick, recentCalls) { activity.missedSeenAt() }
                         val missedCount = remember(recentCalls, missedSeen) {
                             val dayAgo = System.currentTimeMillis() - 24L * 3600 * 1000
@@ -5578,24 +5591,79 @@ private fun CallerXApp(activity: MainActivity) {
                             else -> "offline"
                         }
                         val accentHex = webColorHex(MaterialTheme.colorScheme.primary)
-                        val webState = remember(recentCalls, contacts, photoByNumber, dark, statusW, balTextW, accentHex) {
-                            buildWebHomeState(recentCalls, contacts, photoByNumber, statusW, balTextW, dark, accentHex)
+                        val simOps = remember(activity.resumeTick) {
+                            val list = activity.simOperators()
+                            (list.getOrNull(0) ?: "") to (list.getOrNull(1) ?: "")
+                        }
+                        val blockedSnapshot = remember(activity.resumeTick, activity.blockedNumbers().size) {
+                            activity.blockedNumbers().toSet()
+                        }
+                        val webState = remember(
+                            recentCalls, contacts, photoByNumber, dark, statusW, balTextW, accentHex, simOps, blockedSnapshot
+                        ) {
+                            buildWebHomeState(
+                                recents = recentCalls,
+                                contacts = contacts,
+                                photos = photoByNumber,
+                                blockedOf = { n -> blockedSnapshot.contains(canonicalDigits(n)) || blockedSnapshot.contains(n) },
+                                routeFor = { n -> activity.defaultRouteFor(n).orEmpty() },
+                                status = statusW,
+                                balance = balTextW,
+                                dark = dark,
+                                accent = accentHex,
+                                sim1 = simOps.first,
+                                sim2 = simOps.second
+                            )
                         }
                         CallerXHomeWeb(
                             holder = webHomeHolder,
                             state = webState,
                             actions = WebHomeActions(
-                                call = { number, name -> requestCall(number, name) },
-                                navigate = { t -> tab = t; query = "" },
-                                dialer = { screen = "dialer" },
+                                callRoute = { number, name, route, setDefault ->
+                                    if (setDefault && route.isNotBlank()) activity.setDefaultRoute(number, route)
+                                    val clean = number.filter { it.isDigit() || it == '+' || it == '*' || it == '#' }
+                                    if (clean.isBlank()) activity.errorMessage = lx("Enter a phone number first.", "আগে একটি নম্বর লিখুন।")
+                                    else placeCall(route, clean, name.ifBlank { clean })
+                                },
+                                dialer = { prefill -> number = prefill; screen = "dialer" },
                                 sip = { screen = "sip" },
-                                settings = { tab = "Settings"; query = "" },
                                 favorites = { tab = "Favorites"; query = "" },
                                 balance = { activity.refreshSipBalance(activeAccW, force = true) },
                                 analytics = { analyticsReturnTo = "home"; screen = "analytics" },
-                                theme = { isDark -> dark = isDark; prefs.edit().putBoolean("dark", isDark).apply() }
+                                theme = { isDark -> dark = isDark; prefs.edit().putBoolean("dark", isDark).apply() },
+                                copy = { text ->
+                                    try {
+                                        val cm = context.getSystemService(android.content.Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
+                                        cm.setPrimaryClip(android.content.ClipData.newPlainText("CallerX", text))
+                                    } catch (_: Exception) { }
+                                },
+                                sms = { n -> activity.openSms(n) },
+                                block = { n, _, blocked -> activity.setBlocked(n, blocked); activity.resumeTick++ },
+                                deleteCall = { n, ts -> activity.deleteCallLogEntry(n, ts); activity.resumeTick++ },
+                                deleteHistory = { n -> activity.deleteCallLogNumber(n); activity.resumeTick++ },
+                                openApp = { app, n, email ->
+                                    try {
+                                        if (app == "contact") {
+                                            val i = android.content.Intent(android.provider.ContactsContract.Intents.Insert.ACTION)
+                                                .setType(android.provider.ContactsContract.RawContacts.CONTENT_TYPE)
+                                                .putExtra(android.provider.ContactsContract.Intents.Insert.PHONE, n)
+                                            if (email.isNotBlank() && email != n) i.putExtra(android.provider.ContactsContract.Intents.Insert.NAME, email)
+                                            context.startActivity(i)
+                                        } else {
+                                            val digits = n.filter { it.isDigit() }
+                                            val uri = when (app) {
+                                                "whatsapp" -> "https://wa.me/$digits"
+                                                "telegram" -> "https://t.me/+$digits"
+                                                else -> "mailto:$email"
+                                            }
+                                            context.startActivity(android.content.Intent(android.content.Intent.ACTION_VIEW, android.net.Uri.parse(uri)))
+                                        }
+                                    } catch (_: Exception) {
+                                        Toast.makeText(context, lx("That app is not installed.", "অ্যাপটি ইনস্টল নেই।"), Toast.LENGTH_SHORT).show()
+                                    }
+                                }
                             ),
-                            modifier = Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding()
+                            modifier = Modifier.fillMaxSize().statusBarsPadding()
                         )
                     } else {
                     /* Starred contacts — used by the search counter, the Favorites tab, Contacts and the Favorites Widget. */
@@ -6654,64 +6722,29 @@ private fun buildWebHomeState(
     recents: List<Person>,
     contacts: List<Person>,
     photos: Map<String, String>,
+    blockedOf: (String) -> Boolean,
+    routeFor: (String) -> String,
     status: String,
     balance: String,
     dark: Boolean,
-    accent: String = "#0087FF"
+    accent: String,
+    sim1: String,
+    sim2: String
 ): WebHomeState {
-    val contactByKey = HashMap<String, Person>()
-    contacts.forEach { c -> contactByKey[canonicalDigits(c.number)] = c }
-    fun photoFor(p: Person): String =
-        webPhotoOrEmpty(photos[canonicalDigits(p.number)] ?: p.photoUri)
-
-    val groups = LinkedHashSet<String>()
-    val calls = JSONArray()
-    var shown = 0
-    for (p in recents) {
-        if (shown >= 300) break
-        val key = canonicalDigits(p.number)
-        val contact = contactByKey[key]
-        val display = when {
-            p.name.isNotBlank() && p.name != p.number -> p.name
-            contact != null && contact.name.isNotBlank() -> contact.name
-            else -> p.number
-        }
-        val group = webDayGroup(p.ts)
-        groups.add(group)
-        val direction = when (p.callType) {
-            CallLog.Calls.MISSED_TYPE -> "missed"
-            CallLog.Calls.OUTGOING_TYPE -> "outgoing"
-            else -> "received"
-        }
-        val dirText = when (direction) {
-            "missed" -> lx("Missed", "মিসড")
-            "outgoing" -> lx("Outgoing", "প্রেরিত")
-            else -> lx("Incoming", "আগত")
-        }
-        val src = p.source.ifBlank { "SIP" }
-        val initial = display.find { it.isLetterOrDigit() }?.uppercase() ?: "#"
-        val (bg, fg) = webStyleFor(key.ifBlank { p.number })
-        val photo = photoFor(p)
-        calls.put(JSONObject().apply {
-            put("id", p.ts)
-            put("group", group)
-            put("name", webSafe(display))
-            put("number", p.number)
-            put("direction", direction)
-            put("label", "$dirText · $src")
-            put("time", if (p.ts > 0) java.text.SimpleDateFormat("h:mm a", java.util.Locale.US).format(java.util.Date(p.ts)) else "")
-            put("duration", webDuration(p.dur))
-            if (photo.isNotBlank()) put("photo", photo) else {
-                put("initial", initial)
-                put("bg", bg)
-                put("text", fg)
-            }
-        })
-        shown++
+    /* One contact record per number (saved contacts first, then numbers that only exist in the
+       call log), exactly in the shape the design's JS expects. */
+    val byKey = LinkedHashMap<String, Person>()
+    contacts.forEach { c ->
+        val k = canonicalDigits(c.number).ifBlank { c.number }
+        if (k.isNotBlank()) byKey[k] = c
+    }
+    recents.forEach { p ->
+        val k = canonicalDigits(p.number).ifBlank { p.number }
+        if (k.isNotBlank() && !byKey.containsKey(k)) byKey[k] = p
     }
 
-    /* Frequently called: numbers with at least two calls, most called first. */
-    val countByKey = LinkedHashMap<String, Int>()
+    /* Frequently called: at least two calls, most called first. */
+    val countByKey = HashMap<String, Int>()
     val newestByKey = HashMap<String, Person>()
     recents.forEach { p ->
         val k = canonicalDigits(p.number).ifBlank { p.number }
@@ -6720,33 +6753,72 @@ private fun buildWebHomeState(
         val cur = newestByKey[k]
         if (cur == null || p.ts > cur.ts) newestByKey[k] = p
     }
-    val frequent = JSONArray()
-    countByKey.entries.filter { it.value >= 2 }.sortedByDescending { it.value }.take(10).forEach { e ->
-        val base = contactByKey[e.key] ?: newestByKey[e.key] ?: return@forEach
-        val display = if (base.name.isNotBlank()) base.name else base.number
-        val initial = display.find { it.isLetterOrDigit() }?.uppercase() ?: "#"
-        val (bg, fg) = webStyleFor(e.key)
-        val photo = photoFor(base)
-        frequent.put(JSONObject().apply {
-            put("id", e.key.hashCode())
+    val frequentKeys = countByKey.entries.filter { it.value >= 2 }
+        .sortedByDescending { it.value }.take(10).map { it.key }.toSet()
+
+    val contactJson = JSONArray()
+    byKey.forEach { (key, person) ->
+        val display = when {
+            person.name.isNotBlank() && person.name != person.number -> person.name
+            else -> person.number
+        }
+        val photo = webPhotoOrEmpty(photos[key] ?: person.photoUri)
+        val (bg, fg) = webStyleFor(key)
+        val route = routeFor(person.number)
+        contactJson.put(JSONObject().apply {
+            put("id", key)
             put("name", webSafe(display))
-            put("fullNumber", base.number)
-            if (photo.isNotBlank()) put("photo", photo) else {
-                put("initial", initial)
-                put("bg", bg)
-                put("text", fg)
-            }
+            put("number", person.number)
+            put("email", "")
+            put("carrier", if (route.isNotBlank()) route else (person.source.ifBlank { "SIP" }))
+            put("initial", (display.find { it.isLetterOrDigit() }?.uppercase() ?: "#").toString())
+            put("bg", bg)
+            put("text", fg)
+            if (photo.isNotBlank()) put("photo", photo)
+            put("blocked", blockedOf(person.number))
+            if (route.isNotBlank()) put("defaultRoute", route)
+            put("frequent", key in frequentKeys)
         })
+    }
+
+    val groups = LinkedHashSet<String>()
+    val callsJson = JSONArray()
+    var shown = 0
+    recents.forEach { p ->
+        if (shown >= 300) return@forEach
+        val key = canonicalDigits(p.number).ifBlank { p.number }
+        val group = webDayGroup(p.ts)
+        groups.add(group)
+        val direction = when (p.callType) {
+            CallLog.Calls.MISSED_TYPE -> "missed"
+            CallLog.Calls.OUTGOING_TYPE -> "outgoing"
+            else -> "received"
+        }
+        val route = p.source.ifBlank { "SIP" }
+        callsJson.put(JSONObject().apply {
+            put("id", "${p.ts}-$shown")
+            put("contactId", key)
+            put("group", webDayGroup(p.ts))
+            put("direction", direction)
+            put("route", route)
+            put("time", if (p.ts > 0) java.text.SimpleDateFormat("h:mm a", java.util.Locale.US).format(java.util.Date(p.ts)) else "")
+            put("duration", webDuration(p.dur))
+            put("number", p.number)
+            put("ts", p.ts)
+        })
+        shown++
     }
 
     return WebHomeState(
         status = status,
         balance = balance,
-        callsJson = calls.toString(),
+        contactsJson = contactJson.toString(),
+        callsJson = callsJson.toString(),
         groupsJson = JSONArray(groups.toList()).toString(),
-        frequentJson = frequent.toString(),
         dark = dark,
-        accent = accent
+        accent = accent,
+        sim1Operator = sim1,
+        sim2Operator = sim2
     )
 }
 

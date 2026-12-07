@@ -3,29 +3,27 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
-    <title>CallerX - Modern SIP Dialer</title>
-    <!-- Bundled Inter + compiled Tailwind (the same design, offline) -->
+    <title>CallerX — Calls</title>
+    <!-- Bundled Inter + compiled Tailwind (same design, offline) -->
     <link rel="stylesheet" href="callerx-home.css">
     <style>
-        /* Base resets and scrollbar hiding */
+        /* Custom animations & native-feeling touch physics */
         * {
             -webkit-tap-highlight-color: transparent;
+            box-sizing: border-box;
         }
         body {
             font-family: 'Inter', system-ui, -apple-system, sans-serif;
+            overscroll-behavior-y: contain;
         }
-        .no-scrollbar::-webkit-scrollbar {
-            display: none;
-        }
-        .no-scrollbar {
-            -ms-overflow-style: none;
-            scrollbar-width: none;
-        }
+        .no-scrollbar::-webkit-scrollbar { display: none; }
+        .no-scrollbar { -ms-overflow-style: none; scrollbar-width: none; }
+        .tabular-nums { font-variant-numeric: tabular-nums; }
 
-        /* Animated Default Avatar Keyframes */
+        /* Animated Default Avatar */
         @keyframes avatarFloat {
             0%, 100% { transform: translateY(0px); }
-            50% { transform: translateY(-1.8px); }
+            50% { transform: translateY(-1.6px); }
         }
         @keyframes avatarBlink {
             0%, 46%, 50%, 100% { transform: scaleY(1); }
@@ -35,73 +33,89 @@
             0%, 100% { opacity: 0.65; transform: scale(1); }
             50% { opacity: 1; transform: scale(1.06); }
         }
-        .animate-avatar-float {
-            animation: avatarFloat 3.2s ease-in-out infinite;
-        }
-        .animate-avatar-blink {
-            transform-origin: center 17px;
-            animation: avatarBlink 4.2s infinite;
-        }
-        .animate-aura {
-            transform-origin: center;
-            animation: auraPulse 3.2s ease-in-out infinite;
-        }
+        .animate-avatar-float { animation: avatarFloat 3.2s ease-in-out infinite; }
+        .animate-avatar-blink { transform-origin: center 17px; animation: avatarBlink 4.2s infinite; }
+        .animate-aura { transform-origin: center; animation: auraPulse 3.2s ease-in-out infinite; }
 
-        /* SIP Status Light Glow Animations */
+        /* SIP Status Light Glow */
         @keyframes sipPulseGreen {
-            0% { box-shadow: 0 0 0 0 rgba(34, 197, 94, 0.65); }
-            70% { box-shadow: 0 0 0 5px rgba(34, 197, 94, 0); }
-            100% { box-shadow: 0 0 0 0 rgba(34, 197, 94, 0); }
+            0% { box-shadow: 0 0 0 0 rgba(16, 185, 129, 0.7); }
+            70% { box-shadow: 0 0 0 5px rgba(16, 185, 129, 0); }
+            100% { box-shadow: 0 0 0 0 rgba(16, 185, 129, 0); }
         }
-        @keyframes sipPulseYellow {
-            0% { box-shadow: 0 0 0 0 rgba(234, 179, 8, 0.65); }
-            70% { box-shadow: 0 0 0 5px rgba(234, 179, 8, 0); }
-            100% { box-shadow: 0 0 0 0 rgba(234, 179, 8, 0); }
+        @keyframes sipPulseAmber {
+            0% { box-shadow: 0 0 0 0 rgba(245, 158, 11, 0.65); }
+            70% { box-shadow: 0 0 0 5px rgba(245, 158, 11, 0); }
+            100% { box-shadow: 0 0 0 0 rgba(245, 158, 11, 0); }
         }
         @keyframes sipPulseRed {
             0% { box-shadow: 0 0 0 0 rgba(239, 68, 68, 0.65); }
             70% { box-shadow: 0 0 0 5px rgba(239, 68, 68, 0); }
             100% { box-shadow: 0 0 0 0 rgba(239, 68, 68, 0); }
         }
-        .sip-glow-online {
-            background-color: #22c55e;
-            animation: sipPulseGreen 2s infinite;
-        }
-        .sip-glow-offline {
-            background-color: #eab308;
-            animation: sipPulseYellow 2.4s infinite;
-        }
-        .sip-glow-none {
-            background-color: #ef4444;
-            animation: sipPulseRed 2.4s infinite;
-        }
+        .sip-glow-online { background-color: #10b981; animation: sipPulseGreen 2s infinite; }
+        .sip-glow-offline { background-color: #f59e0b; animation: sipPulseAmber 2.4s infinite; }
+        .sip-glow-none { background-color: #ef4444; animation: sipPulseRed 2.4s infinite; }
 
-        /* Smooth Sheet & Overlay Transitions */
+        /* Bottom Sheet Transitions */
         .sheet-backdrop {
             transition: opacity 0.25s ease;
         }
         .sheet-panel {
             transition: transform 0.3s cubic-bezier(0.22, 1, 0.36, 1);
+            will-change: transform;
+        }
+        .sheet-panel.dragging {
+            transition: none !important;
+        }
+
+        /* Swipe Row Physics */
+        .swipe-row-wrapper {
+            position: relative;
+            overflow: hidden;
+            transition: max-height 0.28s ease, opacity 0.24s ease;
+            max-height: 120px;
+        }
+        .swipe-row-wrapper.removing {
+            max-height: 0 !important;
+            opacity: 0;
+        }
+        .swipe-row-content {
+            position: relative;
+            z-index: 2;
+            touch-action: pan-y;
+            user-select: none;
+            will-change: transform;
+        }
+        .swipe-row-content.snapping {
+            transition: transform 0.26s cubic-bezier(0.22, 1, 0.36, 1);
+        }
+
+        /* Active Call Ripple */
+        @keyframes callRipple {
+            0% { transform: scale(0.95); opacity: 0.7; }
+            100% { transform: scale(1.65); opacity: 0; }
+        }
+        .call-ripple {
+            animation: callRipple 1.8s cubic-bezier(0.2, 0.8, 0.2, 1) infinite;
         }
     </style>
 </head>
-<body class="bg-slate-100 dark:bg-slate-950 text-slate-900 dark:text-slate-100 antialiased selection:bg-blue-100 dark:selection:bg-blue-900/40">
+<body class="bg-slate-100 dark:bg-[#050811] text-slate-900 dark:text-slate-100 antialiased selection:bg-blue-100 dark:selection:bg-blue-900/40">
 
-    <!-- Mobile App Shell (Centered on Desktop, Edge-to-Edge on Mobile) -->
-    <div id="app-shell" class="relative w-full sm:max-w-[412px] mx-auto min-h-screen sm:min-h-[844px] sm:max-h-[860px] sm:my-5 bg-white dark:bg-[#0f1115] sm:rounded-[34px] sm:shadow-[0_24px_60px_-15px_rgba(0,0,0,0.22)] sm:border sm:border-slate-200/80 dark:sm:border-slate-800/80 flex flex-col overflow-hidden">
+    <!-- Mobile App Shell (Calls-only, no bottom nav bar) -->
+    <div id="app-shell" class="relative w-full sm:max-w-[430px] mx-auto min-h-screen sm:h-[860px] sm:my-4 bg-white dark:bg-[#0B1120] sm:rounded-[34px] sm:shadow-[0_24px_64px_-15px_rgba(0,0,0,0.3)] sm:border sm:border-slate-200/80 dark:sm:border-slate-800/80 flex flex-col overflow-hidden">
 
         <!-- =========================================================
-             1. TOP UNIFIED SEARCH-BAR HEADER (Truecaller-inspired pill)
+             1. UNIFIED TOP SEARCH-BAR HEADER (TRUECALLER-STYLE)
              ========================================================= -->
-        <header class="sticky top-0 z-30 bg-white/95 dark:bg-[#0f1115]/95 backdrop-blur-md px-3.5 pt-3.5 pb-2.5">
-            <div id="unified-search-bar" class="relative flex items-center justify-between h-[52px] pl-1.5 pr-1.5 rounded-full bg-white dark:bg-[#191d24] border border-slate-200/90 dark:border-slate-700/70 shadow-[0_2px_12px_rgba(15,23,42,0.06)] dark:shadow-[0_2px_12px_rgba(0,0,0,0.35)] transition-all duration-200 focus-within:border-blue-500/70 focus-within:ring-2 focus-within:ring-blue-500/15">
+        <header class="sticky top-0 z-30 bg-white/95 dark:bg-[#0B1120]/95 backdrop-blur-md px-3.5 pt-3.5 pb-2.5">
+            <div id="unified-search-bar" class="relative flex items-center justify-between h-[52px] pl-1.5 pr-1.5 rounded-full bg-white dark:bg-[#151E32] border border-slate-200/90 dark:border-slate-700/80 shadow-[0_2px_12px_rgba(15,23,42,0.06)] dark:shadow-[0_4px_18px_rgba(0,0,0,0.4)] transition-all duration-200 focus-within:border-[#2563EB]/70 focus-within:ring-2 focus-within:ring-[#2563EB]/15">
 
-                <!-- LEFT: Profile Avatar + SIP Status Light -->
+                <!-- LEFT: User Profile Avatar + Glowing SIP Status Light -->
                 <button id="profile-trigger" type="button" aria-label="Profile and SIP Status" class="relative flex-shrink-0 w-10 h-10 rounded-full flex items-center justify-center focus:outline-none group">
-                    <!-- Subtle SIP Status Ring -->
                     <div id="avatar-ring" class="w-10 h-10 rounded-full p-[2px] ring-2 ring-emerald-500/35 dark:ring-emerald-400/40 transition-all duration-300 group-active:scale-95">
-                        <!-- Avatar Content Container (Animated SVG or Custom Photo) -->
-                        <div id="avatar-visual" class="w-full h-full rounded-full overflow-hidden bg-gradient-to-br from-blue-50 via-indigo-50 to-sky-100 dark:from-slate-800 dark:via-slate-800 dark:to-slate-700 flex items-center justify-center">
+                        <div class="w-full h-full rounded-full overflow-hidden bg-gradient-to-br from-blue-50 via-indigo-50 to-sky-100 dark:from-slate-800 dark:via-slate-800 dark:to-slate-700 flex items-center justify-center">
                             <!-- Default Animated SVG Avatar -->
                             <svg id="default-animated-avatar" viewBox="0 0 40 40" class="w-full h-full" fill="none" xmlns="http://www.w3.org/2000/svg">
                                 <defs>
@@ -110,54 +124,45 @@
                                         <stop offset="100%" stop-color="#6366f1" stop-opacity="0.25"/>
                                     </linearGradient>
                                     <linearGradient id="bodyGrad" x1="10" y1="26" x2="30" y2="40" gradientUnits="userSpaceOnUse">
-                                        <stop offset="0%" stop-color="#0284c7"/>
+                                        <stop offset="0%" stop-color="#2563EB"/>
                                         <stop offset="100%" stop-color="#4f46e5"/>
                                     </linearGradient>
                                 </defs>
-                                <!-- Soft pulsing aura -->
                                 <circle cx="20" cy="20" r="17" fill="url(#auraGrad)" class="animate-aura"/>
-                                <!-- Floating minimalist character -->
                                 <g class="animate-avatar-float">
-                                    <!-- Shoulders -->
                                     <path d="M9 36C9 29.8 13.8 26 20 26C26.2 26 31 29.8 31 36" fill="url(#bodyGrad)"/>
-                                    <!-- Head -->
                                     <circle cx="20" cy="17.5" r="7.2" fill="#fde6d2"/>
-                                    <!-- Hair cap -->
-                                    <path d="M12.8 16.5C13 12 16.2 9.8 20.2 9.8C24.2 9.8 27.1 12.2 27.2 16.5C25.5 14.7 23 13.8 20 13.8C17 13.8 14.5 14.7 12.8 16.5Z" fill="#1e293b"/>
-                                    <!-- Blinking eyes -->
+                                    <path d="M12.8 16.5C13 12 16.2 9.8 20.2 9.8C24.2 9.8 27.1 12.2 27.2 16.5C25.5 14.7 23 13.8 20 13.8C17 13.8 14.5 14.7 12.8 16.5Z" fill="#0f172a"/>
                                     <g class="animate-avatar-blink">
-                                        <circle cx="17.5" cy="17.5" r="1.05" fill="#1e293b"/>
-                                        <circle cx="22.5" cy="17.5" r="1.05" fill="#1e293b"/>
+                                        <circle cx="17.5" cy="17.5" r="1.05" fill="#0f172a"/>
+                                        <circle cx="22.5" cy="17.5" r="1.05" fill="#0f172a"/>
                                     </g>
-                                    <!-- Subtle smile -->
                                     <path d="M18.2 20.3C19.2 21.3 20.8 21.3 21.8 20.3" stroke="#b45309" stroke-width="1.1" stroke-linecap="round"/>
                                 </g>
                             </svg>
                             <!-- Custom Photo (hidden by default) -->
-                            <img id="custom-avatar-img" src="https://images.unsplash.com/photo-1535713875002-d1d0cf377fde?w=120&h=120&fit=crop" alt="User Profile" class="hidden w-full h-full object-cover" onerror="this.src='https://placehold.co/100x100/0284c7/ffffff?text=CX'">
+                            <img id="custom-avatar-img" src="https://images.unsplash.com/photo-1535713875002-d1d0cf377fde?w=120&h=120&fit=crop" alt="User Profile" class="hidden w-full h-full object-cover" onerror="this.src='https://placehold.co/100x100/2563EB/ffffff?text=CX'">
                         </div>
                     </div>
-
-                    <!-- Glowing SIP Status Indicator Light (Bottom-Right Edge) -->
-                    <span id="sip-status-dot" title="SIP Online" class="absolute bottom-0 right-0 w-3 h-3 rounded-full border-2 border-white dark:border-[#191d24] sip-glow-online transition-colors duration-300"></span>
+                    <!-- Glowing SIP Status Indicator Light -->
+                    <span id="sip-status-dot" title="SIP Online" class="absolute bottom-0 right-0 w-3 h-3 rounded-full border-2 border-white dark:border-[#151E32] sip-glow-online transition-colors duration-300"></span>
                 </button>
 
-                <!-- CENTER: Brand Name ("CallerX") OR Live Search Input -->
+                <!-- CENTER: Brand Name ("CallerX") OR Active Live Search -->
                 <div id="search-center-area" class="flex-1 mx-2 flex items-center justify-center min-w-0 cursor-text">
-                    <!-- Brand Display (Visible when not searching) -->
                     <div id="brand-display" class="flex items-center justify-center w-full py-1 select-none">
-                        <span class="text-[19px] font-extrabold tracking-tight text-slate-800 dark:text-white">
-                            Caller<span class="text-blue-600 dark:text-blue-400">X</span>
+                        <span class="font-display text-[19px] font-extrabold tracking-tight text-slate-900 dark:text-white">
+                            Caller<span class="text-[#2563EB] dark:text-blue-400">X</span>
                         </span>
                     </div>
-
-                    <!-- Live Search Input (Hidden until tapped) -->
                     <div id="search-input-wrap" class="hidden w-full flex items-center gap-1.5">
-                        <svg class="w-4 h-4 text-slate-400 flex-shrink-0" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
-                            <path stroke-linecap="round" stroke-linejoin="round" d="M21 21l-4.35-4.35m1.85-5.15a7 7 0 11-14 0 7 7 0 0114 0z"/>
-                        </svg>
-                        <input id="search-input" type="text" placeholder="Search name, number or T9" autocomplete="off" class="w-full bg-transparent text-[14px] text-slate-800 dark:text-slate-100 placeholder-slate-400 dark:placeholder-slate-500 focus:outline-none">
-                        <button id="clear-search-btn" type="button" class="hidden p-1 text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 rounded-full">
+                        <button id="search-back-btn" type="button" aria-label="Close search" class="p-1 text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 rounded-full flex-shrink-0">
+                            <svg class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="2.2" viewBox="0 0 24 24">
+                                <path stroke-linecap="round" stroke-linejoin="round" d="M15 19l-7-7 7-7"/>
+                            </svg>
+                        </button>
+                        <input id="search-input" type="text" placeholder="Search name, number or T9..." autocomplete="off" class="w-full bg-transparent text-[13.5px] text-slate-800 dark:text-slate-100 placeholder-slate-400 dark:placeholder-slate-500 focus:outline-none">
+                        <button id="clear-search-btn" type="button" aria-label="Clear search" class="hidden p-1 text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 rounded-full flex-shrink-0">
                             <svg class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="2.2" viewBox="0 0 24 24">
                                 <path stroke-linecap="round" stroke-linejoin="round" d="M6 18L18 6M6 6l12 12"/>
                             </svg>
@@ -165,19 +170,17 @@
                     </div>
                 </div>
 
-                <!-- RIGHT: Compact Balance Pill + 3-Dot Menu -->
+                <!-- RIGHT: Balance Pill + Top 3-Dot Menu -->
                 <div class="flex items-center gap-0.5 flex-shrink-0">
-                    <!-- Balance Pill -->
-                    <button id="balance-btn" type="button" class="flex items-center gap-1 px-2.5 py-1.5 rounded-full bg-sky-50 dark:bg-sky-950/50 border border-sky-200/70 dark:border-sky-800/60 text-sky-700 dark:text-sky-300 text-[11.5px] font-semibold tracking-tight hover:bg-sky-100 dark:hover:bg-sky-900/50 active:scale-95 transition-all">
-                        <svg class="w-3.5 h-3.5 text-sky-600 dark:text-sky-400 flex-shrink-0" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
+                    <button id="balance-btn" type="button" class="flex items-center gap-1 px-2.5 py-1.5 rounded-full bg-blue-50/90 dark:bg-blue-950/60 border border-blue-200/70 dark:border-blue-800/60 text-blue-700 dark:text-blue-300 text-[11.5px] font-semibold tracking-tight hover:bg-blue-100/80 dark:hover:bg-blue-900/50 active:scale-95 transition-all tabular-nums">
+                        <svg class="w-3.5 h-3.5 text-[#2563EB] dark:text-blue-400 flex-shrink-0" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
                             <path stroke-linecap="round" stroke-linejoin="round" d="M3 7.5A2.5 2.5 0 015.5 5h13A2.5 2.5 0 0121 7.5v9a2.5 2.5 0 01-2.5 2.5h-13A2.5 2.5 0 013 16.5v-9z"/>
                             <path stroke-linecap="round" stroke-linejoin="round" d="M16 12h.01M3 9h18"/>
                         </svg>
                         <span>37.46 BDT</span>
                     </button>
 
-                    <!-- 3-Dot Menu Button -->
-                    <button id="menu-btn" type="button" aria-label="More options" class="w-8 h-8 rounded-full flex items-center justify-center text-slate-500 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800 active:scale-90 transition-all">
+                    <button id="menu-btn" type="button" aria-label="App options" class="w-8 h-8 rounded-full flex items-center justify-center text-slate-500 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800 active:scale-90 transition-all">
                         <svg class="w-5 h-5" fill="currentColor" viewBox="0 0 24 24">
                             <circle cx="12" cy="5.5" r="1.7"/>
                             <circle cx="12" cy="12" r="1.7"/>
@@ -186,9 +189,9 @@
                     </button>
                 </div>
 
-                <!-- 3-Dot Dropdown Menu -->
-                <div id="more-menu" class="hidden absolute right-1 top-[58px] w-56 rounded-2xl bg-white dark:bg-[#1e232c] border border-slate-200/80 dark:border-slate-700/80 shadow-xl py-1.5 z-50 origin-top-right">
-                    <!-- Dark/Light Mode Toggle -->
+                <!-- Top 3-Dot Dropdown Menu -->
+                <div id="more-menu" class="hidden absolute right-1 top-[58px] w-60 rounded-2xl bg-white dark:bg-[#151E32] border border-slate-200/90 dark:border-slate-700/90 shadow-2xl py-1.5 z-50">
+                    <!-- Light / Dark Mode Toggle -->
                     <button id="theme-toggle-btn" type="button" class="w-full px-3.5 py-2.5 flex items-center justify-between text-[13.5px] font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800/70 transition-colors">
                         <span class="flex items-center gap-2.5">
                             <svg id="theme-icon-sun" class="hidden w-4 h-4 text-amber-500" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
@@ -199,224 +202,140 @@
                             </svg>
                             <span id="theme-toggle-label">Dark Mode</span>
                         </span>
-                        <span id="theme-pill" class="w-8 h-4.5 rounded-full bg-slate-200 dark:bg-blue-600 p-0.5 flex items-center transition-colors">
+                        <span class="w-8 h-[18px] rounded-full bg-slate-200 dark:bg-[#2563EB] p-0.5 flex items-center transition-colors">
                             <span class="w-3.5 h-3.5 rounded-full bg-white shadow transform dark:translate-x-3.5 transition-transform"></span>
                         </span>
                     </button>
 
-                    <!-- SIP Status Quick-Switch -->
-                    <button id="menu-sip-btn" type="button" class="w-full px-3.5 py-2.5 flex items-center justify-between text-[13.5px] font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800/70 transition-colors">
-                        <span class="flex items-center gap-2.5">
-                            <span id="menu-sip-dot" class="w-2.5 h-2.5 rounded-full bg-emerald-500"></span>
-                            <span>SIP Status</span>
-                        </span>
-                        <span id="menu-sip-text" class="text-[11.5px] font-semibold text-emerald-600 dark:text-emerald-400">Online</span>
-                    </button>
+                    <!-- SIP Status Quick Switcher -->
+                    <div class="px-3.5 pt-2 pb-1.5 border-t border-slate-100 dark:border-slate-800">
+                        <div class="text-[10.5px] font-bold uppercase tracking-wider text-slate-400 dark:text-slate-500 mb-1.5">SIP Status</div>
+                        <div class="grid grid-cols-3 gap-1">
+                            <button type="button" onclick="applySipStatus('online'); closeTopMenu();" class="menu-sip-chip py-1.5 rounded-lg text-[11px] font-semibold text-center transition-all" data-sip="online">Online</button>
+                            <button type="button" onclick="applySipStatus('offline'); closeTopMenu();" class="menu-sip-chip py-1.5 rounded-lg text-[11px] font-semibold text-center transition-all" data-sip="offline">Offline</button>
+                            <button type="button" onclick="applySipStatus('none'); closeTopMenu();" class="menu-sip-chip py-1.5 rounded-lg text-[11px] font-semibold text-center transition-all" data-sip="none">None</button>
+                        </div>
+                    </div>
 
-                    <div class="my-1 border-t border-slate-100 dark:border-slate-700/70"></div>
+                    <div class="my-1 border-t border-slate-100 dark:border-slate-800"></div>
 
-                    <!-- App Settings -->
-                    <button id="menu-settings-btn" type="button" class="w-full px-3.5 py-2.5 flex items-center gap-2.5 text-[13.5px] font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800/70 transition-colors">
+                    <!-- Reset Demo Data -->
+                    <button id="reset-demo-btn" type="button" class="w-full px-3.5 py-2.5 flex items-center gap-2.5 text-[13.5px] font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800/70 transition-colors">
                         <svg class="w-4 h-4 text-slate-500 dark:text-slate-400" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
-                            <path stroke-linecap="round" stroke-linejoin="round" d="M10.325 4.317c.426-1.756 2.924-1.756 3.35 0a1.724 1.724 0 002.573 1.066c1.543-.94 3.31.826 2.37 2.37a1.724 1.724 0 001.065 2.572c1.756.426 1.756 2.924 0 3.35a1.724 1.724 0 00-1.066 2.573c.94 1.543-.826 3.31-2.37 2.37a1.724 1.724 0 00-2.572 1.065c-.426 1.756-2.924 1.756-3.35 0a1.724 1.724 0 00-2.573-1.066c-1.543.94-3.31-.826-2.37-2.37a1.724 1.724 0 00-1.065-2.572c-1.756-.426-1.756-2.924 0-3.35a1.724 1.724 0 001.066-2.573c-.94-1.543.826-3.31 2.37-2.37.996.608 2.296.07 2.572-1.065z"/>
-                            <circle cx="12" cy="12" r="3"/>
+                            <path stroke-linecap="round" stroke-linejoin="round" d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15"/>
                         </svg>
-                        <span>App Settings</span>
+                        <span>Reset Demo Data</span>
                     </button>
                 </div>
             </div>
         </header>
 
         <!-- =========================================================
-             2. FILTER CHIPS ROW
+             2. FILTER CHIPS BAR
              ========================================================= -->
         <div class="px-3.5 pb-2.5 flex items-center justify-between gap-2 border-b border-slate-100 dark:border-slate-800/80">
             <div class="flex items-center gap-2 overflow-x-auto no-scrollbar py-0.5">
-                <button type="button" data-filter="all" class="filter-chip active flex items-center gap-1.5 px-3.5 py-1.5 rounded-full text-[12.5px] font-semibold whitespace-nowrap transition-all bg-blue-50 dark:bg-blue-500/20 text-blue-700 dark:text-blue-300 border border-blue-200/80 dark:border-blue-500/30">
-                    <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
-                        <path stroke-linecap="round" stroke-linejoin="round" d="M12 8v4l3 3m6-3a9 9 0 11-18 0 9 9 0 0118 0z"/>
-                    </svg>
+                <button type="button" data-filter="all" class="filter-chip flex items-center gap-1.5 px-3.5 py-1.5 rounded-full text-[12.5px] font-semibold whitespace-nowrap transition-all bg-blue-50 dark:bg-blue-500/20 text-[#2563EB] dark:text-blue-300 border border-blue-200/80 dark:border-blue-500/30">
                     <span>All</span>
                 </button>
-                <button type="button" data-filter="missed" class="filter-chip flex items-center gap-1.5 px-3.5 py-1.5 rounded-full text-[12.5px] font-medium whitespace-nowrap transition-all bg-white dark:bg-[#191d24] text-slate-600 dark:text-slate-300 border border-slate-200 dark:border-slate-700/80 hover:bg-slate-50 dark:hover:bg-slate-800">
-                    <svg class="w-3.5 h-3.5 text-rose-500" fill="none" stroke="currentColor" stroke-width="2.2" viewBox="0 0 24 24">
-                        <path stroke-linecap="round" stroke-linejoin="round" d="M3 10l6 6L21 4"/>
-                    </svg>
-                    <span>Missed · 165</span>
+                <button type="button" data-filter="missed" class="filter-chip flex items-center gap-1.5 px-3.5 py-1.5 rounded-full text-[12.5px] font-medium whitespace-nowrap transition-all bg-white dark:bg-[#151E32] text-slate-600 dark:text-slate-300 border border-slate-200 dark:border-slate-700/80 hover:bg-slate-50 dark:hover:bg-slate-800">
+                    <span class="w-1.5 h-1.5 rounded-full bg-rose-500"></span>
+                    <span>Missed · 12</span>
                 </button>
-                <button type="button" data-filter="received" class="filter-chip flex items-center gap-1.5 px-3.5 py-1.5 rounded-full text-[12.5px] font-medium whitespace-nowrap transition-all bg-white dark:bg-[#191d24] text-slate-600 dark:text-slate-300 border border-slate-200 dark:border-slate-700/80 hover:bg-slate-50 dark:hover:bg-slate-800">
-                    <svg class="w-3.5 h-3.5 text-emerald-500" fill="none" stroke="currentColor" stroke-width="2.2" viewBox="0 0 24 24">
-                        <path stroke-linecap="round" stroke-linejoin="round" d="M19 5L5 19m0 0h9m-9 0v-9"/>
-                    </svg>
+                <button type="button" data-filter="received" class="filter-chip flex items-center gap-1.5 px-3.5 py-1.5 rounded-full text-[12.5px] font-medium whitespace-nowrap transition-all bg-white dark:bg-[#151E32] text-slate-600 dark:text-slate-300 border border-slate-200 dark:border-slate-700/80 hover:bg-slate-50 dark:hover:bg-slate-800">
+                    <span class="w-1.5 h-1.5 rounded-full bg-emerald-500"></span>
                     <span>Received</span>
+                </button>
+                <button type="button" data-filter="outgoing" class="filter-chip flex items-center gap-1.5 px-3.5 py-1.5 rounded-full text-[12.5px] font-medium whitespace-nowrap transition-all bg-white dark:bg-[#151E32] text-slate-600 dark:text-slate-300 border border-slate-200 dark:border-slate-700/80 hover:bg-slate-50 dark:hover:bg-slate-800">
+                    <span class="w-1.5 h-1.5 rounded-full bg-sky-500"></span>
+                    <span>Outgoing</span>
                 </button>
             </div>
 
-            <div class="flex items-center gap-2 flex-shrink-0 pl-1">
-                <button id="analytics-btn" type="button" title="Call Analytics" class="p-1.5 rounded-lg text-sky-600 dark:text-sky-400 hover:bg-sky-50 dark:hover:bg-sky-950/40 active:scale-95 transition-all">
-                    <svg class="w-4 h-4" fill="currentColor" viewBox="0 0 24 24">
-                        <rect x="4" y="12" width="3.5" height="8" rx="1"/>
-                        <rect x="10.25" y="6" width="3.5" height="14" rx="1"/>
-                        <rect x="16.5" y="10" width="3.5" height="10" rx="1"/>
-                    </svg>
-                </button>
-                <button id="clear-filter-btn" type="button" class="text-[12.5px] font-semibold text-sky-600 dark:text-sky-400 hover:text-sky-700 dark:hover:text-sky-300 px-1">
-                    Clear
-                </button>
-            </div>
+            <button id="clear-filter-btn" type="button" class="hidden flex-shrink-0 text-[12.5px] font-semibold text-[#2563EB] dark:text-blue-400 hover:underline px-1.5 py-1">
+                Clear
+            </button>
         </div>
 
         <!-- =========================================================
-             MAIN SCROLLABLE CONTENT
+             MAIN SCROLLABLE CALLS CONTENT
              ========================================================= -->
         <main class="flex-1 overflow-y-auto no-scrollbar pb-24">
 
-            <!-- =========================================================
-                 3. FREQUENTLY CALLED SECTION (Clean - NO Call Counts)
-                 ========================================================= -->
-            <section id="frequently-called-section" class="pt-4 pb-3 border-b border-slate-100 dark:border-slate-800/70">
+            <!-- 3. FREQUENTLY CALLED (STRICTLY NO CALL COUNTS) -->
+            <section id="frequently-called-section" class="pt-4 pb-3.5 border-b border-slate-100 dark:border-slate-800/70">
                 <div class="px-4 mb-3 flex items-center justify-between">
-                    <h2 class="text-[13.5px] font-semibold text-slate-600 dark:text-slate-300 tracking-tight">Frequently called</h2>
-                    <button id="view-all-freq-btn" type="button" class="text-[12.5px] font-semibold text-blue-600 dark:text-blue-400 hover:underline">
+                    <h2 class="text-[13px] font-semibold text-slate-500 dark:text-slate-400 tracking-tight">Frequently called</h2>
+                    <button id="view-all-freq-btn" type="button" class="text-[12.5px] font-semibold text-[#2563EB] dark:text-blue-400 hover:underline">
                         View all
                     </button>
                 </div>
-
-                <!-- Horizontal Scrollable Contacts Row (No count badges, no "X calls" text) -->
-                <div id="freq-list" class="flex items-start gap-4 px-4 overflow-x-auto no-scrollbar pb-1">
+                <div id="freq-list" class="flex items-start gap-4 px-4 overflow-x-auto no-scrollbar pb-0.5">
                     <!-- Populated via JS -->
                 </div>
             </section>
 
-            <!-- =========================================================
-                 4. CALL HISTORY LIST (TODAY & YESTERDAY)
-                 ========================================================= -->
-            <section id="call-history-section" class="pt-3">
+            <!-- 4. CALL HISTORY LIST -->
+            <section id="call-history-section" class="pt-2">
                 <div id="call-log-container">
                     <!-- Populated via JS -->
                 </div>
-                <!-- Empty State (shown if search/filter yields no results) -->
-                <div id="empty-state" class="hidden py-14 px-6 text-center">
+
+                <!-- Empty State -->
+                <div id="empty-state" class="hidden py-16 px-6 text-center">
                     <div class="w-12 h-12 mx-auto mb-3 rounded-full bg-slate-100 dark:bg-slate-800 flex items-center justify-center text-slate-400">
                         <svg class="w-6 h-6" fill="none" stroke="currentColor" stroke-width="1.8" viewBox="0 0 24 24">
                             <path stroke-linecap="round" stroke-linejoin="round" d="M21 21l-4.35-4.35m1.85-5.15a7 7 0 11-14 0 7 7 0 0114 0z"/>
                         </svg>
                     </div>
-                    <p class="text-[14px] font-semibold text-slate-700 dark:text-slate-200">No matching calls found</p>
-                    <p class="text-[12.5px] text-slate-400 dark:text-slate-500 mt-1">Try a different name, number, or filter.</p>
+                    <p class="text-[14.5px] font-semibold text-slate-700 dark:text-slate-200">No calls found</p>
+                    <p class="text-[12.5px] text-slate-400 dark:text-slate-500 mt-1">Try adjusting your search or filter.</p>
                 </div>
             </section>
         </main>
 
         <!-- =========================================================
-             5. FLOATING DIALPAD ACTION BUTTON (FAB)
+             8. FLOATING DIALPAD ACTION BUTTON (NO BOTTOM NAV BAR)
              ========================================================= -->
-        <button id="dialpad-fab" type="button" aria-label="Open Dialpad" class="absolute right-4 bottom-[82px] z-30 w-14 h-14 rounded-2xl bg-gradient-to-br from-blue-600 to-sky-500 hover:from-blue-700 hover:to-sky-600 text-white shadow-[0_10px_24px_-4px_rgba(0,135,255,0.5)] flex items-center justify-center active:scale-90 transition-all duration-200">
+        <button id="dialpad-fab" type="button" aria-label="Open Dialpad" class="absolute right-5 bottom-6 z-30 w-14 h-14 rounded-2xl bg-[#2563EB] hover:bg-blue-700 text-white shadow-[0_10px_28px_-4px_rgba(37,99,235,0.55)] flex items-center justify-center active:scale-90 transition-all duration-200">
             <svg class="w-6 h-6" fill="currentColor" viewBox="0 0 24 24">
-                <circle cx="7" cy="5.5" r="1.6"/>
-                <circle cx="12" cy="5.5" r="1.6"/>
-                <circle cx="17" cy="5.5" r="1.6"/>
-                <circle cx="7" cy="10.5" r="1.6"/>
-                <circle cx="12" cy="10.5" r="1.6"/>
-                <circle cx="17" cy="10.5" r="1.6"/>
-                <circle cx="7" cy="15.5" r="1.6"/>
-                <circle cx="12" cy="15.5" r="1.6"/>
-                <circle cx="17" cy="15.5" r="1.6"/>
+                <circle cx="7" cy="5.5" r="1.6"/><circle cx="12" cy="5.5" r="1.6"/><circle cx="17" cy="5.5" r="1.6"/>
+                <circle cx="7" cy="10.5" r="1.6"/><circle cx="12" cy="10.5" r="1.6"/><circle cx="17" cy="10.5" r="1.6"/>
+                <circle cx="7" cy="15.5" r="1.6"/><circle cx="12" cy="15.5" r="1.6"/><circle cx="17" cy="15.5" r="1.6"/>
                 <circle cx="12" cy="20" r="1.6"/>
             </svg>
         </button>
 
         <!-- =========================================================
-             6. BOTTOM NAVIGATION BAR (Material 3 Style)
-             ========================================================= -->
-        <nav class="sticky bottom-0 z-30 bg-white/95 dark:bg-[#14171d]/95 backdrop-blur-md border-t border-slate-200/80 dark:border-slate-800/80 px-2 pt-2 pb-2.5">
-            <div class="grid grid-cols-5 items-center">
-                <!-- Calls (Active) -->
-                <button type="button" data-tab="Calls" class="nav-tab flex flex-col items-center gap-1 group">
-                    <div class="nav-pill w-14 h-7 rounded-full bg-blue-100 dark:bg-blue-500/20 text-blue-700 dark:text-blue-300 flex items-center justify-center transition-colors">
-                        <svg class="w-[18px] h-[18px]" fill="currentColor" viewBox="0 0 24 24">
-                            <path d="M6.62 10.79a15.05 15.05 0 006.59 6.59l2.2-2.2a1 1 0 011.01-.24c1.12.37 2.33.57 3.58.57a1 1 0 011 1V20a1 1 0 01-1 1C10.61 21 3 13.39 3 4a1 1 0 011-1h3.5a1 1 0 011 1c0 1.25.2 2.46.57 3.58a1 1 0 01-.25 1.01l-2.2 2.2z"/>
-                        </svg>
-                    </div>
-                    <span class="nav-label text-[11px] font-semibold text-blue-700 dark:text-blue-300">Calls</span>
-                </button>
-
-                <!-- Favorites -->
-                <button type="button" data-tab="Favorites" class="nav-tab flex flex-col items-center gap-1 group">
-                    <div class="nav-pill w-14 h-7 rounded-full text-slate-500 dark:text-slate-400 flex items-center justify-center transition-colors group-hover:bg-slate-100 dark:group-hover:bg-slate-800">
-                        <svg class="w-[18px] h-[18px]" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
-                            <path stroke-linecap="round" stroke-linejoin="round" d="M11.48 3.499a.562.562 0 011.04 0l2.125 5.111a.563.563 0 00.475.345l5.518.442c.499.04.701.663.321.988l-4.204 3.602a.563.563 0 00-.182.557l1.285 5.385a.562.562 0 01-.84.61l-4.725-2.885a.563.563 0 00-.586 0L6.982 20.54a.562.562 0 01-.84-.61l1.285-5.386a.562.562 0 00-.182-.557l-4.204-3.602a.563.563 0 01.321-.988l5.518-.442a.563.563 0 00.475-.345L11.48 3.5z"/>
-                        </svg>
-                    </div>
-                    <span class="nav-label text-[11px] font-medium text-slate-500 dark:text-slate-400">Favorites</span>
-                </button>
-
-                <!-- Contacts -->
-                <button type="button" data-tab="Contacts" class="nav-tab flex flex-col items-center gap-1 group">
-                    <div class="nav-pill w-14 h-7 rounded-full text-slate-500 dark:text-slate-400 flex items-center justify-center transition-colors group-hover:bg-slate-100 dark:group-hover:bg-slate-800">
-                        <svg class="w-[18px] h-[18px]" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
-                            <path stroke-linecap="round" stroke-linejoin="round" d="M15.75 6a3.75 3.75 0 11-7.5 0 3.75 3.75 0 017.5 0zM4.501 20.118a7.5 7.5 0 0114.998 0A17.933 17.933 0 0112 21.75c-2.676 0-5.216-.584-7.499-1.632z"/>
-                        </svg>
-                    </div>
-                    <span class="nav-label text-[11px] font-medium text-slate-500 dark:text-slate-400">Contacts</span>
-                </button>
-
-                <!-- Messages -->
-                <button type="button" data-tab="Messages" class="nav-tab flex flex-col items-center gap-1 group">
-                    <div class="nav-pill w-14 h-7 rounded-full text-slate-500 dark:text-slate-400 flex items-center justify-center transition-colors group-hover:bg-slate-100 dark:group-hover:bg-slate-800">
-                        <svg class="w-[18px] h-[18px]" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
-                            <path stroke-linecap="round" stroke-linejoin="round" d="M7.5 8.25h9m-9 3H12m-9.75 1.51c0 1.6 1.123 2.994 2.707 3.227 1.129.166 2.27.293 3.423.379.35.026.67.21.865.501L12 21l2.755-4.133a1.14 1.14 0 01.865-.501 48.172 48.172 0 003.423-.379c1.584-.233 2.707-1.626 2.707-3.228V6.741c0-1.602-1.123-2.995-2.707-3.228A48.394 48.394 0 0012 3c-2.392 0-4.744.175-7.043.513C3.373 3.746 2.25 5.14 2.25 6.741v6.018z"/>
-                        </svg>
-                    </div>
-                    <span class="nav-label text-[11px] font-medium text-slate-500 dark:text-slate-400">Messages</span>
-                </button>
-
-                <!-- Settings -->
-                <button type="button" data-tab="Settings" class="nav-tab flex flex-col items-center gap-1 group">
-                    <div class="nav-pill w-14 h-7 rounded-full text-slate-500 dark:text-slate-400 flex items-center justify-center transition-colors group-hover:bg-slate-100 dark:group-hover:bg-slate-800">
-                        <svg class="w-[18px] h-[18px]" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
-                            <path stroke-linecap="round" stroke-linejoin="round" d="M9.594 3.94c.09-.542.56-.94 1.11-.94h2.593c.55 0 1.02.398 1.11.94l.213 1.281c.063.374.313.686.645.87.074.04.147.083.22.127.324.196.72.257 1.075.124l1.217-.456a1.125 1.125 0 011.37.49l1.296 2.247a1.125 1.125 0 01-.26 1.431l-1.003.827c-.293.24-.438.613-.431.992a6.759 6.759 0 010 .255c-.007.378.138.75.43.99l1.005.828c.424.35.534.954.26 1.43l-1.298 2.247a1.125 1.125 0 01-1.369.491l-1.217-.456c-.355-.133-.75-.072-1.076.124a6.57 6.57 0 01-.22.128c-.331.183-.581.495-.644.869l-.213 1.28c-.09.543-.56.941-1.11.941h-2.594c-.55 0-1.02-.398-1.11-.94l-.213-1.281c-.062-.374-.312-.686-.644-.87a6.52 6.52 0 01-.22-.127c-.325-.196-.72-.257-1.076-.124l-1.217.456a1.125 1.125 0 01-1.369-.49l-1.297-2.247a1.125 1.125 0 01.26-1.431l1.004-.827c.292-.24.437-.613.43-.992a6.932 6.932 0 010-.255c.007-.378-.138-.75-.43-.99l-1.004-.828a1.125 1.125 0 01-.26-1.43l1.297-2.247a1.125 1.125 0 011.37-.491l1.216.456c.356.133.751.072 1.076-.124.072-.044.146-.087.22-.128.332-.183.582-.495.644-.869l.214-1.281z"/>
-                            <path stroke-linecap="round" stroke-linejoin="round" d="M15 12a3 3 0 11-6 0 3 3 0 016 0z"/>
-                        </svg>
-                    </div>
-                    <span class="nav-label text-[11px] font-medium text-slate-500 dark:text-slate-400">Settings</span>
-                </button>
-            </div>
-        </nav>
-
-        <!-- =========================================================
-             BOTTOM SHEET: PROFILE & SIP STATUS CONTROL
+             SHEET A: USER SIP STATUS & AVATAR POPOVER SHEET
              ========================================================= -->
         <div id="sip-sheet-overlay" class="hidden absolute inset-0 z-50 flex items-end">
-            <div id="sip-sheet-backdrop" class="sheet-backdrop absolute inset-0 bg-slate-900/45 backdrop-blur-[2px] opacity-0"></div>
-            <div id="sip-sheet-panel" class="sheet-panel relative w-full bg-white dark:bg-[#191d24] rounded-t-3xl p-5 pb-7 shadow-2xl translate-y-full border-t border-slate-200/70 dark:border-slate-700/70">
-                <!-- Drag handle -->
-                <div class="w-10 h-1 rounded-full bg-slate-300 dark:bg-slate-600 mx-auto mb-4"></div>
-
+            <div id="sip-sheet-backdrop" class="sheet-backdrop absolute inset-0 bg-slate-900/50 backdrop-blur-[2px] opacity-0"></div>
+            <div id="sip-sheet-panel" class="sheet-panel relative w-full bg-white dark:bg-[#151E32] rounded-t-[28px] p-5 pb-7 shadow-2xl translate-y-full border-t border-slate-200/70 dark:border-slate-700/80">
+                <div class="drag-handle-area -mt-2 pt-2 pb-4 cursor-grab active:cursor-grabbing">
+                    <div class="w-10 h-1 rounded-full bg-slate-300 dark:bg-slate-600 mx-auto"></div>
+                </div>
                 <div class="flex items-center justify-between mb-4">
                     <div>
-                        <h3 class="text-[16px] font-bold text-slate-900 dark:text-white">Profile & SIP Account</h3>
-                        <p class="text-[12px] text-slate-500 dark:text-slate-400">Preview SIP status light & avatar style</p>
+                        <h3 class="text-[16px] font-bold text-slate-900 dark:text-white">My Profile & SIP Status</h3>
+                        <p class="text-[12px] text-slate-500 dark:text-slate-400">Live SIP indicator & profile avatar</p>
                     </div>
                     <button id="close-sip-sheet" type="button" class="w-8 h-8 rounded-full bg-slate-100 dark:bg-slate-800 flex items-center justify-center text-slate-500 dark:text-slate-400">
-                        <svg class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="2.2" viewBox="0 0 24 24">
-                            <path stroke-linecap="round" stroke-linejoin="round" d="M6 18L18 6M6 6l12 12"/>
-                        </svg>
+                        <svg class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="2.2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M6 18L18 6M6 6l12 12"/></svg>
                     </button>
                 </div>
 
-                <!-- SIP Status Selector -->
-                <p class="text-[11.5px] font-semibold uppercase tracking-wider text-slate-400 dark:text-slate-500 mb-2">SIP Connection Status</p>
+                <p class="text-[11px] font-bold uppercase tracking-wider text-slate-400 dark:text-slate-500 mb-2">SIP Connection</p>
                 <div class="grid grid-cols-3 gap-2.5 mb-5">
                     <button type="button" data-sip="online" class="sip-option p-3 rounded-2xl border-2 border-emerald-500 bg-emerald-50/70 dark:bg-emerald-950/30 flex flex-col items-center gap-1.5 transition-all">
-                        <span class="w-3.5 h-3.5 rounded-full bg-emerald-500 shadow-[0_0_8px_rgba(34,197,94,0.8)]"></span>
+                        <span class="w-3.5 h-3.5 rounded-full bg-emerald-500 shadow-[0_0_8px_rgba(16,185,129,0.8)]"></span>
                         <span class="text-[12.5px] font-semibold text-slate-800 dark:text-slate-100">Online</span>
                         <span class="text-[10px] text-emerald-600 dark:text-emerald-400 font-medium">Green Light</span>
                     </button>
                     <button type="button" data-sip="offline" class="sip-option p-3 rounded-2xl border border-slate-200 dark:border-slate-700 bg-slate-50/60 dark:bg-slate-800/40 flex flex-col items-center gap-1.5 transition-all">
-                        <span class="w-3.5 h-3.5 rounded-full bg-amber-400 shadow-[0_0_8px_rgba(234,179,8,0.8)]"></span>
+                        <span class="w-3.5 h-3.5 rounded-full bg-amber-400 shadow-[0_0_8px_rgba(245,158,11,0.8)]"></span>
                         <span class="text-[12.5px] font-semibold text-slate-800 dark:text-slate-100">Offline</span>
-                        <span class="text-[10px] text-amber-600 dark:text-amber-400 font-medium">Yellow Light</span>
+                        <span class="text-[10px] text-amber-600 dark:text-amber-400 font-medium">Amber Light</span>
                     </button>
                     <button type="button" data-sip="none" class="sip-option p-3 rounded-2xl border border-slate-200 dark:border-slate-700 bg-slate-50/60 dark:bg-slate-800/40 flex flex-col items-center gap-1.5 transition-all">
                         <span class="w-3.5 h-3.5 rounded-full bg-rose-500 shadow-[0_0_8px_rgba(239,68,68,0.8)]"></span>
@@ -425,21 +344,20 @@
                     </button>
                 </div>
 
-                <!-- Avatar Mode Selector -->
-                <p class="text-[11.5px] font-semibold uppercase tracking-wider text-slate-400 dark:text-slate-500 mb-2">Profile Avatar</p>
+                <p class="text-[11px] font-bold uppercase tracking-wider text-slate-400 dark:text-slate-500 mb-2">Profile Avatar</p>
                 <div class="grid grid-cols-2 gap-2.5">
-                    <button type="button" data-avatar="animated" class="avatar-option px-3.5 py-3 rounded-2xl border-2 border-blue-500 bg-blue-50/60 dark:bg-blue-950/30 flex items-center gap-2.5 text-left transition-all">
-                        <div class="w-8 h-8 rounded-full bg-gradient-to-br from-sky-100 to-indigo-100 dark:from-slate-700 dark:to-slate-600 flex items-center justify-center flex-shrink-0 text-blue-600 dark:text-blue-300 text-xs font-bold">SVG</div>
+                    <button type="button" data-avatar="animated" class="avatar-option px-3.5 py-3 rounded-2xl border-2 border-[#2563EB] bg-blue-50/60 dark:bg-blue-950/30 flex items-center gap-2.5 text-left transition-all">
+                        <div class="w-8 h-8 rounded-full bg-gradient-to-br from-sky-100 to-indigo-100 dark:from-slate-700 dark:to-slate-600 flex items-center justify-center flex-shrink-0 text-[#2563EB] dark:text-blue-300 text-xs font-bold">SVG</div>
                         <div>
-                            <div class="text-[12.5px] font-semibold text-slate-800 dark:text-slate-100">Animated Default</div>
-                            <div class="text-[10.5px] text-slate-500 dark:text-slate-400">No photo set</div>
+                            <div class="text-[12.5px] font-semibold text-slate-800 dark:text-slate-100">Animated</div>
+                            <div class="text-[10.5px] text-slate-500 dark:text-slate-400">Default avatar</div>
                         </div>
                     </button>
                     <button type="button" data-avatar="photo" class="avatar-option px-3.5 py-3 rounded-2xl border border-slate-200 dark:border-slate-700 bg-slate-50/60 dark:bg-slate-800/40 flex items-center gap-2.5 text-left transition-all">
-                        <img src="https://images.unsplash.com/photo-1535713875002-d1d0cf377fde?w=80&h=80&fit=crop" alt="Sample" class="w-8 h-8 rounded-full object-cover flex-shrink-0" onerror="this.src='https://placehold.co/80x80/0284c7/ffffff?text=P'">
+                        <img src="https://images.unsplash.com/photo-1535713875002-d1d0cf377fde?w=80&h=80&fit=crop" alt="Sample" class="w-8 h-8 rounded-full object-cover flex-shrink-0" onerror="this.src='https://placehold.co/80x80/2563EB/ffffff?text=P'">
                         <div>
                             <div class="text-[12.5px] font-semibold text-slate-800 dark:text-slate-100">Custom Photo</div>
-                            <div class="text-[10.5px] text-slate-500 dark:text-slate-400">User uploaded</div>
+                            <div class="text-[10.5px] text-slate-500 dark:text-slate-400">User photo</div>
                         </div>
                     </button>
                 </div>
@@ -447,35 +365,237 @@
         </div>
 
         <!-- =========================================================
-             SLIDE-UP DIALPAD OVERLAY
+             5. CONTACT PROFILE SHEET (DRAG-DOWN TO DISMISS)
+             ========================================================= -->
+        <div id="contact-profile-overlay" class="hidden absolute inset-0 z-50 flex items-end">
+            <div id="contact-profile-backdrop" class="sheet-backdrop absolute inset-0 bg-slate-900/55 backdrop-blur-[2px] opacity-0"></div>
+            <div id="contact-profile-panel" class="sheet-panel relative w-full h-[86%] bg-white dark:bg-[#0B1120] rounded-t-[30px] shadow-2xl translate-y-full flex flex-col overflow-hidden border-t border-slate-200/80 dark:border-slate-800">
+                <!-- Drag Handle & Top Header (Draggable) -->
+                <div id="profile-drag-header" class="flex-shrink-0 pt-2.5 pb-2 px-4 border-b border-slate-100 dark:border-slate-800/80 cursor-grab active:cursor-grabbing select-none">
+                    <div class="w-10 h-1.5 rounded-full bg-slate-300 dark:bg-slate-700 mx-auto mb-2.5"></div>
+                    <div class="flex items-center justify-between">
+                        <span class="text-[13px] font-semibold text-slate-500 dark:text-slate-400">Contact Profile</span>
+                        <div class="flex items-center gap-1">
+                            <button id="profile-edit-toggle-btn" type="button" title="Edit Contact" class="w-8 h-8 rounded-full flex items-center justify-center text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 active:scale-90 transition-all">
+                                <svg class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
+                                    <path stroke-linecap="round" stroke-linejoin="round" d="M16.862 4.487l1.687-1.688a1.875 1.875 0 112.652 2.652L10.582 16.07a4.5 4.5 0 01-1.897 1.13L6 18l.8-2.685a4.5 4.5 0 011.13-1.897l8.932-8.931z"/>
+                                </svg>
+                            </button>
+                            <button id="close-profile-btn" type="button" aria-label="Close profile" class="w-8 h-8 rounded-full bg-slate-100 dark:bg-slate-800 flex items-center justify-center text-slate-500 dark:text-slate-400 hover:bg-slate-200 dark:hover:bg-slate-700 active:scale-90 transition-all">
+                                <svg class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="2.2" viewBox="0 0 24 24">
+                                    <path stroke-linecap="round" stroke-linejoin="round" d="M6 18L18 6M6 6l12 12"/>
+                                </svg>
+                            </button>
+                        </div>
+                    </div>
+                </div>
+
+                <!-- Scrollable Profile Body (Also supports pull-down when scrollTop === 0) -->
+                <div id="profile-body" class="flex-1 overflow-y-auto no-scrollbar px-4 pt-5 pb-8">
+                    <!-- Populated via JS -->
+                </div>
+            </div>
+        </div>
+
+        <!-- =========================================================
+             6. CALL LOG 3-DOT ACTION SHEET (DRAG-DOWN TO DISMISS)
+             ========================================================= -->
+        <div id="item-menu-overlay" class="hidden absolute inset-0 z-50 flex items-end">
+            <div id="item-menu-backdrop" class="sheet-backdrop absolute inset-0 bg-slate-900/50 backdrop-blur-[2px] opacity-0"></div>
+            <div id="item-menu-panel" class="sheet-panel relative w-full bg-white dark:bg-[#151E32] rounded-t-[28px] pt-2.5 pb-6 shadow-2xl translate-y-full border-t border-slate-200/70 dark:border-slate-700/80">
+                <div class="drag-handle-area pb-3 cursor-grab active:cursor-grabbing">
+                    <div class="w-10 h-1.5 rounded-full bg-slate-300 dark:bg-slate-600 mx-auto"></div>
+                </div>
+                <div id="item-menu-content" class="px-3">
+                    <!-- Populated via JS -->
+                </div>
+            </div>
+        </div>
+
+        <!-- =========================================================
+             7. REDESIGNED CALL METHOD SELECTOR (SLEEK BOTTOM SHEET)
+             ========================================================= -->
+        <div id="call-selector-overlay" class="hidden absolute inset-0 z-50 flex items-end">
+            <div id="call-selector-backdrop" class="sheet-backdrop absolute inset-0 bg-slate-900/55 backdrop-blur-[3px] opacity-0"></div>
+            <div id="call-selector-panel" class="sheet-panel relative w-full bg-white dark:bg-[#151E32] rounded-t-[30px] px-5 pt-2.5 pb-6 shadow-[0_-16px_50px_rgba(0,0,0,0.28)] translate-y-full border-t border-slate-200/80 dark:border-slate-700/80">
+                <!-- Drag Handle -->
+                <div class="drag-handle-area pb-4 cursor-grab active:cursor-grabbing">
+                    <div class="w-10 h-1.5 rounded-full bg-slate-300 dark:bg-slate-600 mx-auto"></div>
+                </div>
+
+                <!-- Header: Compact Avatar + Contact Name & Tabular Number -->
+                <div class="flex items-center gap-3.5 mb-5">
+                    <div id="selector-contact-avatar" class="flex-shrink-0"></div>
+                    <div class="min-w-0 flex-1">
+                        <p class="text-[11px] font-semibold uppercase tracking-wider text-slate-400 dark:text-slate-500">Choose calling line</p>
+                        <h3 id="selector-contact-name" class="text-[18px] font-bold text-slate-900 dark:text-white tracking-tight truncate leading-snug">Dialed number</h3>
+                        <p id="selector-contact-number" class="text-[13px] font-medium text-slate-500 dark:text-slate-400 tabular-nums">01411109007</p>
+                    </div>
+                </div>
+
+                <!-- 3 Sleek Route Cards -->
+                <div class="space-y-2.5 mb-5">
+                    <!-- 1. SIP (VoIP) -->
+                    <button id="route-sip-btn" type="button" class="group w-full flex items-center justify-between p-3.5 rounded-2xl bg-slate-50/90 dark:bg-[#0B1120]/70 border border-slate-200/90 dark:border-slate-700/80 hover:border-emerald-400/70 dark:hover:border-emerald-500/50 hover:bg-emerald-50/40 dark:hover:bg-emerald-950/25 active:scale-[0.985] transition-all">
+                        <div class="flex items-center gap-3.5 min-w-0">
+                            <div class="w-11 h-11 rounded-[14px] bg-gradient-to-br from-emerald-500 to-teal-600 text-white flex items-center justify-center flex-shrink-0 shadow-sm shadow-emerald-500/25">
+                                <svg class="w-[22px] h-[22px]" fill="none" stroke="currentColor" stroke-width="1.9" viewBox="0 0 24 24">
+                                    <circle cx="12" cy="12" r="9"/>
+                                    <path stroke-linecap="round" d="M3.6 9h16.8M3.6 15h16.8M12 3a13.5 13.5 0 010 18M12 3a13.5 13.5 0 000 18"/>
+                                </svg>
+                            </div>
+                            <div class="text-left min-w-0">
+                                <div class="flex items-center gap-2">
+                                    <span class="text-[15.5px] font-bold text-slate-900 dark:text-white">SIP</span>
+                                    <span id="selector-sip-badge" class="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-semibold bg-emerald-100 dark:bg-emerald-500/20 text-emerald-700 dark:text-emerald-300">
+                                        <span class="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-pulse"></span>
+                                        Online
+                                    </span>
+                                </div>
+                                <p class="text-[12px] text-slate-500 dark:text-slate-400 mt-0.5 tabular-nums">Balance: 37.46 BDT · HD Voice</p>
+                            </div>
+                        </div>
+                        <svg class="w-4 h-4 text-slate-400 group-hover:text-emerald-500 group-hover:translate-x-0.5 transition-all flex-shrink-0" fill="none" stroke="currentColor" stroke-width="2.4" viewBox="0 0 24 24">
+                            <path stroke-linecap="round" stroke-linejoin="round" d="M9 5l7 7-7 7"/>
+                        </svg>
+                    </button>
+
+                    <!-- 2. SIM 1 (Banglalink) -->
+                    <button id="route-sim1-btn" type="button" class="group w-full flex items-center justify-between p-3.5 rounded-2xl bg-slate-50/90 dark:bg-[#0B1120]/70 border border-slate-200/90 dark:border-slate-700/80 hover:border-blue-400/70 dark:hover:border-blue-500/50 hover:bg-blue-50/40 dark:hover:bg-blue-950/25 active:scale-[0.985] transition-all">
+                        <div class="flex items-center gap-3.5 min-w-0">
+                            <div class="w-11 h-11 rounded-[14px] bg-gradient-to-br from-[#2563EB] to-blue-600 text-white flex items-center justify-center flex-shrink-0 shadow-sm shadow-blue-500/25">
+                                <svg class="w-[22px] h-[22px]" fill="none" stroke="currentColor" stroke-width="1.9" viewBox="0 0 24 24">
+                                    <path stroke-linecap="round" stroke-linejoin="round" d="M7 3h7l5 5v11a2 2 0 01-2 2H7a2 2 0 01-2-2V5a2 2 0 012-2z"/>
+                                    <text x="12" y="16" text-anchor="middle" fill="currentColor" stroke="none" font-size="9.5" font-weight="800" font-family="Inter, sans-serif">1</text>
+                                </svg>
+                            </div>
+                            <div class="text-left min-w-0">
+                                <div class="flex items-center gap-2">
+                                    <span class="text-[15.5px] font-bold text-slate-900 dark:text-white">SIM 1</span>
+                                    <span class="px-2 py-0.5 rounded-full text-[11px] font-semibold bg-blue-100 dark:bg-blue-500/20 text-[#2563EB] dark:text-blue-300">Banglalink</span>
+                                </div>
+                                <p class="text-[12px] text-slate-500 dark:text-slate-400 mt-0.5">Mobile Network</p>
+                            </div>
+                        </div>
+                        <svg class="w-4 h-4 text-slate-400 group-hover:text-[#2563EB] group-hover:translate-x-0.5 transition-all flex-shrink-0" fill="none" stroke="currentColor" stroke-width="2.4" viewBox="0 0 24 24">
+                            <path stroke-linecap="round" stroke-linejoin="round" d="M9 5l7 7-7 7"/>
+                        </svg>
+                    </button>
+
+                    <!-- 3. SIM 2 (Robi) -->
+                    <button id="route-sim2-btn" type="button" class="group w-full flex items-center justify-between p-3.5 rounded-2xl bg-slate-50/90 dark:bg-[#0B1120]/70 border border-slate-200/90 dark:border-slate-700/80 hover:border-rose-400/70 dark:hover:border-rose-500/50 hover:bg-rose-50/40 dark:hover:bg-rose-950/25 active:scale-[0.985] transition-all">
+                        <div class="flex items-center gap-3.5 min-w-0">
+                            <div class="w-11 h-11 rounded-[14px] bg-gradient-to-br from-rose-500 to-red-600 text-white flex items-center justify-center flex-shrink-0 shadow-sm shadow-rose-500/25">
+                                <svg class="w-[22px] h-[22px]" fill="none" stroke="currentColor" stroke-width="1.9" viewBox="0 0 24 24">
+                                    <path stroke-linecap="round" stroke-linejoin="round" d="M7 3h7l5 5v11a2 2 0 01-2 2H7a2 2 0 01-2-2V5a2 2 0 012-2z"/>
+                                    <text x="12" y="16" text-anchor="middle" fill="currentColor" stroke="none" font-size="9.5" font-weight="800" font-family="Inter, sans-serif">2</text>
+                                </svg>
+                            </div>
+                            <div class="text-left min-w-0">
+                                <div class="flex items-center gap-2">
+                                    <span class="text-[15.5px] font-bold text-slate-900 dark:text-white">SIM 2</span>
+                                    <span class="px-2 py-0.5 rounded-full text-[11px] font-semibold bg-rose-100 dark:bg-rose-500/20 text-rose-700 dark:text-rose-300">Robi</span>
+                                </div>
+                                <p class="text-[12px] text-slate-500 dark:text-slate-400 mt-0.5">Mobile Network</p>
+                            </div>
+                        </div>
+                        <svg class="w-4 h-4 text-slate-400 group-hover:text-rose-500 group-hover:translate-x-0.5 transition-all flex-shrink-0" fill="none" stroke="currentColor" stroke-width="2.4" viewBox="0 0 24 24">
+                            <path stroke-linecap="round" stroke-linejoin="round" d="M9 5l7 7-7 7"/>
+                        </svg>
+                    </button>
+                </div>
+
+                <!-- Footer: Set Default Toggle + Cancel Pill -->
+                <div class="flex items-center justify-between pt-1">
+                    <label class="flex items-center gap-2.5 cursor-pointer select-none">
+                        <input id="selector-default-checkbox" type="checkbox" class="w-[18px] h-[18px] rounded-md border-slate-300 dark:border-slate-600 text-[#2563EB] focus:ring-[#2563EB] cursor-pointer accent-[#2563EB]">
+                        <span class="text-[13px] font-medium text-slate-600 dark:text-slate-300">Set default for this contact</span>
+                    </label>
+                    <button id="cancel-selector-btn" type="button" class="px-5 py-2 rounded-full bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 text-[13.5px] font-semibold hover:bg-slate-200/80 dark:hover:bg-slate-700 active:scale-95 transition-all">
+                        Cancel
+                    </button>
+                </div>
+            </div>
+        </div>
+
+        <!-- =========================================================
+             ACTIVE CALL OVERLAY
+             ========================================================= -->
+        <div id="calling-overlay" class="hidden absolute inset-0 z-[60] bg-gradient-to-b from-slate-900 via-[#0B1120] to-slate-950 text-white flex flex-col items-center justify-between py-14 px-6">
+            <div class="text-center mt-4">
+                <span id="calling-route-pill" class="inline-flex items-center gap-1.5 px-3.5 py-1 rounded-full bg-emerald-500/20 border border-emerald-400/30 text-emerald-300 text-[12px] font-semibold mb-4">
+                    <span class="w-2 h-2 rounded-full bg-emerald-400 animate-pulse"></span>
+                    Calling via SIP
+                </span>
+                <h2 id="calling-name" class="text-[26px] font-bold tracking-tight">Shuvo</h2>
+                <p id="calling-number" class="text-[15px] text-slate-400 mt-1 tabular-nums">01761566313</p>
+                <p id="calling-timer" class="text-[13.5px] text-emerald-400 font-medium mt-2 tabular-nums">Connecting...</p>
+            </div>
+
+            <div class="relative flex items-center justify-center">
+                <span class="absolute w-32 h-32 rounded-full border-2 border-emerald-400/40 call-ripple"></span>
+                <div id="calling-avatar" class="relative w-28 h-28 rounded-full bg-slate-800 border-2 border-slate-700 flex items-center justify-center text-[36px] font-bold overflow-hidden shadow-2xl">
+                    S
+                </div>
+            </div>
+
+            <div class="w-full max-w-[280px] flex flex-col items-center gap-8">
+                <div class="grid grid-cols-3 gap-6 w-full text-center text-[11.5px] text-slate-300">
+                    <button type="button" onclick="showToast('Microphone muted')" class="flex flex-col items-center gap-2">
+                        <span class="w-[52px] h-[52px] rounded-full bg-white/10 hover:bg-white/20 flex items-center justify-center transition-colors">
+                            <svg class="w-5 h-5" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M12 18.75a6 6 0 006-6v-1.5m-6 7.5a6 6 0 01-6-6v-1.5m6 7.5v3.75m-3.75 0h7.5M12 15.75a3 3 0 01-3-3V4.5a3 3 0 116 0v8.25a3 3 0 01-3 3z"/></svg>
+                        </span>
+                        Mute
+                    </button>
+                    <button type="button" onclick="showToast('Speaker toggled')" class="flex flex-col items-center gap-2">
+                        <span class="w-[52px] h-[52px] rounded-full bg-white/10 hover:bg-white/20 flex items-center justify-center transition-colors">
+                            <svg class="w-5 h-5" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M19.114 5.636a9 9 0 010 12.728M16.463 8.288a5.25 5.25 0 010 7.424M6.75 8.25l4.72-4.72a.75.75 0 011.28.53v15.88a.75.75 0 01-1.28.53l-4.72-4.72H4.51c-.88 0-1.704-.507-1.938-1.354A9.01 9.01 0 012.25 12c0-.83.112-1.633.322-2.396C2.806 8.756 3.63 8.25 4.51 8.25H6.75z"/></svg>
+                        </span>
+                        Speaker
+                    </button>
+                    <button type="button" onclick="showToast('Keypad opened')" class="flex flex-col items-center gap-2">
+                        <span class="w-[52px] h-[52px] rounded-full bg-white/10 hover:bg-white/20 flex items-center justify-center transition-colors">
+                            <svg class="w-5 h-5" fill="currentColor" viewBox="0 0 24 24"><circle cx="7" cy="6" r="1.5"/><circle cx="12" cy="6" r="1.5"/><circle cx="17" cy="6" r="1.5"/><circle cx="7" cy="11" r="1.5"/><circle cx="12" cy="11" r="1.5"/><circle cx="17" cy="11" r="1.5"/><circle cx="7" cy="16" r="1.5"/><circle cx="12" cy="16" r="1.5"/><circle cx="17" cy="16" r="1.5"/></svg>
+                        </span>
+                        Keypad
+                    </button>
+                </div>
+
+                <button id="end-call-btn" type="button" class="w-16 h-16 rounded-full bg-rose-500 hover:bg-rose-600 text-white shadow-xl shadow-rose-500/40 flex items-center justify-center active:scale-90 transition-all">
+                    <svg class="w-7 h-7 rotate-[135deg]" fill="currentColor" viewBox="0 0 24 24">
+                        <path d="M6.62 10.79a15.05 15.05 0 006.59 6.59l2.2-2.2a1 1 0 011.01-.24c1.12.37 2.33.57 3.58.57a1 1 0 011 1V20a1 1 0 01-1 1C10.61 21 3 13.39 3 4a1 1 0 011-1h3.5a1 1 0 011 1c0 1.25.2 2.46.57 3.58a1 1 0 01-.25 1.01l-2.2 2.2z"/>
+                    </svg>
+                </button>
+            </div>
+        </div>
+
+        <!-- =========================================================
+             COMPACT T9 DIALPAD OVERLAY (DRAG-DOWN TO DISMISS)
              ========================================================= -->
         <div id="dialpad-overlay" class="hidden absolute inset-0 z-50 flex items-end">
-            <div id="dialpad-backdrop" class="sheet-backdrop absolute inset-0 bg-slate-900/40 backdrop-blur-[2px] opacity-0"></div>
-            <div id="dialpad-panel" class="sheet-panel relative w-full bg-white dark:bg-[#161920] rounded-t-3xl px-5 pt-4 pb-6 shadow-2xl translate-y-full border-t border-slate-200/70 dark:border-slate-800">
-                <div class="w-10 h-1 rounded-full bg-slate-300 dark:bg-slate-700 mx-auto mb-3"></div>
+            <div id="dialpad-backdrop" class="sheet-backdrop absolute inset-0 bg-slate-900/45 backdrop-blur-[2px] opacity-0"></div>
+            <div id="dialpad-panel" class="sheet-panel relative w-full bg-white dark:bg-[#151E32] rounded-t-[28px] px-5 pt-2.5 pb-6 shadow-2xl translate-y-full border-t border-slate-200/70 dark:border-slate-700/80">
+                <div class="drag-handle-area pb-3 cursor-grab active:cursor-grabbing">
+                    <div class="w-10 h-1.5 rounded-full bg-slate-300 dark:bg-slate-600 mx-auto"></div>
+                </div>
 
-                <!-- Dialed Number Display -->
-                <div class="flex items-center justify-between h-12 px-2 mb-3 border-b border-slate-100 dark:border-slate-800">
-                    <span class="w-8"></span>
-                    <input id="dialpad-display" type="text" readonly value="" placeholder="Enter number" class="w-full text-center text-[24px] font-semibold tracking-wider bg-transparent text-slate-900 dark:text-white placeholder-slate-300 dark:placeholder-slate-600 focus:outline-none">
-                    <button id="dialpad-backspace" type="button" class="w-9 h-9 rounded-full flex items-center justify-center text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 active:scale-90">
+                <div class="flex items-center justify-between h-12 px-1 mb-3 border-b border-slate-100 dark:border-slate-800">
+                    <button id="dialpad-paste-btn" type="button" class="px-2 py-1 rounded-lg text-[11.5px] font-semibold text-[#2563EB] dark:text-blue-400 hover:bg-blue-50 dark:hover:bg-blue-950/50">
+                        Paste
+                    </button>
+                    <input id="dialpad-display" type="text" readonly value="" placeholder="Enter number" class="w-full text-center text-[22px] font-semibold tracking-wider tabular-nums bg-transparent text-slate-900 dark:text-white placeholder-slate-300 dark:placeholder-slate-600 focus:outline-none">
+                    <button id="dialpad-backspace" type="button" aria-label="Backspace" class="w-9 h-9 rounded-full flex items-center justify-center text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 active:scale-90">
                         <svg class="w-5 h-5" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
                             <path stroke-linecap="round" stroke-linejoin="round" d="M12 9.75L14.25 12m0 0l2.25 2.25M14.25 12l2.25-2.25M14.25 12L12 14.25m-2.58 4.92l-6.375-6.375a1.125 1.125 0 010-1.59L9.42 4.83c.211-.211.498-.33.796-.33H19.5a2.25 2.25 0 012.25 2.25v10.5a2.25 2.25 0 01-2.25 2.25h-9.284c-.298 0-.585-.119-.796-.33z"/>
                         </svg>
                     </button>
                 </div>
 
-                <!-- T9 Keys Grid -->
-                <div class="grid grid-cols-3 gap-2.5 mb-5" id="dialpad-keys">
-                    <!-- Populated cleanly via JS -->
-                </div>
+                <div class="grid grid-cols-3 gap-2.5 mb-5" id="dialpad-keys"></div>
 
-                <!-- Call & Close Row -->
                 <div class="flex items-center justify-center gap-6">
                     <button id="close-dialpad-btn" type="button" class="w-12 h-12 rounded-full bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 flex items-center justify-center active:scale-90 transition-transform">
-                        <svg class="w-5 h-5" fill="none" stroke="currentColor" stroke-width="2.2" viewBox="0 0 24 24">
-                            <path stroke-linecap="round" stroke-linejoin="round" d="M19 9l-7 7-7-7"/>
-                        </svg>
+                        <svg class="w-5 h-5" fill="none" stroke="currentColor" stroke-width="2.2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M19 9l-7 7-7-7"/></svg>
                     </button>
                     <button id="dialpad-call-btn" type="button" class="w-16 h-16 rounded-full bg-emerald-500 hover:bg-emerald-600 text-white shadow-lg shadow-emerald-500/35 flex items-center justify-center active:scale-90 transition-all">
                         <svg class="w-7 h-7" fill="currentColor" viewBox="0 0 24 24">
@@ -488,199 +608,219 @@
         </div>
 
         <!-- =========================================================
-             TOAST NOTIFICATION (Non-blocking feedback)
+             SNACKBAR TOAST (WITH OPTIONAL UNDO BUTTON)
              ========================================================= -->
-        <div id="toast" class="pointer-events-none fixed sm:absolute bottom-20 left-1/2 -translate-x-1/2 z-50 opacity-0 translate-y-3 transition-all duration-250">
-            <div id="toast-inner" class="px-4 py-2.5 rounded-full bg-slate-900/95 dark:bg-slate-100 text-white dark:text-slate-900 text-[12.5px] font-medium shadow-xl whitespace-nowrap flex items-center gap-2">
-                <span id="toast-text">Ready</span>
+        <div id="toast" class="pointer-events-none fixed sm:absolute bottom-6 left-1/2 -translate-x-1/2 z-[70] opacity-0 translate-y-3 transition-all duration-250 max-w-[90%]">
+            <div class="pointer-events-auto px-4 py-2.5 rounded-full bg-slate-900/95 dark:bg-slate-100 text-white dark:text-slate-900 text-[12.5px] font-medium shadow-2xl flex items-center gap-3">
+                <span id="toast-text" class="truncate">Ready</span>
+                <button id="toast-undo-btn" type="button" class="hidden text-sky-400 dark:text-[#2563EB] font-bold uppercase tracking-wide text-[11.5px] hover:underline flex-shrink-0">
+                    Undo
+                </button>
             </div>
         </div>
     </div>
 
     <script>
         /* =========================================================
-           DATA MODEL
+           INITIAL DEMO DATA (BANGLADESHI CONTACTS & CALL LOGS)
            ========================================================= */
-        const frequentlyCalled = [
-            { id: 1, name: '+88013404...', fullNumber: '+8801340499210', initial: '?', bg: 'bg-slate-200 dark:bg-slate-700', text: 'text-slate-600 dark:text-slate-200' },
-            { id: 2, name: 'Tushar Fr...', fullNumber: '01712345678', type: 'svg-friends' },
-            { id: 3, name: 'MOM', fullNumber: '01819001122', initial: 'M', bg: 'bg-indigo-100 dark:bg-indigo-900/50', text: 'text-indigo-700 dark:text-indigo-300' },
-            { id: 4, name: 'Shuvo', fullNumber: '01761566313', photo: 'https://images.unsplash.com/photo-1507003211169-0a1dd7228f2d?w=100&h=100&fit=crop' },
-            { id: 5, name: 'Rahat Vai', fullNumber: '01711223344', initial: 'R', bg: 'bg-amber-100 dark:bg-amber-900/40', text: 'text-amber-700 dark:text-amber-300' },
-            { id: 6, name: 'Jafor', fullNumber: '+8801761509597', initial: 'J', bg: 'bg-emerald-100 dark:bg-emerald-900/40', text: 'text-emerald-700 dark:text-emerald-300' },
-        ];
+        function getInitialContacts() {
+            return [
+                {
+                    id: 'c1',
+                    name: 'Dialed number',
+                    number: '01411109007',
+                    email: 'support.bd@gmail.com',
+                    carrier: 'Banglalink · SIP',
+                    initial: 'D',
+                    bg: 'bg-slate-200 dark:bg-slate-700',
+                    text: 'text-slate-700 dark:text-slate-200',
+                    blocked: false,
+                    defaultRoute: null,
+                    frequent: false
+                },
+                {
+                    id: 'c2',
+                    name: 'Shuvo',
+                    number: '01761566313',
+                    email: 'shuvo.dhaka@gmail.com',
+                    carrier: 'Grameenphone · SIP',
+                    photo: 'https://images.unsplash.com/photo-1507003211169-0a1dd7228f2d?w=120&h=120&fit=crop',
+                    blocked: false,
+                    defaultRoute: null,
+                    frequent: true
+                },
+                {
+                    id: 'c3',
+                    name: 'Tushar Fr...',
+                    number: '01712345678',
+                    email: 'tushar.ahmed@gmail.com',
+                    carrier: 'Robi · SIP',
+                    type: 'svg-friends',
+                    blocked: false,
+                    defaultRoute: null,
+                    frequent: true
+                },
+                {
+                    id: 'c4',
+                    name: 'MOM',
+                    number: '01819001122',
+                    email: 'mom.family@gmail.com',
+                    carrier: 'Robi · SIM 2',
+                    initial: 'M',
+                    bg: 'bg-indigo-100 dark:bg-indigo-900/50',
+                    text: 'text-indigo-700 dark:text-indigo-300',
+                    blocked: false,
+                    defaultRoute: 'SIM 2',
+                    frequent: true
+                },
+                {
+                    id: 'c5',
+                    name: 'Jafor Chowrasta',
+                    number: '+8801761509597',
+                    email: 'jafor.business@gmail.com',
+                    carrier: 'Grameenphone · SIP',
+                    initial: 'J',
+                    bg: 'bg-amber-100 dark:bg-amber-900/40',
+                    text: 'text-amber-700 dark:text-amber-300',
+                    blocked: false,
+                    defaultRoute: null,
+                    frequent: true
+                },
+                {
+                    id: 'c6',
+                    name: 'Rahat Vai',
+                    number: '01911223344',
+                    email: 'rahat.vai@gmail.com',
+                    carrier: 'Banglalink · SIM 1',
+                    initial: 'R',
+                    bg: 'bg-sky-100 dark:bg-sky-900/40',
+                    text: 'text-sky-700 dark:text-sky-300',
+                    blocked: false,
+                    defaultRoute: null,
+                    frequent: true
+                },
+                {
+                    id: 'c7',
+                    name: 'Tanha Islam',
+                    number: '01819283746',
+                    email: 'tanha.islam@gmail.com',
+                    carrier: 'Robi · SIM 2',
+                    initial: 'T',
+                    bg: 'bg-rose-100 dark:bg-rose-900/40',
+                    text: 'text-rose-700 dark:text-rose-300',
+                    blocked: false,
+                    defaultRoute: null,
+                    frequent: false
+                }
+            ];
+        }
 
-        const callLogs = [
-            {
-                id: 101,
-                group: 'TODAY',
-                name: 'Dialed number',
-                number: '01411109007',
-                direction: 'outgoing',
-                label: 'Outgoing · SIP',
-                time: '8:03 AM',
-                duration: '',
-                initial: 'D',
-                bg: 'bg-rose-100/90 dark:bg-rose-900/40',
-                text: 'text-rose-700 dark:text-rose-300'
-            },
-            {
-                id: 102,
-                group: 'YESTERDAY',
-                name: 'Shuvo',
-                number: '01761566313',
-                direction: 'outgoing',
-                label: 'Outgoing · SIP',
-                time: '11:21 PM',
-                duration: '57s',
-                photo: 'https://images.unsplash.com/photo-1507003211169-0a1dd7228f2d?w=100&h=100&fit=crop'
-            },
-            {
-                id: 103,
-                group: 'YESTERDAY',
-                name: 'Jafor Chowrasta',
-                number: '+8801761509597',
-                direction: 'outgoing',
-                label: 'Outgoing · SIP',
-                time: '11:11 PM',
-                duration: '',
-                initial: 'J',
-                bg: 'bg-amber-100/90 dark:bg-amber-900/40',
-                text: 'text-amber-700 dark:text-amber-300'
-            },
-            {
-                id: 104,
-                group: 'YESTERDAY',
-                name: 'Tanha Islam',
-                number: '01819283746',
-                direction: 'missed',
-                label: 'Missed · Yesterday',
-                time: '6:45 PM',
-                duration: '',
-                initial: 'T',
-                bg: 'bg-orange-100/90 dark:bg-orange-900/40',
-                text: 'text-orange-700 dark:text-orange-300'
-            },
-            {
-                id: 105,
-                group: 'YESTERDAY',
-                name: 'Rahat Vai Patuakhali',
-                number: '01711223344',
-                direction: 'received',
-                label: 'Incoming · Yesterday',
-                time: '2:18 PM',
-                duration: '2m 14s',
-                initial: 'R',
-                bg: 'bg-sky-100/90 dark:bg-sky-900/40',
-                text: 'text-sky-700 dark:text-sky-300'
-            }
-        ];
+        function getInitialCallLogs() {
+            return [
+                { id: 101, contactId: 'c1', group: 'TODAY', direction: 'outgoing', route: 'SIP', time: '8:03 AM', duration: '30s' },
+                { id: 102, contactId: 'c2', group: 'TODAY', direction: 'received', route: 'SIM 1', time: '7:42 AM', duration: '1m 14s' },
+                { id: 103, contactId: 'c6', group: 'TODAY', direction: 'missed', route: 'SIM 1', time: '7:10 AM', duration: '' },
+                { id: 104, contactId: 'c5', group: 'YESTERDAY', direction: 'outgoing', route: 'SIP', time: '11:11 PM', duration: '57s' },
+                { id: 105, contactId: 'c7', group: 'YESTERDAY', direction: 'missed', route: 'SIM 2', time: '6:45 PM', duration: '' },
+                { id: 106, contactId: 'c4', group: 'YESTERDAY', direction: 'received', route: 'SIM 2', time: '2:18 PM', duration: '4m 05s' },
+            ];
+        }
 
         /* =========================================================
-           STATE
+           APP STATE
            ========================================================= */
+        let contacts = getInitialContacts();
+        let callLogs = getInitialCallLogs();
         let activeFilter = 'all';
         let searchQuery = '';
         let currentSipStatus = 'online'; // 'online' | 'offline' | 'none'
-        let currentAvatarMode = 'animated'; // 'animated' | 'photo'
+        let currentAvatarMode = 'animated';
+        let currentProfileContactId = null;
+        let isProfileEditing = false;
+        let pendingCallContact = null;
+        let lastDeletedLog = null;
         let toastTimer = null;
+        let callInterval = null;
 
         /* =========================================================
-           DOM ELEMENTS
+           UTILITY HELPERS
            ========================================================= */
-        const freqListEl = document.getElementById('freq-list');
-        const callLogContainer = document.getElementById('call-log-container');
-        const emptyStateEl = document.getElementById('empty-state');
-        const freqSectionEl = document.getElementById('frequently-called-section');
+        function getContactById(id) {
+            return contacts.find(c => c.id === id) || contacts[0];
+        }
 
-        const searchCenterArea = document.getElementById('search-center-area');
-        const brandDisplay = document.getElementById('brand-display');
-        const searchInputWrap = document.getElementById('search-input-wrap');
-        const searchInput = document.getElementById('search-input');
-        const clearSearchBtn = document.getElementById('clear-search-btn');
+        function getRouteLabel(route) {
+            if (route === 'SIM 1') return 'SIM 1 · Banglalink';
+            if (route === 'SIM 2') return 'SIM 2 · Robi';
+            return 'SIP';
+        }
 
-        const menuBtn = document.getElementById('menu-btn');
-        const moreMenu = document.getElementById('more-menu');
-        const themeToggleBtn = document.getElementById('theme-toggle-btn');
-        const themeToggleLabel = document.getElementById('theme-toggle-label');
-        const themeIconSun = document.getElementById('theme-icon-sun');
-        const themeIconMoon = document.getElementById('theme-icon-moon');
-
-        const profileTrigger = document.getElementById('profile-trigger');
-        const sipStatusDot = document.getElementById('sip-status-dot');
-        const avatarRing = document.getElementById('avatar-ring');
-        const defaultAnimatedAvatar = document.getElementById('default-animated-avatar');
-        const customAvatarImg = document.getElementById('custom-avatar-img');
-        const menuSipDot = document.getElementById('menu-sip-dot');
-        const menuSipText = document.getElementById('menu-sip-text');
-
-        /* =========================================================
-           TOAST HELPER
-           ========================================================= */
-        function showToast(message) {
+        function showToast(message, undoCallback = null) {
             const toast = document.getElementById('toast');
             const toastText = document.getElementById('toast-text');
+            const undoBtn = document.getElementById('toast-undo-btn');
+
             toastText.textContent = message;
+            if (undoCallback) {
+                undoBtn.classList.remove('hidden');
+                undoBtn.onclick = () => {
+                    undoCallback();
+                    hideToast();
+                };
+            } else {
+                undoBtn.classList.add('hidden');
+                undoBtn.onclick = null;
+            }
+
             toast.classList.remove('opacity-0', 'translate-y-3');
             toast.classList.add('opacity-100', 'translate-y-0');
             clearTimeout(toastTimer);
-            toastTimer = setTimeout(() => {
-                toast.classList.remove('opacity-100', 'translate-y-0');
-                toast.classList.add('opacity-0', 'translate-y-3');
-            }, 2300);
+            toastTimer = setTimeout(hideToast, undoCallback ? 4200 : 2400);
         }
 
-        /* =========================================================
-           RENDER FREQUENTLY CALLED (Strictly NO call counts)
-           ========================================================= */
-        function renderFrequentlyCalled() {
-            const q = searchQuery.trim().toLowerCase();
-            const filtered = frequentlyCalled.filter(item =>
-                !q || item.name.toLowerCase().includes(q) || item.fullNumber.toLowerCase().includes(q)
-            );
+        function hideToast() {
+            const toast = document.getElementById('toast');
+            toast.classList.remove('opacity-100', 'translate-y-0');
+            toast.classList.add('opacity-0', 'translate-y-3');
+        }
 
-            if (filtered.length === 0) {
-                freqSectionEl.classList.add('hidden');
-                return;
+        function copyToClipboard(text) {
+            const ta = document.createElement('textarea');
+            ta.value = text;
+            ta.style.position = 'fixed';
+            ta.style.opacity = '0';
+            document.body.appendChild(ta);
+            ta.select();
+            try {
+                document.execCommand('copy');
+                showToast(`Copied: ${text}`);
+            } catch (e) {
+                showToast('Could not copy number');
             }
-            freqSectionEl.classList.remove('hidden');
-
-            freqListEl.innerHTML = filtered.map(contact => {
-                let avatarHTML = '';
-                if (contact.photo) {
-                    avatarHTML = `<img src="${contact.photo}" alt="${contact.name}" class="w-13 h-13 w-[52px] h-[52px] rounded-full object-cover ring-1 ring-slate-200 dark:ring-slate-700" onerror="this.src='https://placehold.co/100x100/0284c7/ffffff?text=${contact.name[0]}'">`;
-                } else if (contact.type === 'svg-friends') {
-                    avatarHTML = `
-                        <div class="w-[52px] h-[52px] rounded-full bg-slate-100 dark:bg-slate-800 ring-1 ring-slate-200/80 dark:ring-slate-700 flex items-center justify-center">
-                            <svg class="w-7 h-7 text-slate-700 dark:text-slate-200" fill="none" stroke="currentColor" stroke-width="1.7" viewBox="0 0 24 24">
-                                <path stroke-linecap="round" stroke-linejoin="round" d="M15 19.128a9.38 9.38 0 002.625.372 9.337 9.337 0 004.121-.952 4.125 4.125 0 00-7.533-2.493M15 19.128v-.003c0-1.113-.285-2.16-.786-3.07M15 19.128v.106A12.318 12.318 0 018.624 21c-2.331 0-4.512-.645-6.374-1.766l-.001-.109a6.375 6.375 0 0111.964-3.07M12 6.375a3.375 3.375 0 11-6.75 0 3.375 3.375 0 016.75 0zm8.25 2.25a2.625 2.625 0 11-5.25 0 2.625 2.625 0 015.25 0z"/>
-                            </svg>
-                        </div>
-                    `;
-                } else {
-                    avatarHTML = `
-                        <div class="w-[52px] h-[52px] rounded-full ${contact.bg} ${contact.text} flex items-center justify-center text-[18px] font-semibold">
-                            ${contact.initial}
-                        </div>
-                    `;
-                }
-
-                return `
-                    <button type="button" onclick="triggerCall('${contact.name}', '${contact.fullNumber}')" class="flex flex-col items-center w-[68px] flex-shrink-0 group focus:outline-none">
-                        <div class="transform group-active:scale-90 transition-transform duration-150">
-                            ${avatarHTML}
-                        </div>
-                        <span class="mt-2 text-[12px] font-medium text-slate-700 dark:text-slate-200 truncate w-full text-center">
-                            ${contact.name}
-                        </span>
-                    </button>
-                `;
-            }).join('');
+            document.body.removeChild(ta);
         }
 
-        /* =========================================================
-           RENDER CALL HISTORY LIST
-           ========================================================= */
+        function renderAvatarHTML(contact, sizeClass = 'w-11 h-11', textClass = 'text-[16px]') {
+            if (contact.photo) {
+                return `<img src="${contact.photo}" alt="${contact.name}" class="${sizeClass} rounded-full object-cover flex-shrink-0 ring-1 ring-slate-200 dark:ring-slate-700" onerror="this.src='https://placehold.co/100x100/2563EB/ffffff?text=${contact.name[0]}'">`;
+            }
+            if (contact.type === 'svg-friends') {
+                return `
+                    <div class="${sizeClass} rounded-full bg-slate-100 dark:bg-slate-800 ring-1 ring-slate-200/80 dark:ring-slate-700 flex items-center justify-center flex-shrink-0">
+                        <svg class="w-6 h-6 text-slate-700 dark:text-slate-200" fill="none" stroke="currentColor" stroke-width="1.7" viewBox="0 0 24 24">
+                            <path stroke-linecap="round" stroke-linejoin="round" d="M15 19.128a9.38 9.38 0 002.625.372 9.337 9.337 0 004.121-.952 4.125 4.125 0 00-7.533-2.493M15 19.128v-.003c0-1.113-.285-2.16-.786-3.07M15 19.128v.106A12.318 12.318 0 018.624 21c-2.331 0-4.512-.645-6.374-1.766l-.001-.109a6.375 6.375 0 0111.964-3.07M12 6.375a3.375 3.375 0 11-6.75 0 3.375 3.375 0 016.75 0zm8.25 2.25a2.625 2.625 0 11-5.25 0 2.625 2.625 0 015.25 0z"/>
+                        </svg>
+                    </div>
+                `;
+            }
+            return `
+                <div class="${sizeClass} rounded-full ${contact.bg || 'bg-slate-200 dark:bg-slate-700'} ${contact.text || 'text-slate-700 dark:text-slate-200'} flex items-center justify-center ${textClass} font-semibold flex-shrink-0">
+                    ${contact.initial || contact.name[0]}
+                </div>
+            `;
+        }
+
         function getDirectionIcon(direction) {
             if (direction === 'outgoing') {
                 return `<svg class="w-3.5 h-3.5 text-sky-500 flex-shrink-0" fill="none" stroke="currentColor" stroke-width="2.3" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M5 19L19 5m0 0h-9m9 0v9"/></svg>`;
@@ -691,26 +831,172 @@
             return `<svg class="w-3.5 h-3.5 text-emerald-500 flex-shrink-0" fill="none" stroke="currentColor" stroke-width="2.3" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M19 5L5 19m0 0h9m-9 0v-9"/></svg>`;
         }
 
-        function renderCallLogs() {
+        /* =========================================================
+           UNIVERSAL BOTTOM SHEET OPEN / CLOSE + DRAG-DOWN-TO-DISMISS
+           ========================================================= */
+        function openSheet(overlayId, backdropId, panelId) {
+            const overlay = document.getElementById(overlayId);
+            const backdrop = document.getElementById(backdropId);
+            const panel = document.getElementById(panelId);
+            panel.style.transform = '';
+            backdrop.style.opacity = '';
+            overlay.classList.remove('hidden');
+            requestAnimationFrame(() => {
+                backdrop.classList.remove('opacity-0');
+                panel.classList.remove('translate-y-full');
+            });
+        }
+
+        function closeSheet(overlayId, backdropId, panelId) {
+            const overlay = document.getElementById(overlayId);
+            const backdrop = document.getElementById(backdropId);
+            const panel = document.getElementById(panelId);
+            panel.classList.remove('dragging');
+            panel.style.transform = '';
+            backdrop.style.opacity = '';
+            backdrop.classList.add('opacity-0');
+            panel.classList.add('translate-y-full');
+            setTimeout(() => overlay.classList.add('hidden'), 280);
+        }
+
+        /**
+         * Enables smooth 1:1 pull/drag-down-to-dismiss on any bottom sheet.
+         * Supports both touch and mouse pointer events, plus scrollable body awareness (scrollTop === 0).
+         */
+        function enableDragToDismiss({ overlayId, backdropId, panelId, handleSelector, scrollBodyId = null }) {
+            const panel = document.getElementById(panelId);
+            const backdrop = document.getElementById(backdropId);
+            const scrollBody = scrollBodyId ? document.getElementById(scrollBodyId) : null;
+
+            let startY = 0;
+            let currentY = 0;
+            let startTime = 0;
+            let isDragging = false;
+            let startedFromScrollBody = false;
+
+            const onPointerDown = (clientY, target) => {
+                const isHandle = target.closest(handleSelector);
+                const isBodyAtTop = scrollBody && scrollBody.contains(target) && scrollBody.scrollTop <= 0;
+                if (!isHandle && !isBodyAtTop) return false;
+                if (target.closest('button, input, select, textarea, label')) return false;
+
+                startY = clientY;
+                currentY = 0;
+                startTime = Date.now();
+                isDragging = true;
+                startedFromScrollBody = Boolean(isBodyAtTop && !isHandle);
+                return true;
+            };
+
+            const onPointerMove = (clientY, e) => {
+                if (!isDragging) return;
+                const dy = clientY - startY;
+
+                // If user is scrolling up inside scrollBody, cancel sheet drag
+                if (startedFromScrollBody && dy < 0) {
+                    isDragging = false;
+                    return;
+                }
+
+                if (dy > 0) {
+                    if (e && e.cancelable) e.preventDefault();
+                    panel.classList.add('dragging');
+                    currentY = dy;
+                    panel.style.transform = `translateY(${dy}px)`;
+                    const progress = Math.min(1, dy / 340);
+                    backdrop.style.opacity = String(1 - progress * 0.85);
+                }
+            };
+
+            const onPointerEnd = () => {
+                if (!isDragging) return;
+                isDragging = false;
+                panel.classList.remove('dragging');
+
+                const elapsed = Math.max(1, Date.now() - startTime);
+                const velocity = currentY / elapsed; // px/ms
+
+                if (currentY > 100 || (currentY > 40 && velocity > 0.55)) {
+                    closeSheet(overlayId, backdropId, panelId);
+                } else {
+                    panel.style.transform = '';
+                    backdrop.style.opacity = '';
+                }
+                currentY = 0;
+            };
+
+            // Touch listeners
+            panel.addEventListener('touchstart', e => {
+                if (e.touches.length === 1) onPointerDown(e.touches[0].clientY, e.target);
+            }, { passive: true });
+            panel.addEventListener('touchmove', e => {
+                if (e.touches.length === 1) onPointerMove(e.touches[0].clientY, e);
+            }, { passive: false });
+            panel.addEventListener('touchend', onPointerEnd);
+            panel.addEventListener('touchcancel', onPointerEnd);
+
+            // Mouse listeners (for desktop testing)
+            panel.addEventListener('mousedown', e => {
+                if (!onPointerDown(e.clientY, e.target)) return;
+                const handleMove = ev => onPointerMove(ev.clientY, ev);
+                const handleUp = () => {
+                    onPointerEnd();
+                    window.removeEventListener('mousemove', handleMove);
+                    window.removeEventListener('mouseup', handleUp);
+                };
+                window.addEventListener('mousemove', handleMove);
+                window.addEventListener('mouseup', handleUp);
+            });
+        }
+
+        /* =========================================================
+           RENDER FREQUENTLY CALLED (STRICTLY NO CALL COUNTS)
+           ========================================================= */
+        function renderFrequentlyCalled() {
+            const freqListEl = document.getElementById('freq-list');
+            const freqSectionEl = document.getElementById('frequently-called-section');
             const q = searchQuery.trim().toLowerCase();
+
+            const filtered = contacts.filter(c => c.frequent && (!q || c.name.toLowerCase().includes(q) || c.number.toLowerCase().includes(q)));
+            if (filtered.length === 0) {
+                freqSectionEl.classList.add('hidden');
+                return;
+            }
+            freqSectionEl.classList.remove('hidden');
+
+            freqListEl.innerHTML = filtered.map(contact => `
+                <button type="button" onclick="openContactProfile('${contact.id}')" class="flex flex-col items-center w-[64px] flex-shrink-0 group focus:outline-none">
+                    <div class="transform group-active:scale-90 transition-transform duration-150">
+                        ${renderAvatarHTML(contact, 'w-[52px] h-[52px]', 'text-[18px]')}
+                    </div>
+                    <span class="mt-2 text-[12px] font-medium text-slate-700 dark:text-slate-200 truncate w-full text-center">
+                        ${contact.name}
+                    </span>
+                </button>
+            `).join('');
+        }
+
+        /* =========================================================
+           RENDER CALL LOG LIST WITH SWIPE-TO-CALL & SWIPE-TO-DELETE
+           ========================================================= */
+        function renderCallLogs() {
+            const container = document.getElementById('call-log-container');
+            const emptyState = document.getElementById('empty-state');
+            const q = searchQuery.trim().toLowerCase();
+
             const filtered = callLogs.filter(log => {
-                const matchesFilter =
-                    activeFilter === 'all' ||
-                    (activeFilter === 'missed' && log.direction === 'missed') ||
-                    (activeFilter === 'received' && log.direction === 'received');
-                const matchesSearch =
-                    !q ||
-                    log.name.toLowerCase().includes(q) ||
-                    log.number.toLowerCase().includes(q);
+                const contact = getContactById(log.contactId);
+                const matchesFilter = activeFilter === 'all' || log.direction === activeFilter;
+                const matchesSearch = !q || contact.name.toLowerCase().includes(q) || contact.number.toLowerCase().includes(q);
                 return matchesFilter && matchesSearch;
             });
 
             if (filtered.length === 0) {
-                callLogContainer.innerHTML = '';
-                emptyStateEl.classList.remove('hidden');
+                container.innerHTML = '';
+                emptyState.classList.remove('hidden');
                 return;
             }
-            emptyStateEl.classList.add('hidden');
+            emptyState.classList.add('hidden');
 
             const groups = (window.CX_GROUPS && window.CX_GROUPS.length) ? window.CX_GROUPS : ['TODAY', 'YESTERDAY'];
             let html = '';
@@ -726,45 +1012,64 @@
                         </div>
                         <div class="divide-y divide-slate-100/90 dark:divide-slate-800/60">
                             ${items.map(log => {
-                                const avatar = log.photo
-                                    ? `<img src="${log.photo}" alt="${log.name}" class="w-11 h-11 rounded-full object-cover flex-shrink-0" onerror="this.src='https://placehold.co/100x100/0284c7/ffffff?text=${log.name[0]}'">`
-                                    : `<div class="w-11 h-11 rounded-full ${log.bg} ${log.text} flex items-center justify-center text-[16px] font-semibold flex-shrink-0">${log.initial}</div>`;
-
+                                const contact = getContactById(log.contactId);
+                                const typeLabel = log.direction === 'outgoing' ? 'Outgoing' : (log.direction === 'missed' ? 'Missed' : 'Incoming');
                                 return `
-                                    <div class="px-4 py-3 flex items-center justify-between gap-3 hover:bg-slate-50/90 dark:hover:bg-slate-800/40 transition-colors">
-                                        <div class="flex items-center gap-3.5 min-w-0 flex-1">
-                                            ${avatar}
-                                            <div class="min-w-0 flex-1">
-                                                <div class="text-[14.5px] font-semibold text-slate-900 dark:text-slate-100 truncate">
-                                                    ${log.name}
-                                                </div>
-                                                <div class="flex items-center gap-1.5 mt-0.5 text-[12.5px] ${log.direction === 'missed' ? 'text-rose-500 dark:text-rose-400 font-medium' : 'text-slate-500 dark:text-slate-400'}">
-                                                    ${getDirectionIcon(log.direction)}
-                                                    <span class="truncate">${log.label}</span>
-                                                </div>
-                                                <div class="text-[11.5px] text-slate-400 dark:text-slate-500 mt-0.5 tracking-tight">
-                                                    ${log.number}
-                                                </div>
+                                    <div class="swipe-row-wrapper" data-log-id="${log.id}" data-contact-id="${contact.id}">
+                                        <!-- Swipe Background Actions -->
+                                        <div class="absolute inset-0 flex items-center justify-between">
+                                            <div class="flex items-center gap-2 pl-5 w-1/2 h-full bg-emerald-500 text-white font-semibold text-[13.5px]">
+                                                <svg class="w-5 h-5" fill="currentColor" viewBox="0 0 24 24"><path d="M6.62 10.79a15.05 15.05 0 006.59 6.59l2.2-2.2a1 1 0 011.01-.24c1.12.37 2.33.57 3.58.57a1 1 0 011 1V20a1 1 0 01-1 1C10.61 21 3 13.39 3 4a1 1 0 011-1h3.5a1 1 0 011 1c0 1.25.2 2.46.57 3.58a1 1 0 01-.25 1.01l-2.2 2.2z"/></svg>
+                                                <span>Call</span>
+                                            </div>
+                                            <div class="flex items-center justify-end gap-2 pr-5 w-1/2 h-full bg-rose-500 text-white font-semibold text-[13.5px]">
+                                                <span>Delete</span>
+                                                <svg class="w-5 h-5" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16"/></svg>
                                             </div>
                                         </div>
 
-                                        <div class="flex items-center gap-2 flex-shrink-0">
-                                            <div class="text-right mr-1">
-                                                <div class="text-[11.5px] font-medium text-slate-400 dark:text-slate-500">${log.time}</div>
-                                                ${log.duration ? `<div class="text-[11px] font-semibold text-slate-600 dark:text-slate-300 mt-0.5">${log.duration}</div>` : ''}
+                                        <!-- Foreground Row Content -->
+                                        <div class="swipe-row-content bg-white dark:bg-[#0B1120] px-4 py-3 flex items-center justify-between gap-2.5 hover:bg-slate-50/90 dark:hover:bg-[#151E32]/60">
+                                            <div class="flex items-center gap-3.5 min-w-0 flex-1">
+                                                <!-- Avatar -> Opens Contact Profile Sheet -->
+                                                <button type="button" onclick="openContactProfile('${contact.id}')" class="relative focus:outline-none active:scale-90 transition-transform" aria-label="View ${contact.name} profile">
+                                                    ${renderAvatarHTML(contact, 'w-11 h-11', 'text-[16px]')}
+                                                    ${contact.blocked ? `<span class="absolute -bottom-0.5 -right-0.5 w-4 h-4 rounded-full bg-rose-500 text-white flex items-center justify-center text-[9px] font-bold border border-white dark:border-[#0B1120]">!</span>` : ''}
+                                                </button>
+
+                                                <div class="min-w-0 flex-1 cursor-pointer" onclick="openContactProfile('${contact.id}')">
+                                                    <div class="flex items-center gap-1.5">
+                                                        <span class="text-[14.5px] font-semibold text-slate-900 dark:text-slate-100 truncate">${contact.name}</span>
+                                                        ${contact.defaultRoute ? `<span class="px-1.5 py-0.5 rounded text-[9.5px] font-bold bg-blue-50 dark:bg-blue-500/20 text-[#2563EB] dark:text-blue-300 flex-shrink-0">${contact.defaultRoute}</span>` : ''}
+                                                    </div>
+                                                    <div class="flex items-center gap-1.5 mt-0.5 text-[12.5px] ${log.direction === 'missed' ? 'text-rose-500 dark:text-rose-400 font-medium' : 'text-slate-500 dark:text-slate-400'}">
+                                                        ${getDirectionIcon(log.direction)}
+                                                        <span class="truncate">${typeLabel} · ${log.route}</span>
+                                                    </div>
+                                                    <div class="text-[11.5px] text-slate-400 dark:text-slate-500 mt-0.5 tabular-nums">
+                                                        ${contact.number}
+                                                    </div>
+                                                </div>
                                             </div>
-                                            <button type="button" onclick="triggerCall('${log.name}', '${log.number}')" aria-label="Call ${log.name}" class="w-9 h-9 rounded-full flex items-center justify-center text-sky-600 dark:text-sky-400 hover:bg-sky-50 dark:hover:bg-sky-950/50 active:scale-90 transition-all">
-                                                <svg class="w-[18px] h-[18px]" fill="currentColor" viewBox="0 0 24 24">
-                                                    <path d="M6.62 10.79a15.05 15.05 0 006.59 6.59l2.2-2.2a1 1 0 011.01-.24c1.12.37 2.33.57 3.58.57a1 1 0 011 1V20a1 1 0 01-1 1C10.61 21 3 13.39 3 4a1 1 0 011-1h3.5a1 1 0 011 1c0 1.25.2 2.46.57 3.58a1 1 0 01-.25 1.01l-2.2 2.2z"/>
-                                                </svg>
-                                            </button>
-                                            <button type="button" onclick="showToast('Options for ${log.name}')" aria-label="More options" class="w-7 h-8 rounded-full flex items-center justify-center text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors">
-                                                <svg class="w-4 h-4" fill="currentColor" viewBox="0 0 24 24">
-                                                    <circle cx="12" cy="5.5" r="1.7"/>
-                                                    <circle cx="12" cy="12" r="1.7"/>
-                                                    <circle cx="12" cy="18.5" r="1.7"/>
-                                                </svg>
-                                            </button>
+
+                                            <div class="flex items-center gap-1 flex-shrink-0">
+                                                <div class="text-right mr-1">
+                                                    <div class="text-[11.5px] font-medium text-slate-400 dark:text-slate-500 tabular-nums">${log.time}</div>
+                                                    ${log.duration ? `<div class="text-[11px] font-semibold text-slate-600 dark:text-slate-300 mt-0.5 tabular-nums">${log.duration}</div>` : ''}
+                                                </div>
+                                                <!-- Call Icon Button -->
+                                                <button type="button" onclick="initiateCallFlow('${contact.id}', false)" aria-label="Call ${contact.name}" class="w-9 h-9 rounded-full flex items-center justify-center text-[#2563EB] dark:text-blue-400 hover:bg-blue-50 dark:hover:bg-blue-950/50 active:scale-90 transition-all">
+                                                    <svg class="w-[18px] h-[18px]" fill="currentColor" viewBox="0 0 24 24">
+                                                        <path d="M6.62 10.79a15.05 15.05 0 006.59 6.59l2.2-2.2a1 1 0 011.01-.24c1.12.37 2.33.57 3.58.57a1 1 0 011 1V20a1 1 0 01-1 1C10.61 21 3 13.39 3 4a1 1 0 011-1h3.5a1 1 0 011 1c0 1.25.2 2.46.57 3.58a1 1 0 01-.25 1.01l-2.2 2.2z"/>
+                                                    </svg>
+                                                </button>
+                                                <!-- 3-Dot Action Sheet Trigger -->
+                                                <button type="button" onclick="openItemMenu(${log.id})" aria-label="More options" class="w-8 h-8 rounded-full flex items-center justify-center text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 active:scale-90 transition-all">
+                                                    <svg class="w-4 h-4" fill="currentColor" viewBox="0 0 24 24">
+                                                        <circle cx="12" cy="5.5" r="1.7"/><circle cx="12" cy="12" r="1.7"/><circle cx="12" cy="18.5" r="1.7"/>
+                                                    </svg>
+                                                </button>
+                                            </div>
                                         </div>
                                     </div>
                                 `;
@@ -774,325 +1079,668 @@
                 `;
             });
 
-            callLogContainer.innerHTML = html;
-        }
-
-        function triggerCall(name, number) {
-            const statusText = currentSipStatus === 'online' ? 'Calling via SIP' : (currentSipStatus === 'offline' ? 'SIP Offline · Using GSM' : 'No SIP · Using GSM');
-            showToast(`${statusText}: ${name} (${number})`);
+            container.innerHTML = html;
+            attachSwipeHandlers();
         }
 
         /* =========================================================
-           UNIFIED SEARCH BAR INTERACTION
+           SWIPE GESTURE ENGINE (TOUCH + MOUSE DRAG)
            ========================================================= */
+        function attachSwipeHandlers() {
+            const wrappers = document.querySelectorAll('.swipe-row-wrapper');
+            const THRESHOLD = 85;
+
+            wrappers.forEach(wrapper => {
+                const content = wrapper.querySelector('.swipe-row-content');
+                const logId = Number(wrapper.dataset.logId);
+                const contactId = wrapper.dataset.contactId;
+
+                let startX = 0, startY = 0, currentX = 0;
+                let isDragging = false, isHorizontal = null;
+
+                const onStart = (clientX, clientY) => {
+                    startX = clientX;
+                    startY = clientY;
+                    currentX = 0;
+                    isDragging = true;
+                    isHorizontal = null;
+                    content.classList.remove('snapping');
+                };
+
+                const onMove = (clientX, clientY, e) => {
+                    if (!isDragging) return;
+                    const dx = clientX - startX;
+                    const dy = clientY - startY;
+
+                    if (isHorizontal === null && (Math.abs(dx) > 8 || Math.abs(dy) > 8)) {
+                        isHorizontal = Math.abs(dx) > Math.abs(dy);
+                    }
+                    if (!isHorizontal) return;
+                    if (e && e.cancelable) e.preventDefault();
+
+                    currentX = Math.max(-140, Math.min(140, dx));
+                    content.style.transform = `translateX(${currentX}px)`;
+                };
+
+                const onEnd = () => {
+                    if (!isDragging) return;
+                    isDragging = false;
+                    content.classList.add('snapping');
+
+                    if (currentX >= THRESHOLD) {
+                        content.style.transform = 'translateX(0px)';
+                        initiateCallFlow(contactId, false);
+                    } else if (currentX <= -THRESHOLD) {
+                        content.style.transform = 'translateX(-100%)';
+                        wrapper.classList.add('removing');
+                        setTimeout(() => deleteCallLog(logId), 260);
+                    } else {
+                        content.style.transform = 'translateX(0px)';
+                    }
+                };
+
+                content.addEventListener('touchstart', e => onStart(e.touches[0].clientX, e.touches[0].clientY), { passive: true });
+                content.addEventListener('touchmove', e => onMove(e.touches[0].clientX, e.touches[0].clientY, e), { passive: false });
+                content.addEventListener('touchend', onEnd);
+                content.addEventListener('touchcancel', onEnd);
+
+                content.addEventListener('mousedown', e => {
+                    if (e.target.closest('button')) return;
+                    onStart(e.clientX, e.clientY);
+                    const handleMove = ev => onMove(ev.clientX, ev.clientY, ev);
+                    const handleUp = () => {
+                        onEnd();
+                        window.removeEventListener('mousemove', handleMove);
+                        window.removeEventListener('mouseup', handleUp);
+                    };
+                    window.addEventListener('mousemove', handleMove);
+                    window.addEventListener('mouseup', handleUp);
+                });
+            });
+        }
+
+        function deleteCallLog(logId) {
+            const index = callLogs.findIndex(l => l.id === logId);
+            if (index === -1) return;
+            const removed = callLogs.splice(index, 1)[0];
+            lastDeletedLog = { item: removed, index };
+            renderCallLogs();
+
+            showToast('Call log deleted', () => {
+                if (lastDeletedLog) {
+                    callLogs.splice(lastDeletedLog.index, 0, lastDeletedLog.item);
+                    lastDeletedLog = null;
+                    renderCallLogs();
+                }
+            });
+        }
+
+        /* =========================================================
+           CALL METHOD SELECTOR SHEET (SIP / SIM 1 / SIM 2) & ACTIVE CALL
+           ========================================================= */
+        function initiateCallFlow(contactOrId, forceSelector = false) {
+            const contact = typeof contactOrId === 'string' ? getContactById(contactOrId) : contactOrId;
+            if (!forceSelector && contact.defaultRoute) {
+                startSimulatedCall(contact, contact.defaultRoute);
+                return;
+            }
+            openCallSelectorSheet(contact);
+        }
+
+        function openCallSelectorSheet(contact) {
+            pendingCallContact = contact;
+            document.getElementById('selector-contact-avatar').innerHTML = renderAvatarHTML(contact, 'w-12 h-12', 'text-[18px]');
+            document.getElementById('selector-contact-name').textContent = contact.name;
+            document.getElementById('selector-contact-number').textContent = contact.number;
+            document.getElementById('selector-default-checkbox').checked = Boolean(contact.defaultRoute);
+
+            const badge = document.getElementById('selector-sip-badge');
+            if (currentSipStatus === 'online') {
+                badge.innerHTML = `<span class="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-pulse"></span> Online`;
+                badge.className = 'inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-semibold bg-emerald-100 dark:bg-emerald-500/20 text-emerald-700 dark:text-emerald-300';
+            } else if (currentSipStatus === 'offline') {
+                badge.innerHTML = `<span class="w-1.5 h-1.5 rounded-full bg-amber-500"></span> Offline`;
+                badge.className = 'inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-semibold bg-amber-100 dark:bg-amber-500/20 text-amber-700 dark:text-amber-300';
+            } else {
+                badge.innerHTML = `<span class="w-1.5 h-1.5 rounded-full bg-rose-500"></span> No Account`;
+                badge.className = 'inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-semibold bg-rose-100 dark:bg-rose-500/20 text-rose-700 dark:text-rose-300';
+            }
+
+            openSheet('call-selector-overlay', 'call-selector-backdrop', 'call-selector-panel');
+        }
+
+        function closeCallSelectorSheet() {
+            closeSheet('call-selector-overlay', 'call-selector-backdrop', 'call-selector-panel');
+        }
+
+        function handleRouteSelection(route) {
+            if (!pendingCallContact) return;
+            const saveDefault = document.getElementById('selector-default-checkbox').checked;
+            if (pendingCallContact.id) {
+                const c = contacts.find(x => x.id === pendingCallContact.id);
+                if (c) {
+                    c.defaultRoute = saveDefault ? route : null;
+                    renderCallLogs();
+                    if (currentProfileContactId === c.id) renderContactProfileContent(c);
+                }
+            }
+            const target = pendingCallContact;
+            closeCallSelectorSheet();
+            startSimulatedCall(target, route);
+        }
+
+        function startSimulatedCall(contact, route) {
+            const overlay = document.getElementById('calling-overlay');
+            document.getElementById('calling-route-pill').innerHTML = `<span class="w-2 h-2 rounded-full bg-emerald-400 animate-pulse"></span> Calling via ${getRouteLabel(route)}`;
+            document.getElementById('calling-name').textContent = contact.name;
+            document.getElementById('calling-number').textContent = contact.number;
+            document.getElementById('calling-timer').textContent = 'Connecting...';
+            document.getElementById('calling-avatar').innerHTML = contact.photo
+                ? `<img src="${contact.photo}" class="w-full h-full object-cover">`
+                : `<span>${contact.initial || contact.name[0]}</span>`;
+
+            overlay.classList.remove('hidden');
+
+            let seconds = 0;
+            clearInterval(callInterval);
+            callInterval = setInterval(() => {
+                seconds++;
+                const mins = String(Math.floor(seconds / 60)).padStart(2, '0');
+                const secs = String(seconds % 60).padStart(2, '0');
+                document.getElementById('calling-timer').textContent = `${mins}:${secs}`;
+            }, 1000);
+        }
+
+        function endSimulatedCall() {
+            clearInterval(callInterval);
+            document.getElementById('calling-overlay').classList.add('hidden');
+            showToast('Call ended');
+        }
+
+        document.getElementById('route-sip-btn').addEventListener('click', () => handleRouteSelection('SIP'));
+        document.getElementById('route-sim1-btn').addEventListener('click', () => handleRouteSelection('SIM 1'));
+        document.getElementById('route-sim2-btn').addEventListener('click', () => handleRouteSelection('SIM 2'));
+        document.getElementById('cancel-selector-btn').addEventListener('click', closeCallSelectorSheet);
+        document.getElementById('call-selector-backdrop').addEventListener('click', closeCallSelectorSheet);
+        document.getElementById('end-call-btn').addEventListener('click', endSimulatedCall);
+
+        /* =========================================================
+           CONTACT PROFILE SHEET
+           ========================================================= */
+        function openContactProfile(contactId, startInEditMode = false) {
+            currentProfileContactId = contactId;
+            isProfileEditing = startInEditMode;
+            const contact = getContactById(contactId);
+            document.getElementById('profile-body').scrollTop = 0;
+            renderContactProfileContent(contact);
+            openSheet('contact-profile-overlay', 'contact-profile-backdrop', 'contact-profile-panel');
+        }
+
+        function renderContactProfileContent(contact) {
+            const contactHistory = callLogs.filter(l => l.contactId === contact.id);
+            const body = document.getElementById('profile-body');
+
+            if (isProfileEditing) {
+                body.innerHTML = `
+                    <div class="flex flex-col items-center mb-5">
+                        ${renderAvatarHTML(contact, 'w-20 h-20', 'text-[28px]')}
+                        <p class="text-[12px] text-slate-400 mt-2">Edit Contact Details</p>
+                    </div>
+                    <form id="edit-contact-form" class="space-y-4">
+                        <div>
+                            <label class="block text-[11.5px] font-semibold uppercase tracking-wider text-slate-400 mb-1">Full Name</label>
+                            <input id="edit-name" type="text" value="${contact.name}" class="w-full px-3.5 py-2.5 rounded-xl bg-slate-50 dark:bg-[#151E32] border border-slate-200 dark:border-slate-700 text-[14px] text-slate-900 dark:text-white focus:outline-none focus:border-[#2563EB]">
+                        </div>
+                        <div>
+                            <label class="block text-[11.5px] font-semibold uppercase tracking-wider text-slate-400 mb-1">Phone Number</label>
+                            <input id="edit-number" type="text" value="${contact.number}" class="w-full px-3.5 py-2.5 rounded-xl bg-slate-50 dark:bg-[#151E32] border border-slate-200 dark:border-slate-700 text-[14px] text-slate-900 dark:text-white tabular-nums focus:outline-none focus:border-[#2563EB]">
+                        </div>
+                        <div>
+                            <label class="block text-[11.5px] font-semibold uppercase tracking-wider text-slate-400 mb-1">Gmail / Email</label>
+                            <input id="edit-email" type="email" value="${contact.email || ''}" class="w-full px-3.5 py-2.5 rounded-xl bg-slate-50 dark:bg-[#151E32] border border-slate-200 dark:border-slate-700 text-[14px] text-slate-900 dark:text-white focus:outline-none focus:border-[#2563EB]">
+                        </div>
+                        <div class="flex gap-2.5 pt-2">
+                            <button type="button" onclick="isProfileEditing=false; renderContactProfileContent(getContactById('${contact.id}'))" class="flex-1 py-2.5 rounded-xl bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 text-[13.5px] font-semibold">Cancel</button>
+                            <button type="submit" class="flex-1 py-2.5 rounded-xl bg-[#2563EB] text-white text-[13.5px] font-semibold shadow-md shadow-blue-500/25">Save</button>
+                        </div>
+                    </form>
+                `;
+
+                document.getElementById('edit-contact-form').addEventListener('submit', e => {
+                    e.preventDefault();
+                    contact.name = document.getElementById('edit-name').value.trim() || contact.name;
+                    contact.number = document.getElementById('edit-number').value.trim() || contact.number;
+                    contact.email = document.getElementById('edit-email').value.trim();
+                    isProfileEditing = false;
+                    renderContactProfileContent(contact);
+                    renderFrequentlyCalled();
+                    renderCallLogs();
+                    showToast('Contact saved');
+                });
+                return;
+            }
+
+            body.innerHTML = `
+                <!-- Hero -->
+                <div class="flex flex-col items-center text-center mb-6">
+                    <div class="relative">
+                        ${renderAvatarHTML(contact, 'w-[82px] h-[82px]', 'text-[30px]')}
+                        ${contact.blocked ? `<span class="absolute bottom-0 right-0 px-2 py-0.5 rounded-full bg-rose-500 text-white text-[10px] font-bold shadow">Blocked</span>` : ''}
+                    </div>
+                    <h2 class="text-[21px] font-bold text-slate-900 dark:text-white mt-3 tracking-tight">${contact.name}</h2>
+                    <p class="text-[14px] font-medium text-slate-500 dark:text-slate-400 mt-0.5 tabular-nums">${contact.number}</p>
+                    <div class="mt-2.5">
+                        <button type="button" onclick="openCallSelectorSheet(getContactById('${contact.id}'))" class="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-[11.5px] font-semibold bg-blue-50 dark:bg-blue-500/15 text-[#2563EB] dark:text-blue-300 border border-blue-200/70 dark:border-blue-500/30 active:scale-95 transition-all">
+                            <span>${contact.defaultRoute ? `Default: ${getRouteLabel(contact.defaultRoute)}` : 'Default line: Ask every time'}</span>
+                            <svg class="w-3 h-3" fill="none" stroke="currentColor" stroke-width="2.4" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M19 9l-7 7-7-7"/></svg>
+                        </button>
+                    </div>
+                </div>
+
+                <!-- Primary Quick Actions: Call, Message, Edit -->
+                <div class="grid grid-cols-3 gap-2.5 mb-5">
+                    <button type="button" onclick="initiateCallFlow('${contact.id}', true)" class="flex flex-col items-center gap-1.5 py-3 rounded-2xl bg-blue-50 dark:bg-blue-500/15 text-[#2563EB] dark:text-blue-300 hover:bg-blue-100/80 active:scale-95 transition-all">
+                        <svg class="w-5 h-5" fill="currentColor" viewBox="0 0 24 24"><path d="M6.62 10.79a15.05 15.05 0 006.59 6.59l2.2-2.2a1 1 0 011.01-.24c1.12.37 2.33.57 3.58.57a1 1 0 011 1V20a1 1 0 01-1 1C10.61 21 3 13.39 3 4a1 1 0 011-1h3.5a1 1 0 011 1c0 1.25.2 2.46.57 3.58a1 1 0 01-.25 1.01l-2.2 2.2z"/></svg>
+                        <span class="text-[12px] font-semibold">Call</span>
+                    </button>
+                    <button type="button" onclick="showToast('Opening SMS to ${contact.name}')" class="flex flex-col items-center gap-1.5 py-3 rounded-2xl bg-slate-100/90 dark:bg-[#151E32] text-slate-700 dark:text-slate-200 hover:bg-slate-200/70 active:scale-95 transition-all">
+                        <svg class="w-5 h-5" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M7.5 8.25h9m-9 3H12m-9.75 1.51c0 1.6 1.123 2.994 2.707 3.227 1.129.166 2.27.293 3.423.379.35.026.67.21.865.501L12 21l2.755-4.133a1.14 1.14 0 01.865-.501 48.172 48.172 0 003.423-.379c1.584-.233 2.707-1.626 2.707-3.228V6.741c0-1.602-1.123-2.995-2.707-3.228A48.394 48.394 0 0012 3c-2.392 0-4.744.175-7.043.513C3.373 3.746 2.25 5.14 2.25 6.741v6.018z"/></svg>
+                        <span class="text-[12px] font-semibold">Message</span>
+                    </button>
+                    <button type="button" onclick="isProfileEditing=true; renderContactProfileContent(getContactById('${contact.id}'))" class="flex flex-col items-center gap-1.5 py-3 rounded-2xl bg-slate-100/90 dark:bg-[#151E32] text-slate-700 dark:text-slate-200 hover:bg-slate-200/70 active:scale-95 transition-all">
+                        <svg class="w-5 h-5" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M16.862 4.487l1.687-1.688a1.875 1.875 0 112.652 2.652L10.582 16.07a4.5 4.5 0 01-1.897 1.13L6 18l.8-2.685a4.5 4.5 0 011.13-1.897l8.932-8.931z"/></svg>
+                        <span class="text-[12px] font-semibold">Edit</span>
+                    </button>
+                </div>
+
+                <!-- Messaging & Apps Row: WhatsApp, Telegram, Gmail -->
+                <div class="mb-6">
+                    <h3 class="text-[11px] font-bold uppercase tracking-wider text-slate-400 dark:text-slate-500 mb-2 px-1">Messaging & Apps</h3>
+                    <div class="grid grid-cols-3 gap-2.5">
+                        <button type="button" onclick="showToast('Opening WhatsApp for ${contact.name}')" class="flex flex-col items-center gap-2 p-3 rounded-2xl bg-slate-50 dark:bg-[#151E32] border border-slate-200/80 dark:border-slate-800 hover:border-emerald-400/60 active:scale-95 transition-all">
+                            <span class="w-9 h-9 rounded-full bg-emerald-500 text-white flex items-center justify-center shadow-sm">
+                                <svg class="w-5 h-5" fill="currentColor" viewBox="0 0 24 24"><path d="M12.03 2a9.93 9.93 0 00-8.46 15.17L2 22l4.98-1.52A9.94 9.94 0 1012.03 2zm5.79 14.12c-.24.68-1.41 1.3-1.95 1.38-.51.08-1.15.11-1.86-.12-.44-.14-1-.33-1.72-.64-3.03-1.31-5-4.38-5.15-4.58-.15-.2-1.23-1.64-1.23-3.13 0-1.49.78-2.22 1.06-2.52.28-.3.61-.38.81-.38h.58c.19 0 .44-.07.69.52.25.6.86 2.1.93 2.25.08.15.13.33.03.53-.1.2-.15.33-.3.5-.15.18-.32.4-.45.54-.15.15-.31.32-.13.62.18.3.79 1.3 1.7 2.11 1.17 1.04 2.16 1.37 2.46 1.52.3.15.48.13.66-.08.18-.2.76-.88.96-1.18.2-.3.4-.25.68-.15.28.1 1.76.83 2.06.98.3.15.5.23.58.35.08.13.08.73-.16 1.41z"/></svg>
+                            </span>
+                            <span class="text-[12px] font-semibold text-slate-700 dark:text-slate-200">WhatsApp</span>
+                        </button>
+                        <button type="button" onclick="showToast('Opening Telegram for ${contact.name}')" class="flex flex-col items-center gap-2 p-3 rounded-2xl bg-slate-50 dark:bg-[#151E32] border border-slate-200/80 dark:border-slate-800 hover:border-sky-400/60 active:scale-95 transition-all">
+                            <span class="w-9 h-9 rounded-full bg-sky-500 text-white flex items-center justify-center shadow-sm">
+                                <svg class="w-[18px] h-[18px]" fill="currentColor" viewBox="0 0 24 24"><path d="M9.78 18.65l.28-4.23 7.68-6.92c.34-.31-.07-.46-.52-.19L7.74 13.3 3.64 12c-.88-.25-.89-.86.2-1.3l15.97-6.16c.73-.33 1.43.18 1.15 1.3l-2.72 12.81c-.19.91-.74 1.13-1.5.71L12.6 16.3l-1.99 1.93c-.23.23-.42.42-.83.42z"/></svg>
+                            </span>
+                            <span class="text-[12px] font-semibold text-slate-700 dark:text-slate-200">Telegram</span>
+                        </button>
+                        <button type="button" onclick="showToast('Opening Gmail to ${contact.email || 'contact@gmail.com'}')" class="flex flex-col items-center gap-2 p-3 rounded-2xl bg-slate-50 dark:bg-[#151E32] border border-slate-200/80 dark:border-slate-800 hover:border-rose-400/60 active:scale-95 transition-all">
+                            <span class="w-9 h-9 rounded-full bg-rose-500 text-white flex items-center justify-center shadow-sm">
+                                <svg class="w-[18px] h-[18px]" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M21.75 6.75v10.5a2.25 2.25 0 01-2.25 2.25h-15a2.25 2.25 0 01-2.25-2.25V6.75m19.5 0A2.25 2.25 0 0019.5 4.5h-15a2.25 2.25 0 00-2.25 2.25m19.5 0v.243a2.25 2.25 0 01-1.07 1.916l-7.5 4.615a2.25 2.25 0 01-2.36 0L3.32 8.91a2.25 2.25 0 01-1.07-1.916V6.75"/></svg>
+                            </span>
+                            <span class="text-[12px] font-semibold text-slate-700 dark:text-slate-200">Gmail</span>
+                        </button>
+                    </div>
+                </div>
+
+                <!-- Per-Contact Call History -->
+                <div class="mb-6">
+                    <h3 class="text-[11px] font-bold uppercase tracking-wider text-slate-400 dark:text-slate-500 mb-2 px-1">Call History</h3>
+                    <div class="rounded-2xl bg-slate-50 dark:bg-[#151E32] border border-slate-200/80 dark:border-slate-800 divide-y divide-slate-200/60 dark:divide-slate-800">
+                        ${contactHistory.length > 0 ? contactHistory.map(h => `
+                            <div class="px-3.5 py-2.5 flex items-center justify-between">
+                                <div class="flex items-center gap-2.5">
+                                    ${getDirectionIcon(h.direction)}
+                                    <div>
+                                        <div class="text-[13px] font-semibold text-slate-800 dark:text-slate-100 tabular-nums">${h.group === 'TODAY' ? 'Today' : 'Yesterday'}, ${h.time}</div>
+                                        <div class="text-[11px] text-slate-500 dark:text-slate-400">${getRouteLabel(h.route)}</div>
+                                    </div>
+                                </div>
+                                <span class="text-[12px] font-semibold tabular-nums ${h.direction === 'missed' ? 'text-rose-500' : 'text-slate-600 dark:text-slate-300'}">
+                                    ${h.direction === 'missed' ? 'Missed' : (h.duration || '00s')}
+                                </span>
+                            </div>
+                        `).join('') : `<div class="px-4 py-4 text-center text-[12.5px] text-slate-400">No recent call history</div>`}
+                    </div>
+                </div>
+
+                <!-- Secondary Actions -->
+                <div class="space-y-2">
+                    <button type="button" onclick="copyToClipboard('${contact.number}')" class="w-full px-4 py-3 rounded-2xl bg-slate-100/90 dark:bg-[#151E32] text-slate-700 dark:text-slate-200 text-[13.5px] font-semibold flex items-center gap-3 hover:bg-slate-200/70 transition-colors">
+                        <svg class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M8 16H6a2 2 0 01-2-2V6a2 2 0 012-2h8a2 2 0 012 2v2m-6 12h8a2 2 0 002-2v-8a2 2 0 00-2-2h-8a2 2 0 00-2 2v8a2 2 0 002 2z"/></svg>
+                        Copy Number
+                    </button>
+                    <button type="button" onclick="toggleBlockContact('${contact.id}')" class="w-full px-4 py-3 rounded-2xl bg-rose-50 dark:bg-rose-950/35 text-rose-600 dark:text-rose-400 text-[13.5px] font-semibold flex items-center gap-3 hover:bg-rose-100/80 transition-colors">
+                        <svg class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M18.364 18.364A9 9 0 005.636 5.636m12.728 12.728A9 9 0 015.636 5.636m12.728 12.728L5.636 5.636"/></svg>
+                        ${contact.blocked ? 'Unblock Number' : 'Block / Report Spam'}
+                    </button>
+                    <button type="button" onclick="deleteContactHistory('${contact.id}')" class="w-full px-4 py-3 rounded-2xl bg-rose-50 dark:bg-rose-950/35 text-rose-600 dark:text-rose-400 text-[13.5px] font-semibold flex items-center gap-3 hover:bg-rose-100/80 transition-colors">
+                        <svg class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16"/></svg>
+                        Delete Contact History
+                    </button>
+                </div>
+            `;
+        }
+
+        function toggleBlockContact(contactId) {
+            const c = getContactById(contactId);
+            c.blocked = !c.blocked;
+            if (currentProfileContactId === contactId) renderContactProfileContent(c);
+            renderCallLogs();
+            showToast(c.blocked ? `${c.name} blocked` : `${c.name} unblocked`);
+        }
+
+        function deleteContactHistory(contactId) {
+            const c = getContactById(contactId);
+            callLogs = callLogs.filter(l => l.contactId !== contactId);
+            if (currentProfileContactId === contactId) renderContactProfileContent(c);
+            renderCallLogs();
+            showToast(`Cleared call history for ${c.name}`);
+        }
+
+        document.getElementById('close-profile-btn').addEventListener('click', () => closeSheet('contact-profile-overlay', 'contact-profile-backdrop', 'contact-profile-panel'));
+        document.getElementById('contact-profile-backdrop').addEventListener('click', () => closeSheet('contact-profile-overlay', 'contact-profile-backdrop', 'contact-profile-panel'));
+        document.getElementById('profile-edit-toggle-btn').addEventListener('click', () => {
+            if (!currentProfileContactId) return;
+            isProfileEditing = !isProfileEditing;
+            renderContactProfileContent(getContactById(currentProfileContactId));
+        });
+
+        /* =========================================================
+           CALL LOG 3-DOT ACTION SHEET (⋮)
+           ========================================================= */
+        function openItemMenu(logId) {
+            const log = callLogs.find(l => l.id === logId);
+            if (!log) return;
+            const contact = getContactById(log.contactId);
+
+            document.getElementById('item-menu-content').innerHTML = `
+                <div class="px-3 pb-3 mb-1.5 border-b border-slate-100 dark:border-slate-800 flex items-center gap-3">
+                    ${renderAvatarHTML(contact, 'w-10 h-10', 'text-[15px]')}
+                    <div class="min-w-0">
+                        <div class="text-[15px] font-bold text-slate-900 dark:text-white truncate">${contact.name}</div>
+                        <div class="text-[12.5px] text-slate-500 dark:text-slate-400 tabular-nums">${contact.number}</div>
+                    </div>
+                </div>
+                <div class="space-y-0.5 text-[13.5px] font-medium">
+                    <button type="button" onclick="closeItemMenu(); initiateCallFlow('${contact.id}', true)" class="w-full px-3 py-2.5 rounded-xl flex items-center gap-3 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800">
+                        <svg class="w-[18px] h-[18px] text-emerald-500" fill="currentColor" viewBox="0 0 24 24"><path d="M6.62 10.79a15.05 15.05 0 006.59 6.59l2.2-2.2a1 1 0 011.01-.24c1.12.37 2.33.57 3.58.57a1 1 0 011 1V20a1 1 0 01-1 1C10.61 21 3 13.39 3 4a1 1 0 011-1h3.5a1 1 0 011 1c0 1.25.2 2.46.57 3.58a1 1 0 01-.25 1.01l-2.2 2.2z"/></svg>
+                        Call (Choose SIP / SIM)
+                    </button>
+                    <button type="button" onclick="closeItemMenu(); showToast('Opening SMS to ${contact.name}')" class="w-full px-3 py-2.5 rounded-xl flex items-center gap-3 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800">
+                        <svg class="w-[18px] h-[18px] text-sky-500" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M7.5 8.25h9m-9 3H12m-9.75 1.51c0 1.6 1.123 2.994 2.707 3.227 1.129.166 2.27.293 3.423.379.35.026.67.21.865.501L12 21l2.755-4.133a1.14 1.14 0 01.865-.501 48.172 48.172 0 003.423-.379c1.584-.233 2.707-1.626 2.707-3.228V6.741c0-1.602-1.123-2.995-2.707-3.228A48.394 48.394 0 0012 3c-2.392 0-4.744.175-7.043.513C3.373 3.746 2.25 5.14 2.25 6.741v6.018z"/></svg>
+                        Send SMS
+                    </button>
+                    <button type="button" onclick="closeItemMenu(); openContactProfile('${contact.id}')" class="w-full px-3 py-2.5 rounded-xl flex items-center gap-3 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800">
+                        <svg class="w-[18px] h-[18px] text-indigo-500" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M15.75 6a3.75 3.75 0 11-7.5 0 3.75 3.75 0 017.5 0zM4.501 20.118a7.5 7.5 0 0114.998 0A17.933 17.933 0 0112 21.75c-2.676 0-5.216-.584-7.499-1.632z"/></svg>
+                        View Profile
+                    </button>
+                    <button type="button" onclick="closeItemMenu(); copyToClipboard('${contact.number}')" class="w-full px-3 py-2.5 rounded-xl flex items-center gap-3 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800">
+                        <svg class="w-[18px] h-[18px] text-slate-500" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M8 16H6a2 2 0 01-2-2V6a2 2 0 012-2h8a2 2 0 012 2v2m-6 12h8a2 2 0 002-2v-8a2 2 0 00-2-2h-8a2 2 0 00-2 2v8a2 2 0 002 2z"/></svg>
+                        Copy Number
+                    </button>
+                    <button type="button" onclick="closeItemMenu(); openDialpadWithNumber('${contact.number}')" class="w-full px-3 py-2.5 rounded-xl flex items-center gap-3 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800">
+                        <svg class="w-[18px] h-[18px] text-slate-500" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M16.862 4.487l1.687-1.688a1.875 1.875 0 112.652 2.652L10.582 16.07a4.5 4.5 0 01-1.897 1.13L6 18l.8-2.685a4.5 4.5 0 011.13-1.897l8.932-8.931z"/></svg>
+                        Edit Number Before Call
+                    </button>
+                    <button type="button" onclick="closeItemMenu(); openContactProfile('${contact.id}', true)" class="w-full px-3 py-2.5 rounded-xl flex items-center gap-3 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800">
+                        <svg class="w-[18px] h-[18px] text-slate-500" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M19 7.5v3m0 0v3m0-3h3m-3 0h-3m-2.25-4.125a3.375 3.375 0 11-6.75 0 3.375 3.375 0 016.75 0zM4 19.235v-.11a6.375 6.375 0 0112.75 0v.109A12.318 12.318 0 0110.374 21c-2.331 0-4.512-.645-6.374-1.766z"/></svg>
+                        Add / Edit Contact
+                    </button>
+                    <div class="my-1 border-t border-slate-100 dark:border-slate-800"></div>
+                    <button type="button" onclick="closeItemMenu(); toggleBlockContact('${contact.id}')" class="w-full px-3 py-2.5 rounded-xl flex items-center gap-3 text-rose-600 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/40">
+                        <svg class="w-[18px] h-[18px]" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M18.364 18.364A9 9 0 005.636 5.636m12.728 12.728A9 9 0 015.636 5.636m12.728 12.728L5.636 5.636"/></svg>
+                        ${contact.blocked ? 'Unblock Number' : 'Block / Spam'}
+                    </button>
+                    <button type="button" onclick="closeItemMenu(); deleteCallLog(${log.id})" class="w-full px-3 py-2.5 rounded-xl flex items-center gap-3 text-rose-600 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/40">
+                        <svg class="w-[18px] h-[18px]" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16"/></svg>
+                        Delete from Call Log
+                    </button>
+                </div>
+            `;
+            openSheet('item-menu-overlay', 'item-menu-backdrop', 'item-menu-panel');
+        }
+
+        function closeItemMenu() {
+            closeSheet('item-menu-overlay', 'item-menu-backdrop', 'item-menu-panel');
+        }
+        document.getElementById('item-menu-backdrop').addEventListener('click', closeItemMenu);
+
+        /* =========================================================
+           SEARCH BAR, SIP STATUS, THEME & DIALPAD
+           ========================================================= */
+        const searchCenterArea = document.getElementById('search-center-area');
+        const brandDisplay = document.getElementById('brand-display');
+        const searchInputWrap = document.getElementById('search-input-wrap');
+        const searchInput = document.getElementById('search-input');
+        const clearSearchBtn = document.getElementById('clear-search-btn');
+        const searchBackBtn = document.getElementById('search-back-btn');
+
         function activateSearch() {
             brandDisplay.classList.add('hidden');
             searchInputWrap.classList.remove('hidden');
             searchInput.focus();
         }
 
-        function deactivateSearchIfEmpty() {
-            if (searchInput.value.trim() === '') {
-                searchInputWrap.classList.add('hidden');
-                brandDisplay.classList.remove('hidden');
-                clearSearchBtn.classList.add('hidden');
-            }
+        function deactivateSearch() {
+            searchInput.value = '';
+            searchQuery = '';
+            clearSearchBtn.classList.add('hidden');
+            searchInputWrap.classList.add('hidden');
+            brandDisplay.classList.remove('hidden');
+            renderFrequentlyCalled();
+            renderCallLogs();
         }
 
-        searchCenterArea.addEventListener('click', activateSearch);
+        searchCenterArea.addEventListener('click', () => {
+            if (searchInputWrap.classList.contains('hidden')) activateSearch();
+        });
 
-        searchInput.addEventListener('input', (e) => {
+        searchInput.addEventListener('input', e => {
             searchQuery = e.target.value;
             clearSearchBtn.classList.toggle('hidden', searchQuery.length === 0);
             renderFrequentlyCalled();
             renderCallLogs();
         });
 
-        searchInput.addEventListener('blur', () => {
-            setTimeout(deactivateSearchIfEmpty, 120);
-        });
-
-        clearSearchBtn.addEventListener('click', (e) => {
+        searchBackBtn.addEventListener('click', e => { e.stopPropagation(); deactivateSearch(); });
+        clearSearchBtn.addEventListener('click', e => {
             e.stopPropagation();
             searchInput.value = '';
             searchQuery = '';
             clearSearchBtn.classList.add('hidden');
             renderFrequentlyCalled();
             renderCallLogs();
-            deactivateSearchIfEmpty();
+            searchInput.focus();
         });
 
-        /* =========================================================
-           SIP STATUS & AVATAR MANAGEMENT
-           ========================================================= */
+        // SIP Status & Avatar
         function applySipStatus(status) {
             currentSipStatus = status;
-            sipStatusDot.classList.remove('sip-glow-online', 'sip-glow-offline', 'sip-glow-none');
-            avatarRing.classList.remove(
-                'ring-emerald-500/35', 'dark:ring-emerald-400/40',
-                'ring-amber-400/45', 'dark:ring-amber-400/45',
-                'ring-rose-500/40', 'dark:ring-rose-400/45'
-            );
+            const dot = document.getElementById('sip-status-dot');
+            const ring = document.getElementById('avatar-ring');
+
+            dot.classList.remove('sip-glow-online', 'sip-glow-offline', 'sip-glow-none');
+            ring.classList.remove('ring-emerald-500/35', 'dark:ring-emerald-400/40', 'ring-amber-400/45', 'dark:ring-amber-400/45', 'ring-rose-500/40', 'dark:ring-rose-400/45');
 
             if (status === 'online') {
-                sipStatusDot.classList.add('sip-glow-online');
-                sipStatusDot.title = 'SIP Online';
-                avatarRing.classList.add('ring-emerald-500/35', 'dark:ring-emerald-400/40');
-                menuSipDot.className = 'w-2.5 h-2.5 rounded-full bg-emerald-500';
-                menuSipText.className = 'text-[11.5px] font-semibold text-emerald-600 dark:text-emerald-400';
-                menuSipText.textContent = 'Online';
+                dot.classList.add('sip-glow-online');
+                ring.classList.add('ring-emerald-500/35', 'dark:ring-emerald-400/40');
             } else if (status === 'offline') {
-                sipStatusDot.classList.add('sip-glow-offline');
-                sipStatusDot.title = 'SIP Offline';
-                avatarRing.classList.add('ring-amber-400/45', 'dark:ring-amber-400/45');
-                menuSipDot.className = 'w-2.5 h-2.5 rounded-full bg-amber-400';
-                menuSipText.className = 'text-[11.5px] font-semibold text-amber-600 dark:text-amber-400';
-                menuSipText.textContent = 'Offline';
+                dot.classList.add('sip-glow-offline');
+                ring.classList.add('ring-amber-400/45', 'dark:ring-amber-400/45');
             } else {
-                sipStatusDot.classList.add('sip-glow-none');
-                sipStatusDot.title = 'No SIP Account';
-                avatarRing.classList.add('ring-rose-500/40', 'dark:ring-rose-400/45');
-                menuSipDot.className = 'w-2.5 h-2.5 rounded-full bg-rose-500';
-                menuSipText.className = 'text-[11.5px] font-semibold text-rose-600 dark:text-rose-400';
-                menuSipText.textContent = 'No Account';
+                dot.classList.add('sip-glow-none');
+                ring.classList.add('ring-rose-500/40', 'dark:ring-rose-400/45');
             }
 
-            // Update bottom sheet option highlights
+            // Sync SIP Sheet buttons
             document.querySelectorAll('.sip-option').forEach(btn => {
                 const isSelected = btn.dataset.sip === status;
                 btn.className = 'sip-option p-3 rounded-2xl flex flex-col items-center gap-1.5 transition-all ' + (
                     isSelected
-                        ? (status === 'online'
-                            ? 'border-2 border-emerald-500 bg-emerald-50/70 dark:bg-emerald-950/30'
-                            : status === 'offline'
-                                ? 'border-2 border-amber-400 bg-amber-50/70 dark:bg-amber-950/30'
-                                : 'border-2 border-rose-500 bg-rose-50/70 dark:bg-rose-950/30')
+                        ? (status === 'online' ? 'border-2 border-emerald-500 bg-emerald-50/70 dark:bg-emerald-950/30'
+                            : status === 'offline' ? 'border-2 border-amber-400 bg-amber-50/70 dark:bg-amber-950/30'
+                            : 'border-2 border-rose-500 bg-rose-50/70 dark:bg-rose-950/30')
                         : 'border border-slate-200 dark:border-slate-700 bg-slate-50/60 dark:bg-slate-800/40'
+                );
+            });
+
+            // Sync Top Menu SIP chips
+            document.querySelectorAll('.menu-sip-chip').forEach(chip => {
+                const isSelected = chip.dataset.sip === status;
+                chip.className = 'menu-sip-chip py-1.5 rounded-lg text-[11px] font-semibold text-center transition-all ' + (
+                    isSelected
+                        ? (status === 'online' ? 'bg-emerald-500 text-white'
+                            : status === 'offline' ? 'bg-amber-500 text-white'
+                            : 'bg-rose-500 text-white')
+                        : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300'
                 );
             });
         }
 
         function applyAvatarMode(mode) {
             currentAvatarMode = mode;
-            if (mode === 'animated') {
-                defaultAnimatedAvatar.classList.remove('hidden');
-                customAvatarImg.classList.add('hidden');
-            } else {
-                defaultAnimatedAvatar.classList.add('hidden');
-                customAvatarImg.classList.remove('hidden');
-            }
-
+            document.getElementById('default-animated-avatar').classList.toggle('hidden', mode !== 'animated');
+            document.getElementById('custom-avatar-img').classList.toggle('hidden', mode === 'animated');
             document.querySelectorAll('.avatar-option').forEach(btn => {
                 const isSelected = btn.dataset.avatar === mode;
                 btn.className = 'avatar-option px-3.5 py-3 rounded-2xl flex items-center gap-2.5 text-left transition-all ' + (
-                    isSelected
-                        ? 'border-2 border-blue-500 bg-blue-50/60 dark:bg-blue-950/30'
-                        : 'border border-slate-200 dark:border-slate-700 bg-slate-50/60 dark:bg-slate-800/40'
+                    isSelected ? 'border-2 border-[#2563EB] bg-blue-50/60 dark:bg-blue-950/30' : 'border border-slate-200 dark:border-slate-700 bg-slate-50/60 dark:bg-slate-800/40'
                 );
             });
         }
 
-        /* =========================================================
-           BOTTOM SHEET & DIALPAD OVERLAY CONTROLS
-           ========================================================= */
-        function openSheet(overlayId, backdropId, panelId) {
-            const overlay = document.getElementById(overlayId);
-            const backdrop = document.getElementById(backdropId);
-            const panel = document.getElementById(panelId);
-            overlay.classList.remove('hidden');
-            requestAnimationFrame(() => {
-                backdrop.classList.remove('opacity-0');
-                panel.classList.remove('translate-y-full');
-            });
-        }
-
-        function closeSheet(overlayId, backdropId, panelId) {
-            const overlay = document.getElementById(overlayId);
-            const backdrop = document.getElementById(backdropId);
-            const panel = document.getElementById(panelId);
-            backdrop.classList.add('opacity-0');
-            panel.classList.add('translate-y-full');
-            setTimeout(() => overlay.classList.add('hidden'), 260);
-        }
-
-        profileTrigger.addEventListener('click', () => {
-            moreMenu.classList.add('hidden');
+        document.getElementById('profile-trigger').addEventListener('click', () => {
+            closeTopMenu();
             openSheet('sip-sheet-overlay', 'sip-sheet-backdrop', 'sip-sheet-panel');
         });
-        document.getElementById('close-sip-sheet').addEventListener('click', () => {
-            closeSheet('sip-sheet-overlay', 'sip-sheet-backdrop', 'sip-sheet-panel');
-        });
-        document.getElementById('sip-sheet-backdrop').addEventListener('click', () => {
-            closeSheet('sip-sheet-overlay', 'sip-sheet-backdrop', 'sip-sheet-panel');
+        document.getElementById('close-sip-sheet').addEventListener('click', () => closeSheet('sip-sheet-overlay', 'sip-sheet-backdrop', 'sip-sheet-panel'));
+        document.getElementById('sip-sheet-backdrop').addEventListener('click', () => closeSheet('sip-sheet-overlay', 'sip-sheet-backdrop', 'sip-sheet-panel'));
+        document.querySelectorAll('.sip-option').forEach(btn => btn.addEventListener('click', () => {
+            applySipStatus(btn.dataset.sip);
+            showToast(`SIP Status: ${btn.dataset.sip.toUpperCase()}`);
+        }));
+        document.querySelectorAll('.avatar-option').forEach(btn => btn.addEventListener('click', () => {
+            applyAvatarMode(btn.dataset.avatar);
+            showToast(btn.dataset.avatar === 'animated' ? 'Animated default avatar active' : 'Custom photo active');
+        }));
+
+        // Top 3-Dot Menu
+        const menuBtn = document.getElementById('menu-btn');
+        const moreMenu = document.getElementById('more-menu');
+        function closeTopMenu() { moreMenu.classList.add('hidden'); }
+        menuBtn.addEventListener('click', e => { e.stopPropagation(); moreMenu.classList.toggle('hidden'); });
+        document.addEventListener('click', e => {
+            if (!moreMenu.contains(e.target) && !menuBtn.contains(e.target)) closeTopMenu();
         });
 
-        document.querySelectorAll('.sip-option').forEach(btn => {
-            btn.addEventListener('click', () => {
-                applySipStatus(btn.dataset.sip);
-                const labels = { online: 'SIP Online (Green)', offline: 'SIP Offline (Yellow)', none: 'No SIP Account (Red)' };
-                showToast(labels[btn.dataset.sip]);
-            });
+        document.getElementById('theme-toggle-btn').addEventListener('click', () => {
+            const isDark = document.documentElement.classList.toggle('dark');
+            document.getElementById('theme-toggle-label').textContent = isDark ? 'Light Mode' : 'Dark Mode';
+            document.getElementById('theme-icon-sun').classList.toggle('hidden', !isDark);
+            document.getElementById('theme-icon-moon').classList.toggle('hidden', isDark);
+            showToast(isDark ? 'Dark Mode enabled' : 'Light Mode enabled');
         });
 
-        document.querySelectorAll('.avatar-option').forEach(btn => {
-            btn.addEventListener('click', () => {
-                applyAvatarMode(btn.dataset.avatar);
-                showToast(btn.dataset.avatar === 'animated' ? 'Animated default avatar active' : 'Custom profile photo active');
-            });
+        document.getElementById('reset-demo-btn').addEventListener('click', () => {
+            contacts = getInitialContacts();
+            callLogs = getInitialCallLogs();
+            activeFilter = 'all';
+            deactivateSearch();
+            setActiveFilter('all');
+            applySipStatus('online');
+            applyAvatarMode('animated');
+            closeTopMenu();
+            showToast('Demo data restored');
         });
 
-        /* =========================================================
-           3-DOT MENU & THEME TOGGLE
-           ========================================================= */
-        menuBtn.addEventListener('click', (e) => {
-            e.stopPropagation();
-            moreMenu.classList.toggle('hidden');
-        });
+        document.getElementById('balance-btn').addEventListener('click', () => showToast('CallerX Balance: 37.46 BDT'));
+        document.getElementById('view-all-freq-btn').addEventListener('click', () => showToast('Showing all frequently called contacts'));
 
-        document.addEventListener('click', (e) => {
-            if (!moreMenu.contains(e.target) && !menuBtn.contains(e.target)) {
-                moreMenu.classList.add('hidden');
-            }
-        });
-
-        themeToggleBtn.addEventListener('click', () => {
-            const html = document.documentElement;
-            const isDark = html.classList.toggle('dark');
-            themeToggleLabel.textContent = isDark ? 'Light Mode' : 'Dark Mode';
-            themeIconSun.classList.toggle('hidden', !isDark);
-            themeIconMoon.classList.toggle('hidden', isDark);
-            showToast(isDark ? 'Dark mode enabled' : 'Light mode enabled');
-        });
-
-        document.getElementById('menu-sip-btn').addEventListener('click', () => {
-            moreMenu.classList.add('hidden');
-            openSheet('sip-sheet-overlay', 'sip-sheet-backdrop', 'sip-sheet-panel');
-        });
-
-        document.getElementById('menu-settings-btn').addEventListener('click', () => {
-            moreMenu.classList.add('hidden');
-            showToast('Opening CallerX Settings...');
-        });
-
-        document.getElementById('balance-btn').addEventListener('click', () => {
-            showToast('CallerX Wallet Balance: 37.46 BDT');
-        });
-
-        document.getElementById('analytics-btn').addEventListener('click', () => {
-            showToast('Call Analytics: 165 Missed · 28 Outgoing');
-        });
-
-        document.getElementById('view-all-freq-btn').addEventListener('click', () => {
-            showToast('Showing all frequently called contacts');
-        });
-
-        /* =========================================================
-           FILTER CHIPS
-           ========================================================= */
+        // Filter Chips
         function setActiveFilter(filter) {
             activeFilter = filter;
+            document.getElementById('clear-filter-btn').classList.toggle('hidden', filter === 'all');
             document.querySelectorAll('.filter-chip').forEach(chip => {
                 const isSelected = chip.dataset.filter === filter;
-                if (isSelected) {
-                    chip.className = 'filter-chip active flex items-center gap-1.5 px-3.5 py-1.5 rounded-full text-[12.5px] font-semibold whitespace-nowrap transition-all bg-blue-50 dark:bg-blue-500/20 text-blue-700 dark:text-blue-300 border border-blue-200/80 dark:border-blue-500/30';
-                } else {
-                    chip.className = 'filter-chip flex items-center gap-1.5 px-3.5 py-1.5 rounded-full text-[12.5px] font-medium whitespace-nowrap transition-all bg-white dark:bg-[#191d24] text-slate-600 dark:text-slate-300 border border-slate-200 dark:border-slate-700/80 hover:bg-slate-50 dark:hover:bg-slate-800';
-                }
+                chip.className = isSelected
+                    ? 'filter-chip flex items-center gap-1.5 px-3.5 py-1.5 rounded-full text-[12.5px] font-semibold whitespace-nowrap transition-all bg-blue-50 dark:bg-blue-500/20 text-[#2563EB] dark:text-blue-300 border border-blue-200/80 dark:border-blue-500/30'
+                    : 'filter-chip flex items-center gap-1.5 px-3.5 py-1.5 rounded-full text-[12.5px] font-medium whitespace-nowrap transition-all bg-white dark:bg-[#151E32] text-slate-600 dark:text-slate-300 border border-slate-200 dark:border-slate-700/80 hover:bg-slate-50 dark:hover:bg-slate-800';
             });
             renderCallLogs();
         }
+        document.querySelectorAll('.filter-chip').forEach(c => c.addEventListener('click', () => setActiveFilter(c.dataset.filter)));
+        document.getElementById('clear-filter-btn').addEventListener('click', () => setActiveFilter('all'));
 
-        document.querySelectorAll('.filter-chip').forEach(chip => {
-            chip.addEventListener('click', () => setActiveFilter(chip.dataset.filter));
-        });
-
-        document.getElementById('clear-filter-btn').addEventListener('click', () => {
-            searchInput.value = '';
-            searchQuery = '';
-            deactivateSearchIfEmpty();
-            setActiveFilter('all');
-            renderFrequentlyCalled();
-            showToast('Filters cleared');
-        });
-
-        /* =========================================================
-           DIALPAD OVERLAY
-           ========================================================= */
+        // Dialpad
         const dialpadKeys = [
             { num: '1', sub: '' }, { num: '2', sub: 'ABC' }, { num: '3', sub: 'DEF' },
             { num: '4', sub: 'GHI' }, { num: '5', sub: 'JKL' }, { num: '6', sub: 'MNO' },
             { num: '7', sub: 'PQRS' }, { num: '8', sub: 'TUV' }, { num: '9', sub: 'WXYZ' },
             { num: '*', sub: '' }, { num: '0', sub: '+' }, { num: '#', sub: '' }
         ];
-
-        const dialpadKeysEl = document.getElementById('dialpad-keys');
         const dialpadDisplay = document.getElementById('dialpad-display');
-
-        dialpadKeysEl.innerHTML = dialpadKeys.map(k => `
-            <button type="button" data-digit="${k.num}" class="dial-key h-14 rounded-2xl bg-slate-50 dark:bg-slate-800/70 hover:bg-slate-100 dark:hover:bg-slate-800 active:scale-95 flex flex-col items-center justify-center transition-all">
+        document.getElementById('dialpad-keys').innerHTML = dialpadKeys.map(k => `
+            <button type="button" data-digit="${k.num}" class="dial-key h-14 rounded-2xl bg-slate-50 dark:bg-[#0B1120]/70 hover:bg-slate-100 dark:hover:bg-slate-800 active:scale-95 flex flex-col items-center justify-center transition-all">
                 <span class="text-[21px] font-semibold text-slate-800 dark:text-slate-100 leading-none">${k.num}</span>
                 ${k.sub ? `<span class="text-[9.5px] font-semibold tracking-widest text-slate-400 dark:text-slate-500 mt-1">${k.sub}</span>` : ''}
             </button>
         `).join('');
 
-        document.querySelectorAll('.dial-key').forEach(btn => {
-            btn.addEventListener('click', () => {
-                if (dialpadDisplay.value.length < 16) {
-                    dialpadDisplay.value += btn.dataset.digit;
-                }
-            });
+        document.querySelectorAll('.dial-key').forEach(btn => btn.addEventListener('click', () => {
+            if (dialpadDisplay.value.length < 16) dialpadDisplay.value += btn.dataset.digit;
+        }));
+        document.getElementById('dialpad-backspace').addEventListener('click', () => dialpadDisplay.value = dialpadDisplay.value.slice(0, -1));
+        document.getElementById('dialpad-paste-btn').addEventListener('click', () => {
+            dialpadDisplay.value = '01711223344';
+            showToast('Number pasted');
         });
 
-        document.getElementById('dialpad-backspace').addEventListener('click', () => {
-            dialpadDisplay.value = dialpadDisplay.value.slice(0, -1);
-        });
-
-        document.getElementById('dialpad-fab').addEventListener('click', () => {
+        function openDialpadWithNumber(num = '') {
+            dialpadDisplay.value = num;
             openSheet('dialpad-overlay', 'dialpad-backdrop', 'dialpad-panel');
-        });
-        document.getElementById('close-dialpad-btn').addEventListener('click', () => {
-            closeSheet('dialpad-overlay', 'dialpad-backdrop', 'dialpad-panel');
-        });
-        document.getElementById('dialpad-backdrop').addEventListener('click', () => {
-            closeSheet('dialpad-overlay', 'dialpad-backdrop', 'dialpad-panel');
-        });
-
+        }
+        document.getElementById('dialpad-fab').addEventListener('click', () => openDialpadWithNumber(''));
+        document.getElementById('close-dialpad-btn').addEventListener('click', () => closeSheet('dialpad-overlay', 'dialpad-backdrop', 'dialpad-panel'));
+        document.getElementById('dialpad-backdrop').addEventListener('click', () => closeSheet('dialpad-overlay', 'dialpad-backdrop', 'dialpad-panel'));
         document.getElementById('dialpad-call-btn').addEventListener('click', () => {
             const num = dialpadDisplay.value.trim();
-            if (!num) {
-                showToast('Enter a phone number first');
-                return;
-            }
+            if (!num) { showToast('Enter a phone number first'); return; }
             closeSheet('dialpad-overlay', 'dialpad-backdrop', 'dialpad-panel');
-            triggerCall('Dialed number', num);
-            dialpadDisplay.value = '';
+            initiateCallFlow({ name: 'Dialed number', number: num, initial: num[0] || '#' }, true);
         });
 
         /* =========================================================
-           BOTTOM NAVIGATION TABS
+           ATTACH DRAG-DOWN-TO-DISMISS ON ALL SHEETS & INIT
            ========================================================= */
-        document.querySelectorAll('.nav-tab').forEach(tab => {
-            tab.addEventListener('click', () => {
-                document.querySelectorAll('.nav-tab').forEach(t => {
-                    const pill = t.querySelector('.nav-pill');
-                    const label = t.querySelector('.nav-label');
-                    const active = t === tab;
-                    pill.className = active
-                        ? 'nav-pill w-14 h-7 rounded-full bg-blue-100 dark:bg-blue-500/20 text-blue-700 dark:text-blue-300 flex items-center justify-center transition-colors'
-                        : 'nav-pill w-14 h-7 rounded-full text-slate-500 dark:text-slate-400 flex items-center justify-center transition-colors group-hover:bg-slate-100 dark:group-hover:bg-slate-800';
-                    label.className = active
-                        ? 'nav-label text-[11px] font-semibold text-blue-700 dark:text-blue-300'
-                        : 'nav-label text-[11px] font-medium text-slate-500 dark:text-slate-400';
-                });
-                if (tab.dataset.tab !== 'Calls') {
-                    showToast(`${tab.dataset.tab} tab selected`);
-                }
-            });
+        enableDragToDismiss({
+            overlayId: 'contact-profile-overlay',
+            backdropId: 'contact-profile-backdrop',
+            panelId: 'contact-profile-panel',
+            handleSelector: '#profile-drag-header',
+            scrollBodyId: 'profile-body'
+        });
+        enableDragToDismiss({
+            overlayId: 'call-selector-overlay',
+            backdropId: 'call-selector-backdrop',
+            panelId: 'call-selector-panel',
+            handleSelector: '.drag-handle-area'
+        });
+        enableDragToDismiss({
+            overlayId: 'item-menu-overlay',
+            backdropId: 'item-menu-backdrop',
+            panelId: 'item-menu-panel',
+            handleSelector: '.drag-handle-area'
+        });
+        enableDragToDismiss({
+            overlayId: 'sip-sheet-overlay',
+            backdropId: 'sip-sheet-backdrop',
+            panelId: 'sip-sheet-panel',
+            handleSelector: '.drag-handle-area'
+        });
+        enableDragToDismiss({
+            overlayId: 'dialpad-overlay',
+            backdropId: 'dialpad-backdrop',
+            panelId: 'dialpad-panel',
+            handleSelector: '.drag-handle-area'
         });
 
-        /* =========================================================
-           INITIALIZE
-           ========================================================= */
         applySipStatus('online');
         applyAvatarMode('animated');
         renderFrequentlyCalled();
@@ -1105,33 +1753,20 @@
         var NB = window.AndroidBridge;
         if (!NB) { return; }
 
-        /* real call instead of the demo toast */
-        window.triggerCall = function (name, number) {
-            try { NB.call(String(number || ''), String(name || '')); } catch (e) { }
+        /* ---------------- data pushed from Kotlin ---------------- */
+        window.CX_setData = function (cJson, lJson, gJson) {
+            try { if (gJson) { window.CX_GROUPS = JSON.parse(gJson); } } catch (e) { }
+            var cs = JSON.parse(cJson || '[]');
+            var ls = JSON.parse(lJson || '[]');
+            contacts.length = 0;
+            for (var i = 0; i < cs.length; i++) { contacts.push(cs[i]); }
+            callLogs.length = 0;
+            for (var j = 0; j < ls.length; j++) { callLogs.push(ls[j]); }
+            try { renderFrequentlyCalled(); } catch (e) { }
+            try { renderCallLogs(); } catch (e) { }
         };
-
-        /* ---- data pushed from Kotlin ---- */
         window.CX_setStatus = function (s) {
             applySipStatus(s === 'online' ? 'online' : (s === 'offline' ? 'offline' : 'none'));
-        };
-        window.CX_setAccent = function (hex) {
-            if (!hex) { return; }
-            document.documentElement.style.setProperty('--cx-accent', hex);
-            var st = document.getElementById('cx-accent-style');
-            if (!st) { st = document.createElement('style'); st.id = 'cx-accent-style'; document.head.appendChild(st); }
-            var a = 'var(--cx-accent)';
-            var soft = 'color-mix(in srgb, ' + a + ' 14%, transparent)';
-            var faint = 'color-mix(in srgb, ' + a + ' 8%, transparent)';
-            st.textContent = [
-                '.text-blue-600,.text-blue-700,.text-sky-600,.text-sky-700{color:' + a + ' !important}',
-                '.dark .dark\\:text-blue-300,.dark .dark\\:text-blue-400,.dark .dark\\:text-sky-300,.dark .dark\\:text-sky-400{color:' + a + ' !important}',
-                '.bg-blue-50,.bg-blue-100,.bg-sky-50,.bg-sky-100{background-color:' + soft + ' !important}',
-                '.bg-blue-500,.bg-blue-600{background-color:' + a + ' !important}',
-                '.border-blue-200\\/80{border-color:' + soft + ' !important}',
-                '.bg-sky-50,.dark .dark\\:bg-sky-950\\/50{background-color:' + faint + ' !important}',
-                '#dialpad-fab{background-image:none !important;background-color:' + a + ' !important;box-shadow:0 10px 24px -6px ' + soft + ' !important}',
-                '.nav-pill.bg-blue-100{background-color:' + soft + ' !important}'
-            ].join('\n');
         };
         window.CX_setTheme = function (dark) {
             document.documentElement.classList.toggle('dark', !!dark);
@@ -1144,43 +1779,165 @@
             var spans = b.querySelectorAll('span');
             if (spans.length) { spans[spans.length - 1].textContent = text; }
         };
-        window.CX_setCalls = function (json, groupsJson) {
-            if (groupsJson) { try { window.CX_GROUPS = JSON.parse(groupsJson); } catch (e) { } }
-            var arr = JSON.parse(json || '[]');
-            callLogs.length = 0;
-            for (var i = 0; i < arr.length; i++) { callLogs.push(arr[i]); }
-            renderCallLogs();
+        window.CX_setSimOperators = function (s1, s2) {
+            function set(btnId, name) {
+                if (!name) return;
+                var b = document.getElementById(btnId);
+                if (!b) return;
+                var spans = b.querySelectorAll('span');
+                if (spans.length > 1) { spans[1].textContent = name; }
+            }
+            set('route-sim1-btn', s1);
+            set('route-sim2-btn', s2);
         };
-        window.CX_setFrequent = function (json) {
-            var arr = JSON.parse(json || '[]');
-            frequentlyCalled.length = 0;
-            for (var i = 0; i < arr.length; i++) { frequentlyCalled.push(arr[i]); }
-            renderFrequentlyCalled();
+        window.CX_setAccent = function (hex) {
+            if (!hex) { return; }
+            document.documentElement.style.setProperty('--cx-accent', hex);
+            var st = document.getElementById('cx-accent-style');
+            if (!st) { st = document.createElement('style'); st.id = 'cx-accent-style'; document.head.appendChild(st); }
+            var a = 'var(--cx-accent)';
+            var soft = 'color-mix(in srgb, ' + a + ' 14%, transparent)';
+            var faint = 'color-mix(in srgb, ' + a + ' 8%, transparent)';
+            st.textContent = [
+                '.text-\\[\\#2563EB\\]{color:' + a + ' !important}',
+                '.bg-\\[\\#2563EB\\]{background-color:' + a + ' !important}',
+                '.bg-blue-50,.bg-blue-100,.bg-blue-50\\/90{background-color:' + soft + ' !important}',
+                '.border-blue-200\\/70,.border-blue-200\\/80{border-color:' + soft + ' !important}',
+                '#dialpad-fab{background-color:' + a + ' !important}',
+                '.from-\\[\\#2563EB\\]{--tw-gradient-from:' + a + ' !important;--tw-gradient-stops:var(--tw-gradient-from),var(--tw-gradient-to,rgba(255,255,255,0)) !important}'
+            ].join('\n');
         };
 
-        /* ---- native screens ---- */
+        /* ---------------- helpers ---------------- */
+        function contactByName(name) {
+            if (!name) return null;
+            name = String(name).trim();
+            for (var i = 0; i < contacts.length; i++) {
+                if (contacts[i].name === name) return contacts[i];
+            }
+            return null;
+        }
+        function profileContact() {
+            return currentProfileContactId ? getContactById(currentProfileContactId) : null;
+        }
+
+        /* ---------------- real actions ---------------- */
+        window.startSimulatedCall = function (contact, route) {
+            var save = false;
+            try { save = !!document.getElementById('selector-default-checkbox').checked; } catch (e) { }
+            try { NB.callRoute(String(contact.number || ''), String(contact.name || ''), String(route || 'SIP'), save); } catch (e) { }
+        };
+        window.endSimulatedCall = function () { };
+
+        window.copyToClipboard = function (text) {
+            try { NB.copy(String(text || '')); } catch (e) { }
+            showToast('Copied ' + text);
+        };
+
+        window.openDialpadWithNumber = function (num) {
+            try { NB.dialer(String(num || '')); } catch (e) { }
+        };
+
+        /* swipe-left / menu delete: remove here at once, tell the phone after the Undo window */
+        var pendingDelete = null;
+        window.deleteCallLog = function (logId) {
+            var index = -1;
+            for (var i = 0; i < callLogs.length; i++) { if (String(callLogs[i].id) === String(logId)) { index = i; break; } }
+            if (index < 0) return;
+            var removed = callLogs.splice(index, 1)[0];
+            lastDeletedLog = { item: removed, index: index };
+            renderCallLogs();
+            pendingDelete = removed;
+            var commit = function () {
+                if (!pendingDelete) return;
+                try { NB.deleteCall(String(pendingDelete.number || ''), Number(pendingDelete.ts || 0)); } catch (e) { }
+                pendingDelete = null;
+            };
+            var timer = setTimeout(commit, 4300);
+            showToast('Call log deleted', function () {
+                clearTimeout(timer);
+                if (pendingDelete) {
+                    callLogs.splice(index, 0, pendingDelete);
+                    pendingDelete = null;
+                    lastDeletedLog = null;
+                    renderCallLogs();
+                }
+            });
+        };
+
+        var origToggleBlock = window.toggleBlockContact;
+        window.toggleBlockContact = function (contactId) {
+            var c = getContactById(contactId);
+            if (origToggleBlock) origToggleBlock(contactId);
+            try { NB.block(String(c.number || ''), String(c.name || ''), !!c.blocked); } catch (e) { }
+        };
+
+        var origDeleteHistory = window.deleteContactHistory;
+        window.deleteContactHistory = function (contactId) {
+            var c = getContactById(contactId);
+            if (origDeleteHistory) origDeleteHistory(contactId);
+            try { NB.deleteHistory(String(c.number || '')); } catch (e) { }
+        };
+
+        var origToast = window.showToast;
+        window.showToast = function (message, undoCallback) {
+            var msg = String(message || '');
+            if (msg.indexOf('Opening SMS to ') === 0) {
+                var c = contactByName(msg.substring(16)) || profileContact();
+                if (c) { try { NB.sms(String(c.number)); } catch (e) { } return; }
+            }
+            if (msg.indexOf('Opening WhatsApp for ') === 0) {
+                var w = contactByName(msg.substring(21)) || profileContact();
+                if (w) { try { NB.openApp('whatsapp', String(w.number), String(w.email || '')); } catch (e) { } return; }
+            }
+            if (msg.indexOf('Opening Telegram for ') === 0) {
+                var t = contactByName(msg.substring(21)) || profileContact();
+                if (t) { try { NB.openApp('telegram', String(t.number), String(t.email || '')); } catch (e) { } return; }
+            }
+            if (msg.indexOf('Opening Gmail to ') === 0) {
+                var g = profileContact();
+                try { NB.openApp('gmail', g ? String(g.number) : '', g ? String(g.email || '') : ''); } catch (e) { }
+                return;
+            }
+            if (origToast) origToast(message, undoCallback);
+        };
+
+        /* "Add / Edit Contact" in the item menu opens the phone's contact editor instead of the sheet */
+        var origOpenProfile = window.openContactProfile;
+        window.openContactProfile = function (contactId, editMode) {
+            if (editMode) {
+                var c = getContactById(contactId);
+                if (c) {
+                    try { NB.openApp('contact', String(c.number || ''), String(c.name || '')); } catch (e) { }
+                    return;
+                }
+            }
+            if (origOpenProfile) return origOpenProfile.apply(this, arguments);
+        };
+
+        /* native screens for the header + FAB */
         document.addEventListener('click', function (e) {
-            var el = e.target && e.target.closest ? e.target.closest('#profile-trigger,#balance-btn,#analytics-btn,#menu-settings-btn,#view-all-freq-btn,.nav-tab,#dialpad-fab,#theme-toggle-btn') : null;
+            var editBtn = e.target && e.target.closest ? e.target.closest('#profile-edit-toggle-btn') : null;
+            if (editBtn) {
+                var pc = profileContact();
+                if (pc) { try { NB.openApp('contact', String(pc.number || ''), String(pc.name || '')); } catch (err) { } }
+                return;
+            }
+            var el = e.target && e.target.closest ? e.target.closest('#profile-trigger,#balance-btn,#dialpad-fab,#view-all-freq-btn,#theme-toggle-btn,.menu-sip-chip') : null;
             if (!el) return;
-            var id = el.id;
             try {
-                if (id === 'profile-trigger') { e.stopPropagation(); e.preventDefault(); NB.sip(); }
-                else if (id === 'balance-btn') { e.stopPropagation(); NB.balance(); }
-                else if (id === 'analytics-btn') { e.stopPropagation(); NB.analytics(); }
-                else if (id === 'menu-settings-btn') { e.stopPropagation(); NB.settings(); }
-                else if (id === 'view-all-freq-btn') { e.stopPropagation(); NB.favorites(); }
-                else if (id === 'dialpad-fab') { e.stopPropagation(); NB.dialer(); }
-                else if (el.classList && el.classList.contains('nav-tab')) { NB.navigate(el.dataset.tab || 'Calls'); }
-                else if (id === 'theme-toggle-btn') {
-                    /* their handler toggles the class first, then we persist it natively */
+                if (el.id === 'profile-trigger') { e.stopPropagation(); e.preventDefault(); NB.sip(); }
+                else if (el.id === 'balance-btn') { e.stopPropagation(); NB.balance(); }
+                else if (el.id === 'dialpad-fab') { e.stopPropagation(); e.preventDefault(); NB.dialer(''); }
+                else if (el.id === 'view-all-freq-btn') { e.stopPropagation(); NB.favorites(); }
+                else if (el.id === 'theme-toggle-btn') {
                     setTimeout(function () {
-                        try { NB.theme(document.documentElement.classList.contains('dark')); } catch (e) { }
+                        try { NB.theme(document.documentElement.classList.contains('dark')); } catch (err) { }
                     }, 30);
                 }
             } catch (err) { }
         }, true);
 
-        /* the page is ready -> let Kotlin push the real data */
         try { NB.ready(); } catch (e) { }
     })();
     </script>
