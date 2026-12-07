@@ -102,11 +102,22 @@ jobs:
       - name: Publish installable APK download
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: callerx-v1.5.51
-          name: CallerX Android APK v1.5.51
+          tag_name: callerx-v1.5.52
+          name: CallerX Android APK v1.5.52
           target_commitish: ${{ github.sha }}
           body: |
             Installable CallerX Android APK.
+
+            v1.5.52 — Speed:
+            - Removed the custom "calm fling" that deliberately slowed every list: it started the
+              fling at 55% of your swipe and damped it 10% per frame, which is exactly what made
+              the call log, contacts and messages crawl. Every list now uses the default, fast
+              Android fling physics.
+            - Contact photos are decoded at ~128 px and kept in a small memory cache. Accepting a
+              full-resolution camera photo for a 44 dp avatar allocated megabytes per row, so
+              scrolling stuttered and the garbage collector ran constantly.
+            - The blocked-number list is parsed once instead of once per visible call row on
+              every recomposition.
 
             v1.5.51 — The call screen now shows where the audio goes:
             - The audio button at the bottom right turns blue and switches to a headset icon
