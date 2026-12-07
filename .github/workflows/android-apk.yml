@@ -102,11 +102,22 @@ jobs:
       - name: Publish installable APK download
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: callerx-v1.5.54
-          name: CallerX Android APK v1.5.54
+          tag_name: callerx-v1.5.56
+          name: CallerX Android APK v1.5.56
           target_commitish: ${{ github.sha }}
           body: |
             Installable CallerX Android APK.
+
+            v1.5.56 — (same as 1.5.55, plus native dark-mode sync and apostrophe-safe names)
+
+            v1.5.55 — Home screen is now the designer's own HTML file:
+            - assets/web/callerx_home.html is the supplied mock, rendered 1:1 in a WebView
+              (bundled Tailwind build + bundled Inter font, so it works offline).
+            - Real data is pushed in: call log with today/yesterday/day groups, frequently
+              called, SIP online / offline / no-account status, balance, dark mode.
+            - Real actions come back: tap a row or the FAB dial-pad to place a real SIP/SIM
+              call, profile -> SIP account screen, menu -> Settings, analytics -> analytics.
+            - Bottom bar of the web design replaces the native bar on the Home tab only.
 
             v1.5.54 — Truecaller-style home:
             - One slim header strip on every tab: round SIP-account avatar on the left with a
