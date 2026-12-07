@@ -5561,7 +5561,6 @@ private fun CallerXApp(activity: MainActivity) {
                 bottomBar = { }
             ) { padding ->
                 Column(Modifier.fillMaxSize().padding(padding)) {
-                  Box(Modifier.weight(1f)) {
                     if (tab == "Calls") {
                         /* The home screen *is* the designer's own file
                            (assets/web/callerx_home.html) rendered in a WebView - same markup,
@@ -5657,7 +5656,7 @@ private fun CallerXApp(activity: MainActivity) {
                                     }
                                 }
                             ),
-                            modifier = Modifier.fillMaxSize().statusBarsPadding()
+                            modifier = Modifier.fillMaxWidth().weight(1f).statusBarsPadding()
                         )
                     } else {
                     /* Starred contacts — used by the search counter, the Favorites tab, Contacts and the Favorites Widget. */
@@ -5775,8 +5774,7 @@ private fun CallerXApp(activity: MainActivity) {
                         }
                     }
                     }
-                  }
-                  AppNavBar(tab = tab, updateBadge = activity.updateInfo != null) { key -> tab = key; query = "" }
+                    AppNavBar(tab = tab, updateBadge = activity.updateInfo != null) { key -> tab = key; query = "" }
                 }
             }
         }
