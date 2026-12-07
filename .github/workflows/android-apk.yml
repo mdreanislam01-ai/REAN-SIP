@@ -102,11 +102,20 @@ jobs:
       - name: Publish installable APK download
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: callerx-v1.5.65
-          name: CallerX Android APK v1.5.65
+          tag_name: callerx-v1.5.66
+          name: CallerX Android APK v1.5.66
           target_commitish: ${{ github.sha }}
           body: |
             Installable CallerX Android APK.
+
+            v1.5.66 — Calls search now really finds numbers:
+            - The design only did a raw substring test on the log rows, so typing a number in
+              local form (017...) never matched a stored +88017... and saved contacts without a
+              call in the log never appeared. Search now matches on digits (country code /
+              prefix tolerant) and lists BOTH a "Contacts" section and a "Call log" section.
+            - Name search still works, the direction chips still filter the log part, tapping a
+              result opens the contact profile and the green call button dials it.
+            - Clearing the field (or the back arrow) restores the normal call log.
 
             v1.5.65 — fixes the blank Calls screen introduced in v1.5.63:
             - The home page no longer forces a height with dynamic viewport units (on some
