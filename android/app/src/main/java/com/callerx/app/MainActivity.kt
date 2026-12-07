@@ -6614,20 +6614,23 @@ private fun HeaderBalanceChip(
     onClick: () -> Unit
 ) {
     val accent = MaterialTheme.colorScheme.primary
+    /* Pixel copy of the Calls page pill (`#balance-btn`): 18dp tall, 6dp side padding, 3dp gap,
+       10dp wallet glyph, 10sp semibold text, accent tint at 14 % with a matching hairline edge.
+       Same numbers on every tab and sub-page. */
     Surface(
         onClick = onClick,
         shape = RoundedCornerShape(50),
-        color = accent.copy(alpha = 0.10f),
-        border = BorderStroke(1.dp, accent.copy(alpha = 0.18f)),
+        color = accent.copy(alpha = 0.14f),
+        border = BorderStroke(1.dp, accent.copy(alpha = 0.14f)),
         modifier = Modifier.padding(end = 2.dp)
     ) {
         Row(
-            Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+            Modifier.height(18.dp).padding(horizontal = 6.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(2.5.dp)
+            horizontalArrangement = Arrangement.spacedBy(3.dp)
         ) {
             if (loading) {
-                CircularProgressIndicator(color = accent, strokeWidth = 1.3.dp, modifier = Modifier.size(8.dp))
+                CircularProgressIndicator(color = accent, strokeWidth = 1.3.dp, modifier = Modifier.size(10.dp))
             } else {
                 Icon(
                     Icons.Filled.AccountBalanceWallet, lx("SIP Balance", "SIP ব্যালেন্স"),
@@ -6635,9 +6638,10 @@ private fun HeaderBalanceChip(
                 )
             }
             Text(
-                label, fontSize = 9.5.sp, fontWeight = FontWeight.SemiBold, color = accent,
+                label, fontSize = 10.sp, lineHeight = 10.sp, fontWeight = FontWeight.SemiBold,
+                letterSpacing = (-0.2).sp, color = accent,
                 maxLines = 1, overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.widthIn(max = 64.dp)
+                modifier = Modifier.widthIn(max = 66.dp)
             )
         }
     }
