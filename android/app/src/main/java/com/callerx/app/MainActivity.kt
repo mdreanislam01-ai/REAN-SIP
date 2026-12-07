@@ -792,8 +792,6 @@ object SipEngine {
             }
             val c = Factory.instance().createCore(buildCoreConfig(soundsDir), null, ctx)
             core = c
-            registerDeviceReceiver(ctx)   // re-route when a headset is plugged/unplugged
-            registerAudioDeviceCallback(ctx)  // USB-C/Bluetooth devices that appear late
             c.addListener(object : CoreListenerStub() {
                 override fun onMessagesReceived(core: Core, chatRoom: ChatRoom, messages: Array<out ChatMessage?>) {
                     try {
@@ -902,7 +900,6 @@ object SipEngine {
                                     a.callStartedAt = 0L; a.recording = false
                                 }
                                 callStartedAtMirror = 0L
-                                resetRouteState()
                                 if (a != null && waiting) {
                                     a.waitingName = remoteName
                                     a.waitingNumber = remoteNumber
@@ -1018,7 +1015,9 @@ object SipEngine {
                                     triggerCallAnswerVibration(appContext)
                                 }
                                 stopIncomingVibration()
-                                mainHandler.postDelayed({ routeAudio(a?.speaker ?: speakerPreferred) }, 300)
+                                /* Android routes the call; only a saved preference (e.g. Speaker)
+                                   is applied once. */
+                                mainHandler.postDelayed({ try { reapplyAudioRoute() } catch (_: Throwable) { } }, 300L)
                                 applyMuteToCalls()
                                 startCodecWatch()
                             }
@@ -1043,7 +1042,6 @@ object SipEngine {
                                 stopIncomingVibration()
                                 acquireCallLocks()
                                 acquireAudioFocus()
-                                mainHandler.postDelayed({ routeAudio(a?.speaker ?: speakerPreferred) }, 150)
                                 applyMuteToCalls()
                                 autoStartPreparedRecording()
                                 maybeAutoRecord()
@@ -1130,14 +1128,11 @@ object SipEngine {
                         updateProximityWakeLock()
                         if (active) {
                             showCallNotification()
-                            if (streamsUp) startRoutePolling() else stopRoutePolling()
                             startInCallSampler()
                             refreshCallMirror()
                         } else {
                             cancelCallNotification()
-                            stopRoutePolling()
                             stopInCallSampler()
-                            resetRouteState()
                             refreshCallMirror()
                             /* A register that was skipped while the call was up runs now. */
                             if (refreshPending) { refreshPending = false; scheduleRefresh(1500) }
@@ -1179,13 +1174,9 @@ object SipEngine {
         /* Stopping the Core with a call up terminates the call and re-enters liblinphone from
            the service's onDestroy — never do that while a call is in progress. */
         if (callActive) return
-        try { audioDeviceCallback?.let { cb -> appContext?.getSystemService(AudioManager::class.java)?.unregisterAudioDeviceCallback(cb) } } catch (_: Exception) { }
-        audioDeviceCallback = null
         try { appContext?.getSystemService(ConnectivityManager::class.java)?.unregisterNetworkCallback(netCallback) } catch (_: Exception) { }
         try { appContext?.let { ProximityScreenController.update(it, inActiveCall = false, speakerOn = false) } } catch (_: Exception) { }
         stopInCallSampler()
-        stopRoutePolling()
-        resetRouteState()
         releaseCallLocks()
         releaseAudioFocus()
         try { core?.stop() } catch (_: Exception) { }
@@ -1272,7 +1263,6 @@ object SipEngine {
     }
 
     private fun releaseCallLocks() {
-        try { stopRoutePolling() } catch (_: Exception) { }
         try { callWakeLock?.takeIf { it.isHeld }?.release() } catch (_: Exception) { }
         callWakeLock = null
         try { callWifiLock?.takeIf { it.isHeld }?.release() } catch (_: Exception) { }
@@ -1335,8 +1325,7 @@ object SipEngine {
         try {
             appContext?.getSharedPreferences("callerx", Context.MODE_PRIVATE)?.edit()?.putString("setting:callRoute", route)?.apply()
         } catch (_: Exception) { }
-        speakerPreferred = route == "speaker"
-        routeAudio(speakerPreferred)
+        applyAudioRoute(route)
     }
 
     /** Bluetooth is connected but exposes no call (HFP/SCO) profile — headset audio is impossible. */
@@ -1518,405 +1507,132 @@ object SipEngine {
 
     private var announcedRoute = ""
 
-    /** Call audio now goes through [externalRouteLabel] (or back to the phone). */
-    private fun announceRouteIfChanged(ctx: Context) {
-        try {
-            val sig = currentRouteSignature()
-            if (sig == announcedRoute) return
-            announcedRoute = sig
-            val label = externalRouteLabel()
-            val msg = if (label.isBlank()) "Headset disconnected · call audio on the phone" else "$label connected · call audio routed"
-            mainHandler.post { try { android.widget.Toast.makeText(ctx, msg, android.widget.Toast.LENGTH_SHORT).show() } catch (_: Exception) { } }
-            /* Streams already running on the old device: rebuild them so a newly plugged headset gets audio. */
-            if (callActive && label.isNotBlank() && autoSwitchToHeadset()) {
-                mainHandler.postDelayed({ try { restartCallAudio() } catch (_: Exception) { } }, 400L)
-            }
-        } catch (_: Exception) { }
-    }
-
-    /** Called by the Activity while it is on screen so plug/unplug is noticed outside calls. */
-    fun checkHeadsetChange(context: Context) {
-        if (callActive) return                     // the route poller already announces during calls
-        announceRouteIfChanged(context)
-    }
-
     /** The speaker state shown in the UI (not a leftover flag from the previous call). */
     private fun currentSpeakerWanted(): Boolean = CallBridge.activity?.speaker ?: speakerPreferred
 
-    fun routeAudio(preferSpeaker: Boolean) {
-        /* A headset that appears mid-call takes the audio back from the speaker unless the user
-           explicitly pressed Speaker after the headset was connected. */
-        var prefer = preferSpeaker
-        if (prefer && !speakerChosenByUser && externalRouteLabel().isNotBlank()) {
-            prefer = false
-            CallBridge.activity?.speaker = false
-        }
-        speakerPreferred = prefer
-        val wasSpeaker = speakerWasOn
-        speakerWasOn = prefer
-        val ctx = appContext ?: return
-        val c = core
-        try {
-            val am = ctx.getSystemService(AudioManager::class.java)
-            val choice = when {
-                headsetOnly() -> "auto"        // never fall back to the loudspeaker
-                prefer -> "speaker"
-                /* Speaker pressed off with nothing plugged in: go back to the earpiece
-                   explicitly, because in "auto" CallerX deliberately leaves the device
-                   alone and the phone would stay on the loudspeaker. */
-                wasSpeaker && !prefer && externalRouteLabel().isBlank() -> "earpiece"
-                else -> forcedRoute()
-            }
+    /* ---------- Call audio output ------------------------------------------------------------
+       All the previous device guessing is gone: no AudioDeviceCallback, no polling, no
+       liblinphone device juggling, no forcing the earpiece. Call audio now works the way Google
+       Phone and Truecaller do:
+         • Android (and liblinphone) route a call to a plugged-in headset by themselves;
+         • the app changes the route only when the user asks for one — the Speaker button opens
+           the list of devices the phone actually reports, and picking one applies it.
+       ------------------------------------------------------------------------------------- */
 
-            /* The same route is re-checked every 1.5 s. Re-assigning the same liblinphone
-               device restarts its audio stream, so only a real change is applied. */
-            val signature = buildString {
-                append(choice).append('|').append(prefer).append('|').append(headsetOnly()).append('|')
-                append(currentRouteSignature())
-            }
-            if (callActive && signature == routeApplySignature) {
-                routeLinphoneDevices(choice, c, force = false)
-                return
-            }
-            routeApplySignature = signature
-            appliedLibDevice = ""
-
-            if (am != null && am.mode != AudioManager.MODE_IN_COMMUNICATION) {
-                try { am.mode = AudioManager.MODE_IN_COMMUNICATION } catch (_: Exception) { }
-            }
-
-            /* Routing is owned by liblinphone (exactly like the Linphone app): its Android
-               sound card picks the communication device and starts/stops Bluetooth SCO itself.
-               The app used to call AudioManager.setCommunicationDevice() with the earpiece in
-               "auto" mode and speakerphone off, which overrode the SDK — that is why wired and
-               Bluetooth headsets stayed silent while the phone earpiece worked. */
-            val handled = routeLinphoneDevices(choice, c, force = true)
-            /* Only if liblinphone cannot see the device (some OEM audio HALs) fall back to
-               AudioManager — and only for a real external device, never for the earpiece. */
-            if (!handled && am != null) applyAudioManagerRoute(am, choice)
-
-            if (am != null && !prefer && forcedRoute() == "auto") {
-                try { assertExternalCommunicationDevice(am) } catch (_: Throwable) { }
-            }
-
-            headsetActive = when (choice) {
-                "bluetooth", "wired", "usb" -> true
-                "speaker", "earpiece" -> false
-                else -> externalRouteLabel().isNotBlank()
-            }
-
-            /* A headset can appear 0.3–2.4 s after the call starts. Re-apply only when the
-               device actually changed, never the same one (that is what killed calls before). */
-            cancelRouteReapplies()
-            if (callActive) {
-                listOf(400L, 1200L, 2400L).forEach { delayMs ->
-                    val r = Runnable {
-                        if (!callActive) return@Runnable
-                        val current = try { liveCall()?.outputAudioDevice?.type?.name ?: "" } catch (_: Exception) { "" }
-                        /* Retry only when the device we asked for is not the one in use — this is
-                           what catches a headset that appears a second after the call connects. */
-                        if (appliedLibDevice.isNotBlank() && !current.equals(appliedLibDevice, ignoreCase = true)) {
-                            routeLinphoneDevices(choice, core, force = true)
-                        }
-                    }
-                    routeReapplies.add(r)
-                    mainHandler.postDelayed(r, delayMs)
+    /** Route currently in use, for the tick mark in the picker. */
+    fun currentAudioRoute(): String {
+        val ctx = appContext ?: return if (speakerPreferred) "speaker" else "auto"
+        val am = try { ctx.getSystemService(AudioManager::class.java) } catch (_: Exception) { null } ?: return "auto"
+        return try {
+            if (Build.VERSION.SDK_INT >= 31) {
+                when (am.communicationDevice?.type) {
+                    AudioDeviceInfo.TYPE_BUILTIN_SPEAKER -> "speaker"
+                    AudioDeviceInfo.TYPE_BUILTIN_EARPIECE -> "earpiece"
+                    AudioDeviceInfo.TYPE_BLUETOOTH_SCO, AudioDeviceInfo.TYPE_BLE_HEADSET,
+                    AudioDeviceInfo.TYPE_HEARING_AID -> "bluetooth"
+                    AudioDeviceInfo.TYPE_WIRED_HEADSET, AudioDeviceInfo.TYPE_WIRED_HEADPHONES -> "wired"
+                    AudioDeviceInfo.TYPE_USB_HEADSET, AudioDeviceInfo.TYPE_USB_DEVICE -> "usb"
+                    else -> "auto"
                 }
-            }
-            announceRouteIfChanged(ctx)
-            updateProximityWakeLock()
-        } catch (t: Throwable) { recordNonFatal("routeAudio", t) }
+            } else if (am.isSpeakerphoneOn) "speaker" else "auto"
+        } catch (_: Exception) { "auto" }
     }
-
-    /** True when the device liblinphone currently uses already matches the wanted route. */
-    private fun routeMatches(choice: String, current: String): Boolean = when (choice) {
-        "speaker" -> current.contains("Speaker", ignoreCase = true)
-        "earpiece" -> current.contains("Earpiece", ignoreCase = true)
-        "bluetooth" -> current.contains("Bluetooth", ignoreCase = true) || current.contains("Hearing", ignoreCase = true)
-        "usb", "wired" -> current.contains("Headset", ignoreCase = true) ||
-            current.contains("Headphone", ignoreCase = true) || current.contains("Usb", ignoreCase = true)
-        else -> true
-    }
-
-    private fun isExternalDeviceTypeName(name: String): Boolean =
-        listOf("Bluetooth", "Hearing", "Headset", "Headphone", "Usb", "USB", "Aux", "Line")
-            .any { name.contains(it, ignoreCase = true) }
 
     /**
-     * Emergency fallback for ROMs where liblinphone does not enumerate a plugged-in headset.
-     * It never selects the earpiece/speaker in "auto" mode, so it cannot undo a working route.
+     * Applies a route ("auto", "speaker", "earpiece", "bluetooth", "wired", "usb") to the live
+     * call. "auto" hands the choice back to Android, which is what makes a headset work on every
+     * phone without the app guessing anything.
      */
     @Suppress("DEPRECATION")
-    private fun applyAudioManagerRoute(am: AudioManager, choice: String) {
+    fun applyAudioRoute(key: String) {
+        val ctx = appContext ?: return
+        val am = try { ctx.getSystemService(AudioManager::class.java) } catch (_: Exception) { null } ?: return
+        speakerPreferred = key == "speaker"
+        speakerChosenByUser = key == "speaker"
+        CallBridge.activity?.speaker = key == "speaker"
         try {
             if (Build.VERSION.SDK_INT >= 31) {
-                when (choice) {
-                    "speaker" -> communicationTarget(am, "speaker")?.let { dev -> try { am.setCommunicationDevice(dev) } catch (_: Exception) { } }
-                    "earpiece" -> communicationTarget(am, "earpiece")?.let { dev -> try { am.setCommunicationDevice(dev) } catch (_: Exception) { } }
-                    else -> {
-                        /* Automatic mode: wired/USB-C/earpiece are left to Android + liblinphone.
-                           Only a Bluetooth headset that the SDK did not route gets a SCO push. */
-                        if (bluetoothConnected() && am.communicationDevice?.type != AudioDeviceInfo.TYPE_BLUETOOTH_SCO) {
-                            try { am.startBluetoothSco() } catch (_: Exception) { }
-                            try { am.isBluetoothScoOn = true } catch (_: Exception) { }
-                            mainHandler.postDelayed({
-                                try {
-                                    if (callActive) {
-                                        val bt = am.availableCommunicationDevices.firstOrNull { it.type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO }
-                                        if (bt != null) am.setCommunicationDevice(bt)
-                                    }
-                                } catch (_: Exception) { }
-                            }, 700L)
-                        }
+                val devices = am.availableCommunicationDevices
+                val dev = when (key) {
+                    "speaker" -> devices.firstOrNull { it.type == AudioDeviceInfo.TYPE_BUILTIN_SPEAKER }
+                    "earpiece" -> devices.firstOrNull { it.type == AudioDeviceInfo.TYPE_BUILTIN_EARPIECE }
+                    "bluetooth" -> devices.firstOrNull {
+                        it.type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO ||
+                            it.type == AudioDeviceInfo.TYPE_BLE_HEADSET || it.type == AudioDeviceInfo.TYPE_HEARING_AID
+                    }
+                    "wired" -> devices.firstOrNull {
+                        it.type == AudioDeviceInfo.TYPE_WIRED_HEADSET || it.type == AudioDeviceInfo.TYPE_WIRED_HEADPHONES
+                    }
+                    "usb" -> devices.firstOrNull {
+                        it.type == AudioDeviceInfo.TYPE_USB_HEADSET || it.type == AudioDeviceInfo.TYPE_USB_DEVICE
+                    }
+                    else -> null
+                }
+                if (dev != null) {
+                    am.setCommunicationDevice(dev)
+                } else if (key == "auto") {
+                    /* Back to the phone default: Android picks the headset that is plugged in,
+                       otherwise the earpiece. */
+                    am.clearCommunicationDevice()
+                }
+            } else {
+                when (key) {
+                    "speaker" -> am.isSpeakerphoneOn = true
+                    "bluetooth" -> { am.startBluetoothSco(); am.isBluetoothScoOn = true }
+                    "earpiece", "auto" -> {
+                        am.isSpeakerphoneOn = false
+                        try { am.stopBluetoothSco(); am.isBluetoothScoOn = false } catch (_: Exception) { }
                     }
                 }
-            } else {
-                val wantBt = choice == "bluetooth" || (choice == "auto" && bluetoothConnected())
-                if (wantBt) {
-                    try { am.startBluetoothSco() } catch (_: Exception) { }
-                    try { am.isBluetoothScoOn = true } catch (_: Exception) { }
-                } else if (choice == "speaker" || choice == "earpiece") {
-                    try { am.stopBluetoothSco() } catch (_: Exception) { }
-                    try { am.isBluetoothScoOn = false } catch (_: Exception) { }
-                    try { am.isSpeakerphoneOn = choice == "speaker" } catch (_: Exception) { }
-                }
             }
         } catch (_: Exception) { }
-    }
-
-    private var routeApplySignature = ""
-    private var appliedLibDevice = ""
-    private val routeReapplies = mutableListOf<Runnable>()
-
-    private fun cancelRouteReapplies() {
-        routeReapplies.forEach { try { mainHandler.removeCallbacks(it) } catch (_: Exception) { } }
-        routeReapplies.clear()
-    }
-
-    /** Forgets what was applied so the next call starts from a clean slate. */
-    private fun resetRouteState() {
-        cancelRouteReapplies()
-        routeApplySignature = ""
-        appliedLibDevice = ""
+        headsetActive = key == "bluetooth" || key == "wired" || key == "usb" ||
+            (key == "auto" && currentAudioRoute() != "earpiece" && currentAudioRoute() != "speaker")
     }
 
     /**
-     * Selects the output (and for headsets the input) device of the live call through
-     * liblinphone, like the official Linphone app does. Returns true when a device was set.
+     * Every output this phone offers right now: Automatic, the earpiece, the loudspeaker and
+     * whichever Bluetooth / wired / USB-C headset is connected. This is the list the Speaker
+     * button opens during a call.
      */
-    private fun routeLinphoneDevices(choice: String, c: Core?, force: Boolean = false): Boolean {
-        if (c == null) return false
-        return try {
-            val devices: List<AudioDevice> = try { c.audioDevices.toList() } catch (_: Exception) { emptyList() }
-            if (devices.isEmpty()) return false
-            /* core.audioDevices contains playback entries first, then capture entries, and a
-               USB-C headset appears in both halves under the same name ("Headset"). The output
-               device is therefore the FIRST name match and the capture device the LAST one —
-               taking neither distinction into account is what used to hand a microphone to
-               setOutputAudioDevice, which the SDK ignores without any error. */
-            fun pick(list: List<AudioDevice>, vararg names: String): AudioDevice? =
-                list.firstOrNull { d -> names.any { n -> d.type.name.contains(n, ignoreCase = true) } }
-            fun pickLast(list: List<AudioDevice>, vararg names: String): AudioDevice? =
-                list.lastOrNull { d -> names.any { n -> d.type.name.contains(n, ignoreCase = true) } }
-            val outs = devices
-            val ins = devices
-            val headsetNames = arrayOf("Headset", "Headphone", "Wired", "Usb", "USB", "Aux", "Line")
-            val btNames = arrayOf("Bluetooth", "HearingAid", "Ble")
-            val bt = pick(outs, *btNames)
-            val wired = pick(outs, *headsetNames)
-            val speaker = pick(outs, "Speaker")
-            val earpiece = pick(outs, "Earpiece")
-            val target = when (choice) {
-                "speaker" -> speaker
-                "earpiece" -> earpiece
-                "bluetooth" -> bt
-                "usb", "wired" -> wired ?: bt
-                /* auto: Bluetooth first, then a wired/USB headset, then nothing (the SDK's own
-                   default, i.e. the earpiece, is left untouched). */
-                else -> bt ?: wired
-            } ?: return false
-            val key = target.type.name
-            if (!force && key == appliedLibDevice) return true
-            val call = liveCall()
-            val current = try { call?.outputAudioDevice?.type?.name ?: "" } catch (_: Exception) { "" }
-            if (current.equals(key, ignoreCase = true)) { appliedLibDevice = key; return true }
-            if (call != null) {
-                call.outputAudioDevice = target
-                /* The capture side is a separate device object; a headset must also carry the
-                   microphone, otherwise the caller hears the phone mic (or nothing). */
-                val inputTarget = when (choice) {
-                    "bluetooth" -> pickLast(ins, *btNames) ?: target
-                    else -> if (isExternalDeviceTypeName(key)) pickLast(ins, *headsetNames) ?: target else null
-                }
-                if (inputTarget != null) {
-                    try { call.inputAudioDevice = inputTarget } catch (_: Exception) { }
-                }
-            } else {
-                try { c.outputAudioDevice = target } catch (_: Exception) { }
+    fun audioRouteChoices(): List<Pair<String, String>> {
+        val ctx = appContext
+        val base = mutableListOf("auto" to "Automatic (headset if connected)", "earpiece" to "Phone earpiece", "speaker" to "Speaker")
+        val am = try { ctx?.getSystemService(AudioManager::class.java) } catch (_: Exception) { null } ?: return base
+        val devices: List<AudioDeviceInfo> = try {
+            if (Build.VERSION.SDK_INT >= 31) am.availableCommunicationDevices.toList()
+            else am.getDevices(AudioManager.GET_DEVICES_OUTPUTS).toList()
+        } catch (_: Exception) { emptyList() }
+        for (d in devices) {
+            val name = try { d.productName?.toString().orEmpty() } catch (_: Exception) { "" }
+            val label = when (d.type) {
+                AudioDeviceInfo.TYPE_BLUETOOTH_SCO, AudioDeviceInfo.TYPE_BLE_HEADSET, AudioDeviceInfo.TYPE_HEARING_AID ->
+                    "Bluetooth" + if (name.isBlank()) "" else " · $name"
+                AudioDeviceInfo.TYPE_WIRED_HEADSET, AudioDeviceInfo.TYPE_WIRED_HEADPHONES ->
+                    "Wired headset" + if (name.isBlank()) "" else " · $name"
+                AudioDeviceInfo.TYPE_USB_HEADSET, AudioDeviceInfo.TYPE_USB_DEVICE ->
+                    "USB-C headset" + if (name.isBlank()) "" else " · $name"
+                else -> null
+            } ?: continue
+            val key = when (d.type) {
+                AudioDeviceInfo.TYPE_BLUETOOTH_SCO, AudioDeviceInfo.TYPE_BLE_HEADSET, AudioDeviceInfo.TYPE_HEARING_AID -> "bluetooth"
+                AudioDeviceInfo.TYPE_WIRED_HEADSET, AudioDeviceInfo.TYPE_WIRED_HEADPHONES -> "wired"
+                else -> "usb"
             }
-            appliedLibDevice = key
-            if (key.contains("Bluetooth", true) || key.contains("Hearing", true)) mirrorToAudioManager(key)
-            true
-        } catch (t: Throwable) { recordNonFatal("routeLinphoneDevices", t); false }
-    }
-
-    /** Android's own handle on a plugged-in wired / USB-C headset, if the phone offers one. */
-    private fun externalWiredDevice(am: AudioManager): AudioDeviceInfo? {
-        if (Build.VERSION.SDK_INT < 31) return null
-        return try {
-            val devs = am.availableCommunicationDevices
-            devs.firstOrNull { it.type == AudioDeviceInfo.TYPE_USB_HEADSET }
-                ?: devs.firstOrNull { it.type == AudioDeviceInfo.TYPE_WIRED_HEADSET }
-                ?: devs.firstOrNull { it.type == AudioDeviceInfo.TYPE_WIRED_HEADPHONES }
-                ?: devs.firstOrNull { it.type == AudioDeviceInfo.TYPE_USB_DEVICE }
-                ?: devs.firstOrNull { it.type == AudioDeviceInfo.TYPE_USB_ACCESSORY }
-        } catch (_: Exception) { null }
-    }
-
-    /**
-     * The Android audio HAL follows AudioManager's communication device, while
-     * mediastreamer2 sets that device from its own device id — which in this SDK is an AAudio
-     * *name* ("AAudio: USB-Audio … [Headset]") rather than an Android id. The HAL can therefore
-     * stay on the earpiece while the SIP stream believes it is on the headset, which is exactly
-     * "the test tone plays but the call is silent". Re-asserting the plugged-in headset while the
-     * call runs is what makes a Type-C earphone audible, and it is a no-op when nothing is
-     * plugged in.
-     */
-    private fun assertExternalCommunicationDevice(am: AudioManager) {
-        if (Build.VERSION.SDK_INT < 31) return
-        try {
-            val dev = externalWiredDevice(am) ?: return
-            if (am.communicationDevice?.id != dev.id) am.setCommunicationDevice(dev)
-        } catch (_: Exception) { }
-    }
-
-    /**
-     * Keeps AudioManager's communication device in sync with the device liblinphone picked.
-     * On Xiaomi/Oppo/Realme ROMs the audio HAL follows AudioManager, not the stream, so a
-     * Type-C headset stays silent unless both stacks agree on the same device.
-     */
-    private fun mirrorToAudioManager(key: String) {
-        if (Build.VERSION.SDK_INT < 31) return
-        try {
-            val am = appContext?.getSystemService(AudioManager::class.java) ?: return
-            val want = when {
-                key.contains("Bluetooth", true) || key.contains("Hearing", true) -> AudioDeviceInfo.TYPE_BLUETOOTH_SCO
-                key.contains("Usb", true) -> AudioDeviceInfo.TYPE_USB_HEADSET
-                key.contains("Headphone", true) -> AudioDeviceInfo.TYPE_WIRED_HEADPHONES
-                key.contains("Headset", true) -> AudioDeviceInfo.TYPE_WIRED_HEADSET
-                else -> return
-            }
-            val dev = am.availableCommunicationDevices.firstOrNull { it.type == want } ?: return
-            if (am.communicationDevice?.id == dev.id) return
-            am.setCommunicationDevice(dev)
-        } catch (_: Exception) { }
-    }
-
-    /** Rebuilds the running call's audio stream so a newly chosen device takes effect immediately. */
-    fun restartCallAudio(): Boolean {
-        val call = liveCall() ?: return false
-        return try {
-            resetRouteState()
-            routeAudio(currentSpeakerWanted())
-            if (call.state == Call.State.StreamsRunning) {
-                call.pause()
-                mainHandler.postDelayed({
-                    try {
-                        liveCall()?.let { live ->
-                            if (live.state == Call.State.Paused || live.state == Call.State.Pausing) live.resume()
-                        }
-                    } catch (_: Exception) { }
-                }, 800L)
-                true
-            } else false
-        } catch (t: Throwable) { recordNonFatal("restartCallAudio", t); false }
-    }
-
-    /** Auto-move audio to a headset that is plugged in during a call (Settings toggle). */
-    fun autoSwitchToHeadset(): Boolean = try {
-        appContext?.getSharedPreferences("callerx", Context.MODE_PRIVATE)?.getBoolean("setting:autoSwitchAudio", true) ?: true
-    } catch (_: Exception) { true }
-
-    /* Re-routes as soon as a headset is plugged in / removed or a Bluetooth
-       device connects, even in the middle of a call. */
-    /* ACTION_HEADSET_PLUG does not fire for USB-C earphones on many ROMs (Xiaomi/HyperOS
-       included), so while a call is running the device list is polled instead — that is what
-       makes a Type-C headset that is plugged in during a call take over the audio. */
-    private var routePolling = false
-    private val routePoll = object : Runnable {
-        override fun run() {
-            if (!callActive) { routePolling = false; return }
-            /* Some ROMs (MIUI/HyperOS, ColorOS) drop the app out of MODE_IN_COMMUNICATION
-               mid-call, and then the headset stays silent because the audio HAL leaves the
-               voice path. Put it back without touching the device selection. */
-            try {
-                val am = appContext?.getSystemService(AudioManager::class.java)
-                if (am != null) {
-                    if (am.mode != AudioManager.MODE_IN_COMMUNICATION) am.mode = AudioManager.MODE_IN_COMMUNICATION
-                    /* Keep a plugged-in USB-C / wired headset as the HAL's communication
-                       device; mediastreamer2 may have pointed it at the earpiece. */
-                    if (!speakerPreferred && forcedRoute() == "auto") assertExternalCommunicationDevice(am)
-                }
-            } catch (_: Throwable) { }
-            try { routeAudio(currentSpeakerWanted()) } catch (_: Throwable) { }
-            mainHandler.postDelayed(this, 1500L)
+            base.add(key to label)
         }
+        return base.distinctBy { it.first }
     }
 
-    private fun startRoutePolling() {
-        if (routePolling) return
-        routePolling = true
-        mainHandler.postDelayed(routePoll, 1200L)
+    /** Speaker button: on ⇄ off. */
+    fun routeAudio(preferSpeaker: Boolean) {
+        applyAudioRoute(if (preferSpeaker) "speaker" else "auto")
     }
 
-    private fun stopRoutePolling() {
-        routePolling = false
-        try { mainHandler.removeCallbacks(routePoll) } catch (_: Exception) { }
-    }
-
-    /* AudioDeviceCallback fires for USB-C and Bluetooth devices that the old
-       ACTION_HEADSET_PLUG broadcast never reports (Xiaomi/HyperOS and many others). */
-    private var audioDeviceCallback: AudioDeviceCallback? = null
-    private fun registerAudioDeviceCallback(ctx: Context) {
-        if (audioDeviceCallback != null) return
-        if (Build.VERSION.SDK_INT < 23) return
-        try {
-            val am = ctx.getSystemService(AudioManager::class.java) ?: return
-            val cb = object : AudioDeviceCallback() {
-                override fun onAudioDevicesAdded(addedDevices: Array<out AudioDeviceInfo>?) {
-                    mainHandler.postDelayed({
-                        if (callActive) { appliedLibDevice = ""; routeApplySignature = ""; routeAudio(currentSpeakerWanted()) }
-                    }, 350)
-                }
-                override fun onAudioDevicesRemoved(removedDevices: Array<out AudioDeviceInfo>?) {
-                    mainHandler.postDelayed({
-                        if (callActive) { appliedLibDevice = ""; routeApplySignature = ""; routeAudio(currentSpeakerWanted()) }
-                    }, 350)
-                }
-            }
-            am.registerAudioDeviceCallback(cb, mainHandler)
-            audioDeviceCallback = cb
-        } catch (_: Exception) { audioDeviceCallback = null }
-    }
-
-    private var deviceReceiver: BroadcastReceiver? = null
-    private fun registerDeviceReceiver(ctx: Context) {
-        if (deviceReceiver != null) return
-        deviceReceiver = object : BroadcastReceiver() {
-            override fun onReceive(context: Context?, intent: Intent?) {
-                mainHandler.postDelayed({
-                    if (callActive) try { routeAudio(currentSpeakerWanted()) } catch (_: Exception) { }
-                }, 400)
-            }
-        }
-        try {
-            val filter = android.content.IntentFilter().apply {
-                addAction(AudioManager.ACTION_HEADSET_PLUG)
-                addAction(AudioManager.ACTION_SCO_AUDIO_STATE_UPDATED)
-                addAction(android.bluetooth.BluetoothAdapter.ACTION_CONNECTION_STATE_CHANGED)
-            }
-            ctx.registerReceiver(deviceReceiver, filter)
-        } catch (_: Exception) { deviceReceiver = null }
+    /** Re-applies the route that is still stored in Settings (used by the audio screens). */
+    fun reapplyAudioRoute() {
+        val key = try { forcedRoute() } catch (_: Exception) { "auto" }
+        applyAudioRoute(if (key.isBlank()) "auto" else key)
     }
 
     /** Applies the STUN/ICE settings immediately and re-registers every account. */
@@ -2371,9 +2087,6 @@ object SipEngine {
     /* ---------- SIP calls ---------- */
     fun startSipCall(number: String, name: String, accountIndex: Int = -1, video: Boolean = false): Boolean {
         val a = CallBridge.activity
-        /* Fresh call: forget the previous call's route so the audio route is applied once for
-           the new call instead of being considered "already done". */
-        resetRouteState()
         callStartedAtMirror = 0L
         a?.activeCallSource = "SIP VOIP · HD AUDIO"
         val clean = number.trim().replace(" ", "").replace("-", "")
@@ -4808,13 +4521,10 @@ class MainActivity : FragmentActivity() {
             callStartedAt = TelecomCallBridge.callStartedAt
             callUiRequested = true
         }
-        headsetWatchHandler.removeCallbacks(headsetWatch)
-        headsetWatchHandler.postDelayed(headsetWatch, 1500L)
     }
 
     override fun onPause() {
         super.onPause()
-        headsetWatchHandler.removeCallbacks(headsetWatch)
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -5027,16 +4737,7 @@ class MainActivity : FragmentActivity() {
         else -> if (SipEngine.bluetoothConnected() && SipEngine.bluetoothCallAudioReady()) "Automatic · Bluetooth" else "Automatic"
     }
 
-    fun audioRouteOptions(): List<Pair<String, String>> = buildList {
-        add("auto" to "Automatic (Bluetooth → wired → earpiece)")
-        add("earpiece" to "Phone earpiece")
-        add("speaker" to "Speaker")
-        if (SipEngine.bluetoothConnected()) {
-            add("bluetooth" to if (SipEngine.bluetoothCallAudioReady()) "Bluetooth headset" else "Bluetooth connected, but it has no call-audio (HFP) profile")
-        }
-        add("usb" to "USB-C headset")
-        add("wired" to "Wired headset (3.5 mm / adapter)")
-    }
+    fun audioRouteOptions(): List<Pair<String, String>> = SipEngine.audioRouteChoices()
 
     fun prefsRouteChoice(): String = prefs().getString("setting:callRoute", "auto") ?: "auto"
 
@@ -5045,14 +4746,8 @@ class MainActivity : FragmentActivity() {
     fun playTestTone() { SipEngine.playTestTone() }
 
     /** Rebuilds the running call's audio stream so a just-chosen route takes effect. */
-    fun restartCallAudio(): Boolean = SipEngine.restartCallAudio()
-
-    fun autoSwitchAudioEnabled(): Boolean = SipEngine.autoSwitchToHeadset()
-
-    fun setAutoSwitchAudio(on: Boolean) {
-        prefs().edit().putBoolean("setting:autoSwitchAudio", on).apply()
-        resumeTick++
-    }
+    fun restartCallAudio(): Boolean { SipEngine.reapplyAudioRoute(); return true }
+    fun currentCallRoute(): String = SipEngine.currentAudioRoute()
 
     fun contactNameForNumber(number: String): String {
         val key = canonicalDigits(number)
@@ -5070,14 +4765,6 @@ class MainActivity : FragmentActivity() {
         resumeTick++
     }
 
-    /* Plug / unplug while the app is open: a toast tells the user where call audio went. */
-    private val headsetWatchHandler = Handler(Looper.getMainLooper())
-    private val headsetWatch = object : Runnable {
-        override fun run() {
-            try { SipEngine.checkHeadsetChange(this@MainActivity) } catch (_: Exception) { }
-            headsetWatchHandler.postDelayed(this, 3000L)
-        }
-    }
 
     /** Android 12+ needs the runtime Bluetooth permission before a headset can carry call audio. */
     fun needsBluetoothPermission(): Boolean = Build.VERSION.SDK_INT >= 31 &&
@@ -8310,7 +7997,7 @@ private fun NativeCallScreen(
                                                 ) { Text(lx("Call 2nd Line", "২য় লাইন কল করুন"), color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.Bold) }
                                             }
                                             "audio" -> {
-                                                val selected = remember(subPanel) { activity.prefsRouteChoice() }
+                                                val selected = remember(subPanel, activity.resumeTick) { activity.currentCallRoute() }
                                                 activity.audioRouteOptions().forEach { (id, lbl) ->
                                                     val sel = selected == id
                                                     Surface(
@@ -8447,9 +8134,11 @@ private fun NativeCallScreen(
                                         .background(if (activity.speaker) accent else surfaceBtn)
                                         .border(1.dp, if (activity.speaker) accent else outline, CircleShape)
                                         .clickable {
-                                            val next = !activity.speaker
-                                            activity.setSpeakerOn(next)
-                                            toastMsg = if (next) lx("Speakerphone on", "স্পিকার চালু হয়েছে") else lx("Earpiece active", "ইয়ারপিস চালু হয়েছে")
+                                            /* Like Google Phone / Truecaller: the audio button opens the
+                                               list of outputs this phone reports (speaker, earpiece,
+                                               Bluetooth, wired, USB-C) and lets the user pick one. */
+                                            expanded = true
+                                            subPanel = "audio"
                                         },
                                     contentAlignment = Alignment.Center
                                 ) {
@@ -10318,17 +10007,7 @@ private fun SettingsScreen(
 
                 /* ---------- Audio & codec ---------- */
                 "audio" -> {
-                    SettingRow(Icons.Filled.Headset, Palette[6], lx("Audio output", "অডিও আউটপুট"), "${lx("Now", "এখন")}: ${activity.callRouteLabel()}", onClick = { showAudioRouteSettings = true })
                     SettingRow(Icons.Filled.RecordVoiceOver, Palette[1], lx("Voice clarity & noise control", "ভয়েস ক্লিয়ারিটি ও নয়েজ কন্ট্রোল"), "${VoiceProfileConfig.label(VoiceProfileConfig.current(context))} · ${lx("Echo cancel", "ইকো ক্যান্সেল")} ${if (VoiceProfileConfig.echoCancelEnabled(context)) lx("on", "চালু") else lx("off", "বন্ধ")}", onClick = { showVoiceProfile = true })
-                    SettingRow(Icons.Filled.Hearing, Palette[0], lx("Move audio to a new headset automatically", "নতুন হেডসেট লাগালে অটো অডিও সরান"), if (activity.autoSwitchAudioEnabled()) lx("On · plugging a headset during a call moves audio", "চালু · কল চলাকালীন হেডসেট লাগালে অডিও চলে যাবে") else lx("Off · switch route manually in Audio", "বন্ধ · অডিও মেনু থেকে নিজে রুট বেছে নিন"), onClick = {
-                        activity.setAutoSwitchAudio(!activity.autoSwitchAudioEnabled())
-                    })
-                    SettingRow(Icons.Filled.Headphones, Palette[0], lx("Call audio only through headset", "শুধু হেডসেটে কল অডিও"), if (activity.headsetOnlyEnabled()) lx("On · never plays on phone speaker", "চালু · ফোনের স্পিকারে কখনো বাজবে না") else lx("Off · speaker and earpiece allowed", "বন্ধ · স্পিকার ও ইয়ারপিস চালু"), onClick = {
-                        activity.setHeadsetOnly(!activity.headsetOnlyEnabled())
-                    })
-                    if (Build.VERSION.SDK_INT >= 31) SettingRow(Icons.Filled.Bluetooth, Palette[0], lx("Bluetooth call audio", "ব্লুটুথ কল অডিও"), if (activity.needsBluetoothPermission()) lx("Permission needed · tap to allow", "অনুমতি প্রয়োজন · ট্যাপ করুন") else lx("Allowed · headsets ready", "অনুমতি আছে · হেডসেট প্রস্তুত"), onClick = {
-                        activity.requestBluetoothPermission()
-                    })
                     SettingRow(Icons.Filled.MusicNote, Palette[4], lx("Ringtone", "রিংটোন"), activity.ringtoneLabel(), onClick = { activity.pickRingtone() })
                     SettingRow(Icons.Filled.Vibration, Palette[5], lx("Incoming vibration", "কল আসার ভাইব্রেশন"), when (vibrationStyle) { 0 -> lx("Short buzz", "ছোট ভাইব্রেশন"); 2 -> lx("Long buzz", "দীর্ঘ ভাইব্রেশন"); else -> lx("Double buzz", "ডাবল ভাইব্রেশন") }, onClick = { showVibration = true })
                     SettingRow(Icons.Filled.Dialpad, Palette[1], lx("Keypad tones", "কীপ্যাড টোন"), if (prefs.getBoolean("setting:keypadTone", true)) lx("On · tone plays on key press", "চালু · বোতাম চাপলে শব্দ হবে") else lx("Off · silent dial pad", "বন্ধ · নীরব ডায়ালপ্যাড"), onClick = {
