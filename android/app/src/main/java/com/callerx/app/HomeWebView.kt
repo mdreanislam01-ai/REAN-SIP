@@ -34,7 +34,10 @@ data class WebHomeState(
     val white: Boolean = false,          /* "White" theme: pure white surfaces, no slate tint */
     val accent: String = "#0087FF",
     val sim1Operator: String = "",
-    val sim2Operator: String = ""
+    val sim2Operator: String = "",
+    /* One entry per enabled SIP account: {"index","label","number","online","balance"}.
+       The call-route sheet renders a card per line, so every account can be dialled from. */
+    val sipAccountsJson: String = "[]"
 )
 
 class WebHomeActions(
@@ -79,6 +82,7 @@ class WebHomeHolder {
         send("balance", "window.CX_setBalance(${JSONObject.quote(s.balance)});")
         send("data", "window.CX_setData(${JSONObject.quote(s.contactsJson)}, ${JSONObject.quote(s.callsJson)}, ${JSONObject.quote(s.groupsJson)});")
         send("sims", "window.CX_setSimOperators(${JSONObject.quote(s.sim1Operator)}, ${JSONObject.quote(s.sim2Operator)});")
+        send("sipaccts", "if (window.CX_setSipAccounts) window.CX_setSipAccounts(${JSONObject.quote(s.sipAccountsJson)});")
     }
 
     /** Called by the page once the bridge is alive. */

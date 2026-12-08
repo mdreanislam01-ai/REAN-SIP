@@ -5773,8 +5773,30 @@ private fun CallerXApp(activity: MainActivity) {
                         val blockedSnapshot = remember(activity.resumeTick, activity.blockedNumbers().size) {
                             activity.blockedNumbers().toSet()
                         }
+                        /* Every enabled SIP line with its own status and portal balance: the
+                           call-route sheet offers one card per account (SIP 1, SIP 2, …). */
+                        val regStatesNow = SipEngine.accountRegStates.toMap()
+                        val sipLinesJson = remember(activity.accountsTick, activity.resumeTick, SipPortalStore.version, regStatesNow) {
+                            val arr = org.json.JSONArray()
+                            activity.accountsList()
+                                .filter { it.enabled && it.user.isNotBlank() && it.domain.isNotBlank() }
+                                .forEachIndexed { i, acc ->
+                                    val k = SipPortalStore.accountKey(acc.user, acc.domain)
+                                    val cfg = SipPortalStore.getConfig(context, k)
+                                    val info = SipPortalStore.getBalance(context, k)
+                                    val hasPortal = cfg.portalUrl.isNotBlank() || cfg.balanceApiUrl.isNotBlank()
+                                    arr.put(org.json.JSONObject().apply {
+                                        put("index", i)
+                                        put("label", acc.displayName.ifBlank { acc.name }.ifBlank { acc.user })
+                                        put("number", acc.user)
+                                        put("online", regStatesNow[k] == "ok")
+                                        put("balance", if (hasPortal) info.balanceText else "")
+                                    })
+                                }
+                            arr.toString()
+                        }
                         val webState = remember(
-                            recentCalls, contacts, photoByNumber, dark, pureWhite, statusW, balTextW, accentHex, simOps, blockedSnapshot
+                            recentCalls, contacts, photoByNumber, dark, pureWhite, statusW, balTextW, accentHex, simOps, blockedSnapshot, sipLinesJson
                         ) {
                             buildWebHomeState(
                                 white = pureWhite && !dark,
@@ -5788,7 +5810,8 @@ private fun CallerXApp(activity: MainActivity) {
                                 dark = dark,
                                 accent = accentHex,
                                 sim1 = simOps.first,
-                                sim2 = simOps.second
+                                sim2 = simOps.second,
+                                sipAccounts = sipLinesJson
                             )
                         }
                         CallerXHomeWeb(
@@ -7073,7 +7096,8 @@ private fun buildWebHomeState(
     white: Boolean = false,
     accent: String,
     sim1: String,
-    sim2: String
+    sim2: String,
+    sipAccounts: String = "[]"
 ): WebHomeState {
     /* One contact record per number (saved contacts first, then numbers that only exist in the
        call log), exactly in the shape the design's JS expects. */
@@ -7924,45 +7948,47 @@ private fun CallSheetDialog(
                         }
                     }
                     Spacer(Modifier.height(20.dp))
-                    CallRouteTile(
-                        title = "SIP",
-                        pill = when {
-                            activity.registered -> "Online"
-                            activity.activeSipAccount() != null -> "Offline"
-                            else -> "No Account"
-                        },
-                        pillStrong = activity.registered,
-                        pillWarn = !activity.registered && activity.activeSipAccount() != null,
-                        pillDot = true,
-                        subtitle = sipLine,
-                        gradient = listOf(Color(0xFF10B981), Color(0xFF0D9488)),
-                        simDigit = null,
-                        dark = dark, cardBg = cardBg, cardEdge = cardEdge,
-                        strongColor = strongColor, subColor = subColor,
-                        onClick = { onChoose("SIP") }
-                    )
-                    /* Several SIP accounts? Offer each one as its own route (kept from the old sheet). */
-                    val sipAccounts = activity.accountsList().filter { it.enabled }
-                    if (sipAccounts.size > 1) {
-                        Spacer(Modifier.height(8.dp))
-                        Row(
-                            Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-                            horizontalArrangement = Arrangement.spacedBy(6.dp)
-                        ) {
-                            sipAccounts.forEachIndexed { index, acc ->
-                                Surface(
-                                    onClick = { onChoose("SIP#$index") },
-                                    shape = RoundedCornerShape(50),
-                                    color = MaterialTheme.colorScheme.primary.copy(alpha = 0.10f)
-                                ) {
-                                    Text(
-                                        (acc.displayName.ifBlank { acc.user }).ifBlank { "Account ${index + 1}" },
-                                        fontSize = 11.5.sp, maxLines = 1,
-                                        color = MaterialTheme.colorScheme.primary,
-                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
-                                    )
-                                }
-                            }
+                    /* One card per SIP account added in the app: "SIP 1", "SIP 2", … each with its
+                       own name/number, registration state and portal balance. */
+                    val sipLinesSheet = activity.accountsList()
+                        .filter { it.enabled && it.user.isNotBlank() && it.domain.isNotBlank() }
+                    if (sipLinesSheet.isEmpty()) {
+                        CallRouteTile(
+                            title = "SIP", pill = "No Account", pillStrong = false, pillWarn = false, pillDot = true,
+                            subtitle = "HD Voice",
+                            gradient = listOf(Color(0xFF10B981), Color(0xFF0D9488)), simDigit = null,
+                            dark = dark, cardBg = cardBg, cardEdge = cardEdge,
+                            strongColor = strongColor, subColor = subColor,
+                            onClick = { onChoose("SIP") }
+                        )
+                    } else {
+                        sipLinesSheet.forEachIndexed { i, acc ->
+                            if (i > 0) Spacer(Modifier.height(10.dp))
+                            val accKey = SipPortalStore.accountKey(acc.user, acc.domain)
+                            val accCfg = remember(accKey, balVer) { SipPortalStore.getConfig(activity, accKey) }
+                            val accInfo = remember(accKey, balVer) { SipPortalStore.getBalance(activity, accKey) }
+                            val hasPortal = accCfg.portalUrl.isNotBlank() || accCfg.balanceApiUrl.isNotBlank()
+                            val online = SipEngine.accountStatus(acc.user, acc.domain) == "ok"
+                            val accName = acc.displayName.ifBlank { acc.name }
+                            CallRouteTile(
+                                title = "SIP ${i + 1}",
+                                pill = if (online) "Online" else "Offline",
+                                pillStrong = online,
+                                pillWarn = !online,
+                                pillDot = true,
+                                subtitle = listOfNotNull(
+                                    accName.takeIf { it.isNotBlank() && it != acc.user },
+                                    acc.user,
+                                    if (hasPortal && accInfo.balanceText.isNotBlank())
+                                        lx("Balance", "ব্যালেন্স") + ": " + accInfo.balanceText
+                                    else "HD Voice"
+                                ).joinToString(" · "),
+                                gradient = listOf(Color(0xFF10B981), Color(0xFF0D9488)),
+                                simDigit = null,
+                                dark = dark, cardBg = cardBg, cardEdge = cardEdge,
+                                strongColor = strongColor, subColor = subColor,
+                                onClick = { onChoose("SIP#$i") }
+                            )
                         }
                     }
                     sims.forEach { (slot, carrier, _) ->

@@ -110,6 +110,8 @@
         /* The ID selector above outranks Tailwind's `.hidden`, so honour it explicitly: the pill
            stays invisible until the app pushes a real balance (no placeholder number). */
         #balance-btn.hidden { display: none !important; }
+        /* Several SIP lines + SIMs can make the route sheet taller than the screen. */
+        #call-selector-panel { max-height: 88vh; overflow-y: auto; -webkit-overflow-scrolling: touch; }
         #balance-btn svg { width: 10px !important; height: 10px !important; min-width: 10px;
             max-width: 10px; flex: 0 0 10px; display: block; }
         #balance-btn span { font-size: 10px; font-weight: 600; line-height: 1; white-space: nowrap;
@@ -539,30 +541,8 @@
 
                 <!-- 3 Sleek Route Cards -->
                 <div class="space-y-2.5 mb-5">
-                    <!-- 1. SIP (VoIP) -->
-                    <button id="route-sip-btn" type="button" class="group w-full flex items-center justify-between p-3.5 rounded-2xl bg-slate-50/90 dark:bg-[#0B1120]/70 border border-slate-200/90 dark:border-slate-700/80 hover:border-emerald-400/70 dark:hover:border-emerald-500/50 hover:bg-emerald-50/40 dark:hover:bg-emerald-950/25 active:scale-[0.985] transition-all">
-                        <div class="flex items-center gap-3.5 min-w-0">
-                            <div class="w-11 h-11 rounded-[14px] bg-gradient-to-br from-emerald-500 to-teal-600 text-white flex items-center justify-center flex-shrink-0 shadow-sm shadow-emerald-500/25">
-                                <svg class="w-[22px] h-[22px]" fill="none" stroke="currentColor" stroke-width="1.9" viewBox="0 0 24 24">
-                                    <circle cx="12" cy="12" r="9"/>
-                                    <path stroke-linecap="round" d="M3.6 9h16.8M3.6 15h16.8M12 3a13.5 13.5 0 010 18M12 3a13.5 13.5 0 000 18"/>
-                                </svg>
-                            </div>
-                            <div class="text-left min-w-0">
-                                <div class="flex items-center gap-2">
-                                    <span class="text-[15.5px] font-bold text-slate-900 dark:text-white">SIP</span>
-                                    <span id="selector-sip-badge" class="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-semibold bg-emerald-100 dark:bg-emerald-500/20 text-emerald-700 dark:text-emerald-300">
-                                        <span class="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-pulse"></span>
-                                        Online
-                                    </span>
-                                </div>
-                                <p id="selector-sip-line" class="text-[12px] text-slate-500 dark:text-slate-400 mt-0.5 tabular-nums">HD Voice</p>
-                            </div>
-                        </div>
-                        <svg class="w-4 h-4 text-slate-400 group-hover:text-emerald-500 group-hover:translate-x-0.5 transition-all flex-shrink-0" fill="none" stroke="currentColor" stroke-width="2.4" viewBox="0 0 24 24">
-                            <path stroke-linecap="round" stroke-linejoin="round" d="M9 5l7 7-7 7"/>
-                        </svg>
-                    </button>
+                    <!-- 1. SIP lines: one card per SIP account added in the app (filled by JS) -->
+                    <div id="selector-sip-routes" class="space-y-2.5"></div>
 
                     <!-- 2. SIM 1 (Banglalink) -->
                     <button id="route-sim1-btn" type="button" class="group w-full flex items-center justify-between p-3.5 rounded-2xl bg-slate-50/90 dark:bg-[#0B1120]/70 border border-slate-200/90 dark:border-slate-700/80 hover:border-blue-400/70 dark:hover:border-blue-500/50 hover:bg-blue-50/40 dark:hover:bg-blue-950/25 active:scale-[0.985] transition-all">
@@ -859,8 +839,16 @@
         }
 
         function getRouteLabel(route) {
+            route = String(route || 'SIP');
             if (route === 'SIM 1') return 'SIM 1 · Banglalink';
             if (route === 'SIM 2') return 'SIM 2 · Robi';
+            if (route.indexOf('SIP#') === 0) {
+                var idx = parseInt(route.slice(4), 10);
+                var acc = cxSipAccounts[idx];
+                var tag = 'SIP ' + (isNaN(idx) ? 1 : idx + 1);
+                if (acc && acc.label && acc.label !== acc.number) tag += ' · ' + acc.label;
+                return tag;
+            }
             return 'SIP';
         }
 
@@ -1301,17 +1289,8 @@
             document.getElementById('selector-contact-number').textContent = contact.number;
             document.getElementById('selector-default-checkbox').checked = Boolean(contact.defaultRoute);
 
-            const badge = document.getElementById('selector-sip-badge');
-            if (currentSipStatus === 'online') {
-                badge.innerHTML = `<span class="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-pulse"></span> Online`;
-                badge.className = 'inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-semibold bg-emerald-100 dark:bg-emerald-500/20 text-emerald-700 dark:text-emerald-300';
-            } else if (currentSipStatus === 'offline') {
-                badge.innerHTML = `<span class="w-1.5 h-1.5 rounded-full bg-amber-500"></span> Offline`;
-                badge.className = 'inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-semibold bg-amber-100 dark:bg-amber-500/20 text-amber-700 dark:text-amber-300';
-            } else {
-                badge.innerHTML = `<span class="w-1.5 h-1.5 rounded-full bg-rose-500"></span> No Account`;
-                badge.className = 'inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-semibold bg-rose-100 dark:bg-rose-500/20 text-rose-700 dark:text-rose-300';
-            }
+            /* One route card per SIP account, each with its own name/number, status and balance. */
+            renderSipRoutes();
 
             /* Never show a stale number: paint what we have, then ask the app for a live fetch. */
             if (window.__cxPaintRouteBalance) window.__cxPaintRouteBalance(window.__cxBalance);
@@ -1326,6 +1305,55 @@
         function closeCallSelectorSheet() {
             closeSheet('call-selector-overlay', 'call-selector-backdrop', 'call-selector-panel');
         }
+
+        /* ---- SIP lines in the call-route sheet: one card per account ---- */
+        var cxSipAccounts = [];
+        function cxEsc(v) {
+            return String(v == null ? '' : v).replace(/[&<>"']/g, function (c) {
+                return ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c];
+            });
+        }
+        function cxSipRouteCard(acc, i) {
+            var idx = acc && typeof acc.index === 'number' ? acc.index : i;
+            var online = acc ? !!acc.online : currentSipStatus === 'online';
+            var title = acc ? ('SIP ' + (idx + 1)) : 'SIP';
+            var badge = online
+                ? 'bg-emerald-100 dark:bg-emerald-500/20 text-emerald-700 dark:text-emerald-300'
+                : 'bg-amber-100 dark:bg-amber-500/20 text-amber-700 dark:text-amber-300';
+            var dot = online ? 'bg-emerald-500 animate-pulse' : 'bg-amber-500';
+            var bits = [];
+            if (acc && acc.label && acc.label !== acc.number) bits.push(cxEsc(acc.label));
+            if (acc && acc.number) bits.push(cxEsc(acc.number));
+            bits.push(acc && acc.balance ? ('Balance: ' + cxEsc(acc.balance)) : 'HD Voice');
+            return '<button type="button" data-route="SIP#' + idx + '" class="cx-sip-route group w-full flex items-center justify-between p-3.5 rounded-2xl bg-slate-50/90 dark:bg-[#0B1120]/70 border border-slate-200/90 dark:border-slate-700/80 hover:border-emerald-400/70 dark:hover:border-emerald-500/50 hover:bg-emerald-50/40 dark:hover:bg-emerald-950/25 active:scale-[0.985] transition-all">'
+                + '<div class="flex items-center gap-3.5 min-w-0">'
+                + '<div class="w-11 h-11 rounded-[14px] bg-gradient-to-br from-emerald-500 to-teal-600 text-white flex items-center justify-center flex-shrink-0 shadow-sm shadow-emerald-500/25">'
+                + '<svg class="w-[22px] h-[22px]" fill="none" stroke="currentColor" stroke-width="1.9" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path stroke-linecap="round" d="M3.6 9h16.8M3.6 15h16.8M12 3a13.5 13.5 0 010 18M12 3a13.5 13.5 0 000 18"/></svg>'
+                + '</div>'
+                + '<div class="text-left min-w-0">'
+                + '<div class="flex items-center gap-2">'
+                + '<span class="text-[15.5px] font-bold text-slate-900 dark:text-white">' + title + '</span>'
+                + '<span class="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-semibold ' + badge + '">'
+                + '<span class="w-1.5 h-1.5 rounded-full ' + dot + '"></span>' + (online ? 'Online' : 'Offline') + '</span>'
+                + '</div>'
+                + '<p class="text-[12px] text-slate-500 dark:text-slate-400 mt-0.5 tabular-nums truncate">' + bits.join(' · ') + '</p>'
+                + '</div></div>'
+                + '<svg class="w-4 h-4 text-slate-400 group-hover:text-emerald-500 group-hover:translate-x-0.5 transition-all flex-shrink-0" fill="none" stroke="currentColor" stroke-width="2.4" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M9 5l7 7-7 7"/></svg>'
+                + '</button>';
+        }
+        function renderSipRoutes() {
+            var host = document.getElementById('selector-sip-routes');
+            if (!host) return;
+            var list = (cxSipAccounts && cxSipAccounts.length) ? cxSipAccounts : [null];
+            host.innerHTML = list.map(cxSipRouteCard).join('');
+        }
+        window.CX_setSipAccounts = function (json) {
+            try {
+                var arr = typeof json === 'string' ? JSON.parse(json || '[]') : json;
+                cxSipAccounts = Array.isArray(arr) ? arr : [];
+            } catch (e) { cxSipAccounts = []; }
+            renderSipRoutes();
+        };
 
         function handleRouteSelection(route) {
             if (!pendingCallContact) return;
@@ -1371,7 +1399,15 @@
             showToast('Call ended');
         }
 
-        document.getElementById('route-sip-btn').addEventListener('click', () => handleRouteSelection('SIP'));
+        /* One card per SIP account; the delegated handler also covers cards rendered later. */
+        (function () {
+            var host = document.getElementById('selector-sip-routes');
+            if (host) host.addEventListener('click', function (e) {
+                var btn = e.target && e.target.closest ? e.target.closest('.cx-sip-route') : null;
+                if (!btn) return;
+                handleRouteSelection(btn.getAttribute('data-route') || 'SIP');
+            });
+        })();
         document.getElementById('route-sim1-btn').addEventListener('click', () => handleRouteSelection('SIM 1'));
         document.getElementById('route-sim2-btn').addEventListener('click', () => handleRouteSelection('SIM 2'));
         document.getElementById('cancel-selector-btn').addEventListener('click', closeCallSelectorSheet);
@@ -1882,6 +1918,7 @@
         };
         window.CX_setStatus = function (s) {
             applySipStatus(s === 'online' ? 'online' : (s === 'offline' ? 'offline' : 'none'));
+            try { renderSipRoutes(); } catch (e) { }
         };
         window.CX_setWhite = function (on) {
             var root = document.documentElement;
@@ -1904,6 +1941,12 @@
         window.CX_setBalance = function (text) {
             window.__cxBalance = text || '';
             window.__cxPaintRouteBalance(text);
+            /* The active account's card shows this number too (the app pushes each account's own
+               balance with the account list; this keeps a single-account sheet live). */
+            try {
+                if (!cxSipAccounts.length) renderSipRoutes();
+                else if (cxSipAccounts.length === 1) { cxSipAccounts[0].balance = window.__cxBalance; renderSipRoutes(); }
+            } catch (e) { }
             var b = document.getElementById('balance-btn');
             if (!b) return;
             if (!text) { b.classList.add('hidden'); return; }
