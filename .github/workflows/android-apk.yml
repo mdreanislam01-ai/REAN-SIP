@@ -102,11 +102,23 @@ jobs:
       - name: Publish installable APK download
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: callerx-v1.5.80
-          name: CallerX Android APK v1.5.80
+          tag_name: callerx-v1.5.81
+          name: CallerX Android APK v1.5.81
           target_commitish: ${{ github.sha }}
           body: |
             Installable CallerX Android APK.
+
+            v1.5.81 — every SIP account is a callable line:
+            - "Choose calling line" now lists one card per SIP account added in the app
+              (SIP 1, SIP 2, SIP 3 …) instead of a single SIP entry. Each card shows the
+              account name, its number, Online/Offline (per account) and its own portal balance
+              when a balance website is configured for that account.
+            - Tapping a card dials out through exactly that account; SIM 1 / SIM 2 cards stay as
+              they were, so a call can still go over the mobile network.
+            - The same list is used by the Calls page sheet and by the native sheet reached from
+              Contacts / Favorites / Messages / the dialer; the sheet scrolls when it gets tall.
+            - Incoming calls already ring on every enabled account (all of them stay registered);
+              the call screen and notification name the line that received the call.
 
             v1.5.80 — the balance updates by itself again, and tapping it answers:
             - A positive reading is accepted immediately again (v1.5.79 waited for a second probe,
