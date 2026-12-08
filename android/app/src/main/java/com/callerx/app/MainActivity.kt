@@ -5775,7 +5775,7 @@ private fun CallerXApp(activity: MainActivity) {
                         }
                         /* Every enabled SIP line with its own status and portal balance: the
                            call-route sheet offers one card per account (SIP 1, SIP 2, …). */
-                        val regStatesNow = activity.accountRegStates.toMap()
+                        val regStatesNow = SipEngine.accountRegStates.toMap()
                         val sipLinesJson = remember(activity.accountsTick, activity.resumeTick, SipPortalStore.version, regStatesNow) {
                             val arr = org.json.JSONArray()
                             activity.accountsList()
@@ -7968,7 +7968,7 @@ private fun CallSheetDialog(
                             val accCfg = remember(accKey, balVer) { SipPortalStore.getConfig(activity, accKey) }
                             val accInfo = remember(accKey, balVer) { SipPortalStore.getBalance(activity, accKey) }
                             val hasPortal = accCfg.portalUrl.isNotBlank() || accCfg.balanceApiUrl.isNotBlank()
-                            val online = activity.accountStatus(acc.user, acc.domain) == "ok"
+                            val online = SipEngine.accountStatus(acc.user, acc.domain) == "ok"
                             val accName = acc.displayName.ifBlank { acc.name }
                             CallRouteTile(
                                 title = "SIP ${i + 1}",
