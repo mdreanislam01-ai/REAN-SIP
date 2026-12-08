@@ -10231,6 +10231,16 @@ private fun SipAccountsScreen(
                         TextButton(onClick = onAdd) { Icon(Icons.Filled.Add, null, modifier = Modifier.size(16.dp)); Text(lx("Add", "যোগ"), fontWeight = FontWeight.SemiBold) }
                     }
                     Spacer(Modifier.height(6.dp))
+                    /* The switch on each account is the single place that decides which lines ring
+                       and which ones appear in “Choose calling line”. */
+                    Text(
+                        lx(
+                            "Turn an account OFF and it stops ringing and disappears from “Choose calling line”. Every account you leave ON receives calls and can place them.",
+                            "যে অ্যাকাউন্ট OFF করবেন সেটিতে আর কল আসবে না এবং “কল লাইন বাছুন” তালিকায়ও থাকবে না। যতগুলো ON থাকবে, সবগুলোতেই কল আসবে এবং সেগুলো দিয়েই কল করা যাবে।"
+                        ),
+                        fontSize = 11.5.sp, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        lineHeight = 15.sp, modifier = Modifier.padding(top = 2.dp, bottom = 6.dp)
+                    )
                     if (accounts.isEmpty()) Text(lx("No SIP account yet. Tap + Add to connect your VoIP provider.", "এখনো কোনো SIP অ্যাকাউন্ট নেই। যোগ করতে + চাপুন।"), fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(vertical = 10.dp))
                     accounts.forEachIndexed { i, a ->
                         val accKey = "${a.user}@${a.domain}"
