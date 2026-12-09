@@ -204,6 +204,46 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
     win.close();
   }
 
+  /* ---------- 7. missed/incoming/outgoing SIP call history preserves specific SIP account name ---------- */
+  {
+    const { win, errors } = boot({
+      ready() {}, balance() {}, copy() {}, sms() {}, dialer() {}, sip() {}, favorites() {},
+      analytics() {}, theme() {}, openApp() {}, block() {}, deleteCall() {}, deleteHistory() {},
+      pasteNumber() { return ''; }, callRoute() {}, chooseLine() {}
+    });
+    await sleep(250);
+    win.CX_setSipAccounts(JSON.stringify([
+      { index: 0, label: 'Amber IT', number: '09611123456', online: true, balance: '' },
+      { index: 1, label: 'Brilliant', number: '09638123456', online: true, balance: '' }
+    ]));
+    win.CX_setData(
+      JSON.stringify([
+        { id: '01799999999', name: 'Rahim', number: '01799999999', initial: 'R', bg: 'bg-sky-100', text: 'text-sky-700', defaultRoute: 'SIP#1' }
+      ]),
+      JSON.stringify([
+        { id: 1, contactId: '01799999999', group: 'TODAY', direction: 'missed', route: 'SIP · Brilliant', time: '2:55 PM', duration: '', number: '01799999999', ts: 1700000100000 },
+        { id: 2, contactId: '01799999999', group: 'TODAY', direction: 'missed', route: 'SIP · Amber IT', time: '2:54 PM', duration: '', number: '01799999999', ts: 1700000040000 }
+      ]),
+      JSON.stringify(['TODAY'])
+    );
+    await sleep(80);
+    const listText = win.document.getElementById('call-log-container').textContent;
+    check('main call log displays exact SIP account for missed calls', () => {
+      expect(listText.includes('Missed · SIP · Brilliant'), `missing Brilliant in call log: ${listText}`);
+      expect(listText.includes('Missed · SIP · Amber IT'), `missing Amber IT in call log: ${listText}`);
+      expect(listText.includes('SIP 2 · Brilliant'), `defaultRoute badge did not format SIP#1: ${listText}`);
+    });
+    win.openContactProfile('01799999999');
+    await sleep(80);
+    const profileText = win.document.getElementById('profile-body').textContent;
+    check('contact profile Call History displays exact SIP account instead of generic SIP', () => {
+      expect(profileText.includes('SIP · Brilliant'), `missing SIP · Brilliant in profile: ${profileText}`);
+      expect(profileText.includes('SIP · Amber IT'), `missing SIP · Amber IT in profile: ${profileText}`);
+      expect(errors.length === 0, errors.join('; '));
+    });
+    win.close();
+  }
+
   let failed = 0;
   for (const [ok, name] of results) {
     console.log(`${ok ? 'ok  ' : 'FAIL'}  ${name}`);

@@ -266,6 +266,16 @@ private fun fmtDur(sec: Long): String {
 }
 
 /* ---------- SIP calls are kept in our own history so they survive a cleared keypad ---------- */
+internal fun buildSipLogSourceLabel(liveLabel: String, savedLabel: String, accountKey: String): String {
+    val label = liveLabel.trim()
+        .ifBlank { savedLabel.trim() }
+        .ifBlank { accountKey.substringBefore("@").trim() }
+    return if (label.isNotBlank()) "SIP · $label" else "SIP"
+}
+
+internal fun formatSipLogSource(context: Context, accountKey: String, accountLabel: String): String =
+    buildSipLogSourceLabel(sipAccountLabel(context, accountKey), accountLabel, accountKey)
+
 private fun loadSipLog(context: Context): List<Person> {
     return try {
         val arr = JSONArray(context.getSharedPreferences("callerx", Context.MODE_PRIVATE).getString("sip_log", "[]") ?: "[]")
@@ -275,9 +285,14 @@ private fun loadSipLog(context: Context): List<Person> {
             val number = o.optString("number"); if (number.isBlank()) continue
             val name = o.optString("name").ifBlank { number }
             val ts = o.optLong("ts", 0L)
+            val source = formatSipLogSource(
+                context,
+                o.optString("accountKey"),
+                o.optString("account")
+            )
             rows.add(Person(name, number, name.firstOrNull()?.toString() ?: "?",
                 time = if (ts > 0) callLogTime(context, ts) else "",
-                callType = o.optInt("type", CallLog.Calls.OUTGOING_TYPE), source = "SIP", dur = o.optLong("dur", 0L), ts = ts))
+                callType = o.optInt("type", CallLog.Calls.OUTGOING_TYPE), source = source, dur = o.optLong("dur", 0L), ts = ts))
         }
         rows
     } catch (_: Exception) { emptyList() }
@@ -286,18 +301,32 @@ private fun loadSipLog(context: Context): List<Person> {
 /* Writes one SIP call into our own history. Kept top-level (not an Activity method) so the
    engine can still log a call when Android destroyed the Activity in the background — that
    was the reason the last number sometimes never appeared in the call log. */
-internal fun appendSipLog(context: Context, number: String, name: String, incoming: Boolean, answered: Boolean, durationSec: Long) {
+internal fun appendSipLog(
+    context: Context,
+    number: String,
+    name: String,
+    incoming: Boolean,
+    answered: Boolean,
+    durationSec: Long,
+    accountKey: String = "",
+    accountLabel: String = ""
+) {
     val clean = number.filter { it.isDigit() || it == '+' }
     if (clean.isBlank()) return
     try {
         val prefs = context.getSharedPreferences("callerx", Context.MODE_PRIVATE)
         val arr = JSONArray(prefs.getString("sip_log", "[]") ?: "[]")
+        val resolvedLabel = accountLabel.trim()
+            .ifBlank { sipAccountLabel(context, accountKey) }
+            .ifBlank { accountKey.substringBefore("@").trim() }
         val o = JSONObject()
         o.put("number", clean)
         o.put("name", name.ifBlank { clean })
         o.put("ts", System.currentTimeMillis())
         o.put("type", if (!incoming) CallLog.Calls.OUTGOING_TYPE else if (answered) CallLog.Calls.INCOMING_TYPE else CallLog.Calls.MISSED_TYPE)
         o.put("dur", durationSec.coerceAtLeast(0L))
+        if (accountKey.isNotBlank()) o.put("accountKey", accountKey.trim())
+        if (resolvedLabel.isNotBlank()) o.put("account", resolvedLabel)
         arr.put(o)
         val trimmed = JSONArray()
         for (i in maxOf(0, arr.length() - 300) until arr.length()) trimmed.put(arr.get(i))
@@ -308,13 +337,23 @@ internal fun appendSipLog(context: Context, number: String, name: String, incomi
 /* The row is written when the call STARTS and only updated when it ends. If Android kills the
    app during the call (or the call is still ringing), the number is already in the history
    instead of disappearing — the "last call number is missing" bug. */
-internal fun beginSipLog(context: Context, number: String, name: String, incoming: Boolean): Long {
+internal fun beginSipLog(
+    context: Context,
+    number: String,
+    name: String,
+    incoming: Boolean,
+    accountKey: String = "",
+    accountLabel: String = ""
+): Long {
     val clean = number.filter { it.isDigit() || it == '+' }
     if (clean.isBlank()) return 0L
     return try {
         val prefs = context.getSharedPreferences("callerx", Context.MODE_PRIVATE)
         val arr = JSONArray(prefs.getString("sip_log", "[]") ?: "[]")
         val ts = System.currentTimeMillis()
+        val resolvedLabel = accountLabel.trim()
+            .ifBlank { sipAccountLabel(context, accountKey) }
+            .ifBlank { accountKey.substringBefore("@").trim() }
         val o = JSONObject()
         o.put("number", clean)
         o.put("name", name.ifBlank { clean })
@@ -322,6 +361,8 @@ internal fun beginSipLog(context: Context, number: String, name: String, incomin
         /* 0 = still in progress, so a ringing call is not counted as a missed call. */
         o.put("type", if (incoming) 0 else CallLog.Calls.OUTGOING_TYPE)
         o.put("dur", 0L)
+        if (accountKey.isNotBlank()) o.put("accountKey", accountKey.trim())
+        if (resolvedLabel.isNotBlank()) o.put("account", resolvedLabel)
         arr.put(o)
         val trimmed = JSONArray()
         for (i in maxOf(0, arr.length() - 300) until arr.length()) trimmed.put(arr.get(i))
@@ -330,11 +371,24 @@ internal fun beginSipLog(context: Context, number: String, name: String, incomin
     } catch (_: Exception) { 0L }
 }
 
-internal fun finishSipLog(context: Context, ts: Long, incoming: Boolean, answered: Boolean, durationSec: Long, name: String, number: String) {
+internal fun finishSipLog(
+    context: Context,
+    ts: Long,
+    incoming: Boolean,
+    answered: Boolean,
+    durationSec: Long,
+    name: String,
+    number: String,
+    accountKey: String = "",
+    accountLabel: String = ""
+) {
     if (ts <= 0L) return
     try {
         val prefs = context.getSharedPreferences("callerx", Context.MODE_PRIVATE)
         val arr = JSONArray(prefs.getString("sip_log", "[]") ?: "[]")
+        val resolvedLabel = accountLabel.trim()
+            .ifBlank { sipAccountLabel(context, accountKey) }
+            .ifBlank { accountKey.substringBefore("@").trim() }
         var changed = false
         for (i in arr.length() - 1 downTo 0) {
             val o = arr.optJSONObject(i) ?: continue
@@ -343,6 +397,8 @@ internal fun finishSipLog(context: Context, ts: Long, incoming: Boolean, answere
             o.put("dur", durationSec.coerceAtLeast(0L))
             if (number.isNotBlank()) o.put("number", number.filter { it.isDigit() || it == '+' })
             if (name.isNotBlank()) o.put("name", name)
+            if (accountKey.isNotBlank()) o.put("accountKey", accountKey.trim())
+            if (resolvedLabel.isNotBlank()) o.put("account", resolvedLabel)
             changed = true
             break
         }
@@ -918,31 +974,38 @@ object SipEngine {
                                     a.callStartedAt = 0L; a.recording = false
                                 }
                                 callStartedAtMirror = 0L
+                                val resolvedInKey = resolveCallAccountKey(call, core)
+                                val ctxNow = appContext
+                                val resolvedInLabel = (if (ctxNow != null) sipAccountLabel(ctxNow, resolvedInKey) else "")
+                                    .ifBlank { resolvedInKey.substringBefore("@") }
                                 if (a != null && waiting) {
                                     a.waitingName = remoteName
                                     a.waitingNumber = remoteNumber
                                     a.callWaiting = true
                                 }
-                                sipCallIncoming = true; sipCallLogged = false
-                                incomingCallerNumber = remoteNumber
-                                activeSipNumber = remoteNumber
-                                incomingAccountKey = resolveCallAccountKey(call, core)
-                                val ctxNow = appContext
-                                val accLabel = if (ctxNow != null) sipAccountLabel(ctxNow, incomingAccountKey) else ""
-                                incomingAccountLabel = accLabel.ifBlank { incomingAccountKey.substringBefore("@") }
-                                activeAccountKey = incomingAccountKey
-                                activeAccountLabel = incomingAccountLabel
-                                /* The account that received the call is shown on the call screen
-                                   and in the notification, so several SIP lines stay distinguishable. */
-                                a?.activeCallSource = if (incomingAccountLabel.isNotBlank()) "SIP · $incomingAccountLabel" else "SIP VOIP · HD AUDIO"
-                                preRecordPath = ""
-                                recordAutoStart = false
-                                incomingCallAnswered = false
-                                missedReplyDone = false
-                                callConnected = false
-                                callStartedAt = 0L
-                                connectedVibrationFired = false
-                                if (a != null) { a.callConnected = false; a.callStartedAt = 0L }
+                                if (!waiting) {
+                                    sipCallIncoming = true; sipCallLogged = false
+                                    incomingCallerNumber = remoteNumber
+                                    activeSipNumber = remoteNumber
+                                    incomingAccountKey = resolvedInKey
+                                    incomingAccountLabel = resolvedInLabel
+                                    activeAccountKey = incomingAccountKey
+                                    activeAccountLabel = incomingAccountLabel
+                                    /* The account that received the call is shown on the call screen
+                                       and in the notification, so several SIP lines stay distinguishable. */
+                                    a?.activeCallSource = if (incomingAccountLabel.isNotBlank()) "SIP · $incomingAccountLabel" else "SIP VOIP · HD AUDIO"
+                                    preRecordPath = ""
+                                    recordAutoStart = false
+                                    incomingCallAnswered = false
+                                    missedReplyDone = false
+                                    callConnected = false
+                                    callStartedAt = 0L
+                                    connectedVibrationFired = false
+                                    if (a != null) { a.callConnected = false; a.callStartedAt = 0L }
+                                } else {
+                                    incomingAccountKey = resolvedInKey
+                                    incomingAccountLabel = resolvedInLabel
+                                }
                                 acquireCallLocks()
                                 acquireAudioFocus()
                                 val ctx = appContext
@@ -959,12 +1022,19 @@ object SipEngine {
                                     }
                                     waitingRefused -> {
                                         try { call.decline(Reason.Busy) } catch (_: Exception) { }
+                                        if (ctx != null && remoteNumber.isNotBlank()) {
+                                            appendSipLog(ctx, remoteNumber, remoteName, incoming = true, answered = false, durationSec = 0L, accountKey = resolvedInKey, accountLabel = resolvedInLabel)
+                                            showMissedCallNotification(remoteNumber, remoteName, resolvedInLabel)
+                                        }
                                         CallBridge.activity?.errorMessage = "Call waiting is off · $remoteNumber was told you are busy."
                                     }
                                     unknownCaller -> {
                                         missedReplyDone = true
                                         try { call.decline(Reason.Busy) } catch (_: Exception) { }
-                                        showMissedCallNotification(remoteNumber, "Unknown caller", incomingAccountLabel)
+                                        if (waiting && ctx != null && remoteNumber.isNotBlank()) {
+                                            appendSipLog(ctx, remoteNumber, "Unknown caller", incoming = true, answered = false, durationSec = 0L, accountKey = resolvedInKey, accountLabel = resolvedInLabel)
+                                        }
+                                        showMissedCallNotification(remoteNumber, "Unknown caller", resolvedInLabel)
                                         autoReplyToMissedCall(remoteNumber)
                                     }
                                     !applyForwarding(call, waiting) -> {
@@ -996,7 +1066,16 @@ object SipEngine {
                                    "missed" or "received" when the call ends. */
                                 if (!waiting && incomingCallerNumber.isNotBlank() && activeSipLogTs == 0L) {
                                     val logCtx = appContext
-                                    if (logCtx != null) activeSipLogTs = beginSipLog(logCtx, incomingCallerNumber, a?.activeCallName.orEmpty(), true)
+                                    if (logCtx != null) {
+                                        activeSipLogTs = beginSipLog(
+                                            logCtx,
+                                            incomingCallerNumber,
+                                            a?.activeCallName.orEmpty(),
+                                            true,
+                                            incomingAccountKey,
+                                            incomingAccountLabel
+                                        )
+                                    }
                                 }
                             }
                             Call.State.OutgoingInit, Call.State.OutgoingProgress -> {
@@ -1004,7 +1083,11 @@ object SipEngine {
                                     val logCtx = appContext
                                     val num = activeSipNumber.ifBlank { a?.activeNumber.orEmpty() }
                                     if (logCtx != null && num.isNotBlank()) {
-                                        activeSipLogTs = beginSipLog(logCtx, num, a?.activeCallName.orEmpty(), false)
+                                        val outKey = activeAccountKey.ifBlank { resolveCallAccountKey(call, core) }
+                                        val outLabel = activeAccountLabel.ifBlank {
+                                            sipAccountLabel(logCtx, outKey).ifBlank { outKey.substringBefore("@") }
+                                        }
+                                        activeSipLogTs = beginSipLog(logCtx, num, a?.activeCallName.orEmpty(), false, outKey, outLabel)
                                     }
                                 }
                                 speakerPreferred = false
@@ -1088,10 +1171,17 @@ object SipEngine {
                                     }
                                     val logCtx = appContext
                                     if (logCtx != null && logNumber.isNotBlank()) {
+                                        val endAccKey = (if (sipCallIncoming) incomingAccountKey else activeAccountKey)
+                                            .ifBlank { activeAccountKey }
+                                            .ifBlank { resolveCallAccountKey(call, core) }
+                                        val endAccLabel = (if (sipCallIncoming) incomingAccountLabel else activeAccountLabel)
+                                            .ifBlank { activeAccountLabel }
+                                            .ifBlank { sipAccountLabel(logCtx, endAccKey) }
+                                            .ifBlank { endAccKey.substringBefore("@") }
                                         if (activeSipLogTs > 0L) {
-                                            finishSipLog(logCtx, activeSipLogTs, sipCallIncoming, wasConnected, dur, logName, logNumber)
+                                            finishSipLog(logCtx, activeSipLogTs, sipCallIncoming, wasConnected, dur, logName, logNumber, endAccKey, endAccLabel)
                                         } else {
-                                            appendSipLog(logCtx, logNumber, logName, sipCallIncoming, wasConnected, dur)
+                                            appendSipLog(logCtx, logNumber, logName, sipCallIncoming, wasConnected, dur, endAccKey, endAccLabel)
                                         }
                                     }
                                     activeSipLogTs = 0L
@@ -2185,23 +2275,34 @@ object SipEngine {
         } catch (_: Exception) { }
     }
 
-    /** Which SIP account a call belongs to: call log local address, then Request-URI, then default. */
+    /** Which SIP account a call belongs to: explicit call params account, call log local address, Request-URI, then default. */
     private fun resolveCallAccountKey(call: Call, c: Core?): String {
         fun keyOf(addr: org.linphone.core.Address?): String {
             val u = addr?.username?.trim().orEmpty()
             val d = addr?.domain?.trim().orEmpty()
             return if (u.isNotBlank() && d.isNotBlank()) "$u@$d" else ""
         }
-        try {
-            val fromLog = keyOf(call.callLog?.localAddress)
-            if (fromLog.isNotBlank()) return fromLog
-            val to = keyOf(call.toAddress)
-            if (to.isNotBlank()) {
-                val match = c?.accountList?.firstOrNull {
-                    it.params.identityAddress?.username.equals(call.toAddress?.username, ignoreCase = true)
-                }
-                return keyOf(match?.params?.identityAddress).ifBlank { to }
+        fun matchConfiguredAccount(addr: org.linphone.core.Address?): String {
+            val u = addr?.username?.trim().orEmpty()
+            val d = addr?.domain?.trim().orEmpty()
+            if (u.isBlank()) return ""
+            val accounts = c?.accountList.orEmpty()
+            val exact = accounts.firstOrNull {
+                val id = it.params?.identityAddress
+                id?.username.equals(u, ignoreCase = true) && (d.isBlank() || id?.domain.equals(d, ignoreCase = true))
             }
+            val byUser = exact ?: accounts.firstOrNull {
+                it.params?.identityAddress?.username.equals(u, ignoreCase = true)
+            }
+            return keyOf(byUser?.params?.identityAddress).ifBlank { keyOf(addr) }
+        }
+        try {
+            val fromParams = keyOf(try { call.params?.account?.params?.identityAddress } catch (_: Throwable) { null })
+            if (fromParams.isNotBlank()) return fromParams
+            val fromLog = matchConfiguredAccount(call.callLog?.localAddress)
+            if (fromLog.isNotBlank()) return fromLog
+            val fromTo = matchConfiguredAccount(call.toAddress)
+            if (fromTo.isNotBlank()) return fromTo
             val def = keyOf(c?.defaultAccount?.params?.identityAddress)
             if (def.isNotBlank()) return def
         } catch (_: Exception) { }
@@ -2924,14 +3025,24 @@ object SipEngine {
     fun answerWaitingCall(): Boolean {
         val c = core ?: return false
         val incoming = incomingWaitingCall() ?: return false
+        val wKey = resolveCallAccountKey(incoming, c)
+        val ctx = appContext
+        val wLabel = (if (ctx != null) sipAccountLabel(ctx, wKey) else "").ifBlank { wKey.substringBefore("@") }
         /* hold whatever is running, exactly like a normal call-waiting answer */
         try { c.calls.filter { it != incoming && (it.state == Call.State.StreamsRunning || it.state == Call.State.Connected) }.forEach { it.pause() } } catch (_: Exception) { }
         val ok = try { incoming.accept() == 0 } catch (_: Exception) { false }
+        if (ok) {
+            incomingAccountKey = wKey
+            incomingAccountLabel = wLabel
+            activeAccountKey = wKey
+            activeAccountLabel = wLabel
+        }
         val a = CallBridge.activity
         if (a != null && ok) {
             a.callWaiting = false
             a.activeCallName = a.waitingName
             a.activeNumber = a.waitingNumber
+            a.activeCallSource = if (wLabel.isNotBlank()) "SIP · $wLabel" else "SIP VOIP · HD AUDIO"
             a.callConnected = true
             a.callStartedAt = System.currentTimeMillis()
         }
@@ -2941,7 +3052,18 @@ object SipEngine {
 
     fun declineWaitingCall() {
         val incoming = incomingWaitingCall() ?: return
+        val c = core
+        val wNum = try { incoming.remoteAddress?.username ?: incoming.remoteAddressAsString.orEmpty() } catch (_: Exception) { "" }
+        val wName = try { incoming.remoteAddress?.displayName?.takeIf { it.isNotBlank() } ?: contactNameFor(wNum) } catch (_: Exception) { "" }
+        val wKey = resolveCallAccountKey(incoming, c)
+        val ctx = appContext
+        val wLabel = (if (ctx != null) sipAccountLabel(ctx, wKey) else "").ifBlank { wKey.substringBefore("@") }
         try { incoming.decline(Reason.Declined) } catch (_: Exception) { }
+        if (ctx != null && wNum.isNotBlank()) {
+            appendSipLog(ctx, wNum, wName, incoming = true, answered = false, durationSec = 0L, accountKey = wKey, accountLabel = wLabel)
+            showMissedCallNotification(wNum, wName, wLabel)
+            CallBridge.activity?.let { act -> act.resumeTick = act.resumeTick + 1 }
+        }
         CallBridge.activity?.callWaiting = false
         stopIncomingVibration()
     }
@@ -5512,8 +5634,9 @@ class MainActivity : FragmentActivity() {
                     else -> "call"
                 }
                 val dur = if (p.dur > 0) " · ${fmtDur(p.dur)}" else ""
+                val src = if (p.source.isNotBlank() && p.source != "SIP") " · ${p.source}" else ""
                 val whenText = try { DateFormat.getDateTimeInstance(DateFormat.SHORT, DateFormat.SHORT).format(Date(p.ts)) } catch (_: Exception) { "" }
-                sb.appendLine("• $whenText · ${p.name} ($kind)$dur")
+                sb.appendLine("• $whenText · ${p.name} ($kind)$src$dur")
             }
         }
         return sb.toString().trim()
