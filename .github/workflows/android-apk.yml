@@ -46,6 +46,15 @@ jobs:
           set +e
           gradle --no-daemon :app:assembleDebug --stacktrace --console=plain > build.log 2>&1
           result=$?
+          # Full compiler output: the step log was unreadable (only its tail was printed and the
+          # annotations truncated the error list), so the first real error is printed explicitly.
+          if [ -s build.log ]; then
+            echo "----- compiler errors -----"
+            grep -n -E '^e: |error:' build.log | head -n 40
+            echo "----- first lines around the first error -----"
+            first=$(grep -n -E '^e: ' build.log | head -n 1 | cut -d: -f1)
+            if [ -n "$first" ]; then sed -n "$((first > 12 ? first - 12 : 1)),$((first + 12))p" build.log; fi
+          fi
           if [ "$result" -ne 0 ]; then
             tail -n 25 build.log
             errors=$(grep -E -i 'e: file|e: [a-z]|error:|unresolved reference|type mismatch|cannot infer|overload resolution|not enough information' build.log | sed 's#https://[^ ]*##g' | cut -c1-220)
