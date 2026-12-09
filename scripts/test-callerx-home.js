@@ -161,6 +161,49 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
     win.close();
   }
 
+  /* ---------- 5. keypad call does not leave HTML overlay open behind native picker ---------- */
+  {
+    const seen = [];
+    const { win } = boot({
+      ready() {}, balance() {}, copy() {}, sms() {}, dialer() {}, sip() {}, favorites() {},
+      analytics() {}, theme() {}, openApp() {}, block() {}, deleteCall() {}, deleteHistory() {},
+      pasteNumber() { return ''; },
+      callRoute(...a) { seen.push(['callRoute', ...a]); },
+      chooseLine(...a) { seen.push(['chooseLine', ...a]); }
+    });
+    await sleep(250);
+    win.CX_keyOpen('01755555555');
+    win.document.getElementById('cx-key-call').click();
+    await sleep(150);
+    check('keypad call forwards force=true to native picker without opening HTML overlay', () => {
+      expect(seen.length === 1 && seen[0][0] === 'chooseLine', JSON.stringify(seen));
+      expect(seen[0][1] === '01755555555', 'keypad number was not forwarded');
+      expect(seen[0][3] === true, 'force flag was not forwarded');
+      const overlay = win.document.getElementById('call-selector-overlay');
+      expect(overlay.classList.contains('hidden'), 'HTML call-selector-overlay should stay hidden when native bridge exists');
+    });
+    win.close();
+  }
+
+  /* ---------- 6. browser preview drag-down anywhere on call-selector-panel dismisses ---------- */
+  {
+    const { win } = boot(null);
+    await sleep(250);
+    win.openCallSelectorSheet({ id: 'd', name: 'Drag Test', number: '01644444444' });
+    await sleep(80);
+    const overlay = win.document.getElementById('call-selector-overlay');
+    const panel = win.document.getElementById('call-selector-panel');
+    const headerTitle = panel.querySelector('h3');
+    headerTitle.dispatchEvent(new win.MouseEvent('mousedown', { bubbles: true, clientY: 200 }));
+    win.dispatchEvent(new win.MouseEvent('mousemove', { bubbles: true, clientY: 360 }));
+    win.dispatchEvent(new win.MouseEvent('mouseup', { bubbles: true, clientY: 360 }));
+    await sleep(340);
+    check('dragging down on sheet header dismisses call-selector-overlay', () => {
+      expect(overlay.classList.contains('hidden'), 'call-selector-overlay did not close on drag-down');
+    });
+    win.close();
+  }
+
   let failed = 0;
   for (const [ok, name] of results) {
     console.log(`${ok ? 'ok  ' : 'FAIL'}  ${name}`);

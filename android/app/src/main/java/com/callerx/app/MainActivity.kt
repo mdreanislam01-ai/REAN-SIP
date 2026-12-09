@@ -135,8 +135,12 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
+import androidx.compose.ui.input.nestedscroll.NestedScrollSource
+import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
@@ -154,6 +158,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.Velocity
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
@@ -4640,15 +4645,21 @@ class MainActivity : FragmentActivity() {
     }
 
     /* ---------- Call routing defaults ---------- */
-    fun routeAvailable(route: String): Boolean = when (route) {
-        "SIP" -> accountsList().any { it.enabled }
-        "SIM 1" -> simShown(0) && simSlots().any { it.first == 0 }
-        "SIM 2" -> simShown(1) && simSlots().any { it.first == 1 }
+    fun routeAvailable(route: String): Boolean = when {
+        route == "SIP" -> accountsList().any { it.enabled && it.user.isNotBlank() && it.domain.isNotBlank() }
+        route.startsWith("SIP#") -> {
+            val idx = route.removePrefix("SIP#").toIntOrNull()
+            val list = accountsList()
+            val acc = if (idx != null && idx in list.indices) list[idx] else null
+            acc != null && acc.enabled && acc.user.isNotBlank() && acc.domain.isNotBlank()
+        }
+        route == "SIM 1" -> simShown(0) && simSlots().any { it.first == 0 }
+        route == "SIM 2" -> simShown(1) && simSlots().any { it.first == 1 }
         else -> false
     }
     fun routeFor(number: String): String? {
         val p = prefs()
-        p.getString("route:$number", null)?.takeIf { routeAvailable(it) }?.let { return it }
+        defaultRouteFor(number)?.let { return it }
         resolveSmartRoute(number, RoutingRuleStore.all(this))?.takeIf { routeAvailable(it) }?.let { return it }
         if (!p.getBoolean("setting:Ask before each call", false)) {
             p.getString("route:default", null)?.takeIf { routeAvailable(it) }?.let { return it }
@@ -4657,9 +4668,15 @@ class MainActivity : FragmentActivity() {
     }
     fun defaultRoute(): String = prefs().getString("route:default", "") ?: ""
 
-    /** Only the per-number default (no smart rules) - used by the HTML call selector. */
-    fun defaultRouteFor(number: String): String? =
-        prefs().getString("route:$number", null)?.takeIf { routeAvailable(it) }
+    /** Only the per-number default (no smart rules) - matches both raw and canonical digits. */
+    fun defaultRouteFor(number: String): String? {
+        val p = prefs()
+        val canon = canonicalDigits(number)
+        if (canon.isNotBlank()) {
+            p.getString("route:$canon", null)?.takeIf { routeAvailable(it) }?.let { return it }
+        }
+        return p.getString("route:$number", null)?.takeIf { routeAvailable(it) }
+    }
 
     /** Carrier names for SIM 1 / SIM 2, in slot order. */
     fun simOperators(): List<String> {
@@ -4670,11 +4687,25 @@ class MainActivity : FragmentActivity() {
         return out
     }
     fun setDefaultRoute(number: String?, route: String) {
-        val e = prefs().edit().putString("route:default", route)
-        if (number != null) e.putString("route:$number", route)
+        val e = prefs().edit()
+        if (number == null) {
+            e.putString("route:default", route)
+        } else {
+            val canon = canonicalDigits(number)
+            if (canon.isNotBlank()) e.putString("route:$canon", route)
+            e.putString("route:$number", route)
+        }
         e.apply()
+        resumeTick++
     }
-    fun clearDefaultRoute() { prefs().edit().remove("route:default").apply() }
+    fun clearContactRoute(number: String) {
+        val e = prefs().edit().remove("route:$number")
+        val canon = canonicalDigits(number)
+        if (canon.isNotBlank()) e.remove("route:$canon")
+        e.apply()
+        resumeTick++
+    }
+    fun clearDefaultRoute() { prefs().edit().remove("route:default").apply(); resumeTick++ }
 
     /* ---------- SIP accounts store ---------- */
     fun accountsList(): List<SipAccount> = loadSipAccounts(this)
@@ -5556,6 +5587,7 @@ private fun CallerXApp(activity: MainActivity) {
     var sheetNumber by remember { mutableStateOf("") }
     var sheetName by remember { mutableStateOf("") }
     var sheetDefault by remember { mutableStateOf(false) }
+    var sheetHadDefault by remember { mutableStateOf(false) }
     var showError by remember { mutableStateOf(false) }
     var showWelcome by remember { mutableStateOf(false) }
     var startupPermRequested by rememberSaveable { mutableStateOf(false) }
@@ -5843,12 +5875,19 @@ private fun CallerXApp(activity: MainActivity) {
             route == "SIM 2" -> { activity.startCellCall(num, 1); number = "" }
         }
     }
-    fun requestCall(num: String, name: String) {
+    fun requestCall(num: String, name: String, forceSheet: Boolean = false) {
         val clean = num.filter { it.isDigit() || it == '+' || it == '*' || it == '#' }
         if (clean.isBlank()) { activity.errorMessage = lx("Enter a phone number first.", "আগে একটি নম্বর লিখুন।"); return }
-        val route = activity.routeFor(clean)
-        if (route != null) placeCall(route, clean, name)
-        else { sheetNumber = clean; sheetName = name; sheetDefault = false; showCallSheet = true }
+        if (!forceSheet) {
+            val route = activity.routeFor(clean)
+            if (route != null) { placeCall(route, clean, name); return }
+        }
+        val hasSaved = activity.defaultRouteFor(clean) != null
+        sheetNumber = clean
+        sheetName = name
+        sheetDefault = hasSaved
+        sheetHadDefault = hasSaved
+        showCallSheet = true
     }
 
     MaterialTheme(colorScheme = scheme) {
@@ -6111,7 +6150,7 @@ private fun CallerXApp(activity: MainActivity) {
                             arr.toString()
                         }
                         val webState = remember(
-                            recentCalls, contacts, photoByNumber, dark, pureWhite, statusW, balTextW, accentHex, simOps, blockedSnapshot, sipLinesJson
+                            recentCalls, contacts, photoByNumber, dark, pureWhite, statusW, balTextW, accentHex, simOps, blockedSnapshot, sipLinesJson, activity.resumeTick
                         ) {
                             buildWebHomeState(
                                 white = pureWhite && !dark,
@@ -6143,10 +6182,10 @@ private fun CallerXApp(activity: MainActivity) {
                                    cannot be shown (some ROM WebViews skip the panel reveal) the page
                                    calls back here and the native sheet - the same one Contacts,
                                    Favorites and the dialer use - opens instead. */
-                                chooseLine = { number, name ->
+                                chooseLine = { number, name, force ->
                                     val clean = number.filter { it.isDigit() || it == '+' || it == '*' || it == '#' }
                                     if (clean.isBlank()) activity.errorMessage = lx("Enter a phone number first.", "আগে একটি নম্বর লিখুন।")
-                                    else requestCall(clean, name.ifBlank { clean })
+                                    else requestCall(clean, name.ifBlank { clean }, forceSheet = force)
                                 },
                                 dialer = { prefill -> number = prefill; screen = "dialer" },
                                 sip = { screen = "sip" },
@@ -6325,8 +6364,10 @@ private fun CallerXApp(activity: MainActivity) {
                 onDismiss = { showCallSheet = false },
                 onChoose = { route ->
                     val setDef = sheetDefault
+                    val hadDef = sheetHadDefault
                     showCallSheet = false
                     if (setDef) activity.setDefaultRoute(sheetNumber, route)
+                    else if (hadDef) activity.clearContactRoute(sheetNumber)
                     placeCall(route, sheetNumber, sheetName)
                 })
         }
@@ -8232,145 +8273,304 @@ private fun CallSheetDialog(
     val cancelBg = if (dark) Color(0xFF1E293B) else Color(0xFFF1F5F9)
     val cancelFg = if (dark) Color(0xFFE2E8F0) else Color(0xFF334155)
 
+    val density = LocalDensity.current
+    val screenHeightDp = LocalConfiguration.current.screenHeightDp.dp
+    val maxListHeight = (screenHeightDp * 0.48f).coerceAtLeast(200.dp)
+    val dismissDistancePx = with(density) { 96.dp.toPx() }
+    val dismissVelocityPx = with(density) { 520.dp.toPx() }
+    val slideOutDistancePx = with(density) { (screenHeightDp + 80.dp).toPx() }
+
+    val sheetScope = rememberCoroutineScope()
+    val dragOffset = remember { Animatable(0f) }
+    var closing by remember { mutableStateOf(false) }
+
+    fun dismissSmoothly() {
+        if (closing) return
+        closing = true
+        sheetScope.launch {
+            dragOffset.animateTo(slideOutDistancePx, tween(durationMillis = 200))
+            onDismiss()
+        }
+    }
+
+    fun settleSheet(velocityPxPerSec: Float = 0f) {
+        if (closing) return
+        if (dragOffset.value > dismissDistancePx || (dragOffset.value > dismissDistancePx * 0.35f && velocityPxPerSec > dismissVelocityPx)) {
+            dismissSmoothly()
+        } else {
+            sheetScope.launch {
+                dragOffset.animateTo(0f, spring(dampingRatio = 0.82f, stiffness = 520f))
+            }
+        }
+    }
+
+    val listScrollState = rememberScrollState()
+    val sheetNestedScroll = remember(listScrollState) {
+        object : NestedScrollConnection {
+            override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
+                /* While the sheet is already pulled down, dragging back up moves the sheet first. */
+                if (available.y < 0f && dragOffset.value > 0f && source == NestedScrollSource.UserInput) {
+                    val consumed = available.y.coerceAtLeast(-dragOffset.value)
+                    sheetScope.launch { dragOffset.snapTo((dragOffset.value + consumed).coerceAtLeast(0f)) }
+                    return Offset(0f, consumed)
+                }
+                return Offset.Zero
+            }
+
+            override fun onPostScroll(consumed: Offset, available: Offset, source: NestedScrollSource): Offset {
+                /* Once the route list is at the top, pulling further down drags the sheet to dismiss. */
+                if (available.y > 0f && listScrollState.value == 0 && source == NestedScrollSource.UserInput) {
+                    sheetScope.launch { dragOffset.snapTo((dragOffset.value + available.y).coerceAtLeast(0f)) }
+                    return Offset(0f, available.y)
+                }
+                return Offset.Zero
+            }
+
+            override suspend fun onPreFling(available: Velocity): Velocity {
+                if (dragOffset.value > 0f) {
+                    settleSheet(available.y)
+                    return available
+                }
+                return Velocity.Zero
+            }
+
+            override suspend fun onPostFling(consumed: Velocity, available: Velocity): Velocity {
+                if (dragOffset.value > 0f) {
+                    settleSheet(available.y)
+                    return available
+                }
+                return Velocity.Zero
+            }
+        }
+    }
+
     Dialog(
-        onDismissRequest = onDismiss,
-        properties = DialogProperties(usePlatformDefaultWidth = false)
+        onDismissRequest = { dismissSmoothly() },
+        properties = DialogProperties(
+            usePlatformDefaultWidth = false,
+            decorFitsSystemWindows = false
+        )
     ) {
+        val scrimFade = (1f - (dragOffset.value / (dismissDistancePx * 3.2f)).coerceIn(0f, 0.85f))
         Box(Modifier.fillMaxSize(), contentAlignment = Alignment.BottomCenter) {
+            /* Full-screen backdrop: tapping anywhere above/outside the sheet closes it cleanly. */
+            Box(
+                Modifier
+                    .fillMaxSize()
+                    .background(Color(0xFF0F172A).copy(alpha = 0.48f * scrimFade))
+                    .clickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null,
+                        onClick = { dismissSmoothly() }
+                    )
+            )
             Surface(
-                shape = RoundedCornerShape(topStart = 30.dp, topEnd = 30.dp),
+                shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
                 color = panelBg,
-                modifier = Modifier.fillMaxWidth().widthIn(max = 520.dp)
+                shadowElevation = 18.dp,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .widthIn(max = 520.dp)
+                    .statusBarsPadding()
+                    .graphicsLayer { translationY = dragOffset.value }
+                    .clickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null,
+                        onClick = { /* consume taps inside the sheet so they never trigger backdrop dismiss */ }
+                    )
             ) {
                 Column(
-                    Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = 20.dp)
+                    Modifier
+                        .fillMaxWidth()
                         .navigationBarsPadding()
+                        .imePadding()
+                        .padding(horizontal = 20.dp)
                 ) {
-                    Box(Modifier.fillMaxWidth().padding(top = 10.dp), contentAlignment = Alignment.Center) {
-                        Box(Modifier.width(40.dp).height(6.dp).clip(RoundedCornerShape(50)).background(handleColor))
+                    /* Drag handle + header: swipe down anywhere on the top area to close the sheet. */
+                    Column(
+                        Modifier
+                            .fillMaxWidth()
+                            .pointerInput(Unit) {
+                                var lastDelta = 0f
+                                detectVerticalDragGestures(
+                                    onDragStart = { lastDelta = 0f },
+                                    onVerticalDrag = { change, dragAmount ->
+                                        change.consume()
+                                        lastDelta = dragAmount
+                                        sheetScope.launch {
+                                            dragOffset.snapTo((dragOffset.value + dragAmount).coerceAtLeast(0f))
+                                        }
+                                    },
+                                    onDragEnd = { settleSheet(lastDelta * 45f) },
+                                    onDragCancel = { settleSheet(0f) }
+                                )
+                            }
+                    ) {
+                        Box(
+                            Modifier.fillMaxWidth().padding(top = 12.dp, bottom = 14.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Box(Modifier.width(42.dp).height(5.dp).clip(RoundedCornerShape(50)).background(handleColor))
+                        }
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            val label = name.ifBlank { "Dialed number" }
+                            val tint = avatarTint(label, MaterialTheme.colorScheme.primary)
+                            Box(
+                                Modifier.size(46.dp).clip(CircleShape).background(tint.copy(alpha = 0.16f)),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text(label.trim().take(1).uppercase(), fontSize = 17.sp, fontWeight = FontWeight.Bold, color = tint)
+                            }
+                            Spacer(Modifier.width(13.dp))
+                            Column(Modifier.weight(1f)) {
+                                Text(
+                                    "CHOOSE CALLING LINE", fontSize = 11.sp, fontWeight = FontWeight.SemiBold,
+                                    letterSpacing = 0.8.sp, color = faintColor
+                                )
+                                Text(
+                                    label, fontSize = 17.5.sp, fontWeight = FontWeight.Bold, color = strongColor,
+                                    maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 1.dp)
+                                )
+                                Text(
+                                    number, fontSize = 13.sp, fontWeight = FontWeight.Medium, color = subColor,
+                                    maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 1.dp)
+                                )
+                            }
+                            IconButton(
+                                onClick = { dismissSmoothly() },
+                                modifier = Modifier.size(34.dp)
+                            ) {
+                                Icon(Icons.Filled.Close, contentDescription = "Close", tint = subColor, modifier = Modifier.size(18.dp))
+                            }
+                        }
                     }
                     Spacer(Modifier.height(16.dp))
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        val label = name.ifBlank { "Dialed number" }
-                        val tint = avatarTint(label, MaterialTheme.colorScheme.primary)
-                        Box(
-                            Modifier.size(48.dp).clip(CircleShape).background(tint.copy(alpha = 0.16f)),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Text(label.trim().take(1).uppercase(), fontSize = 18.sp, fontWeight = FontWeight.Bold, color = tint)
-                        }
-                        Spacer(Modifier.width(14.dp))
-                        Column(Modifier.weight(1f)) {
-                            Text(
-                                "CHOOSE CALLING LINE", fontSize = 11.sp, fontWeight = FontWeight.SemiBold,
-                                letterSpacing = 0.8.sp, color = faintColor
-                            )
-                            Text(
-                                label, fontSize = 18.sp, fontWeight = FontWeight.Bold, color = strongColor,
-                                maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 1.dp)
-                            )
-                            Text(
-                                number, fontSize = 13.sp, fontWeight = FontWeight.Medium, color = subColor,
-                                maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 1.dp)
-                            )
-                        }
-                    }
-                    Spacer(Modifier.height(20.dp))
-                    /* One card per SIP account added in the app: "SIP 1", "SIP 2", … each with its
-                       own name/number, registration state and portal balance. */
-                    /* `index` below is the position in the FULL account list, not in this filtered
-                       one: startSipCall resolves "SIP#n" against liblinphone's account list, which
-                       only contains the enabled accounts. Using the filtered position meant that
-                       as soon as one account was switched off, every card dialled out on the
-                       wrong line (or on no line at all). */
-                    val sipLinesSheet = activity.accountsList().withIndex()
-                        .filter { it.value.enabled && it.value.user.isNotBlank() && it.value.domain.isNotBlank() }
-                    if (sipLinesSheet.isEmpty()) {
-                        CallRouteTile(
-                            title = "SIP", pill = "No Account", pillStrong = false, pillWarn = false, pillDot = true,
-                            subtitle = "HD Voice",
-                            gradient = listOf(Color(0xFF10B981), Color(0xFF0D9488)), simDigit = null,
-                            dark = dark, cardBg = cardBg, cardEdge = cardEdge,
-                            strongColor = strongColor, subColor = subColor,
-                            onClick = { onChoose("SIP") }
-                        )
-                    } else {
-                        sipLinesSheet.forEachIndexed { i, entry ->
-                            val acc = entry.value
-                            val rawIndex = entry.index
-                            if (i > 0) Spacer(Modifier.height(10.dp))
-                            val accKey = SipPortalStore.accountKey(acc.user, acc.domain)
-                            val accCfg = remember(accKey, balVer) { SipPortalStore.getConfig(activity, accKey) }
-                            val accInfo = remember(accKey, balVer) { SipPortalStore.getBalance(activity, accKey) }
-                            val hasPortal = accCfg.portalUrl.isNotBlank() || accCfg.balanceApiUrl.isNotBlank()
-                            val online = SipEngine.accountStatus(acc.user, acc.domain) == "ok"
-                            val accName = acc.displayName.ifBlank { acc.name }
+                    /* Scrollable route cards list: constrained so the footer ("Set default" + "Cancel")
+                       always stays completely visible above the navigation bar on every screen size,
+                       and pulling down from the top of the list drags the sheet down to close. */
+                    Column(
+                        Modifier
+                            .fillMaxWidth()
+                            .heightIn(max = maxListHeight)
+                            .nestedScroll(sheetNestedScroll)
+                            .verticalScroll(listScrollState)
+                    ) {
+                        val sipLinesSheet = activity.accountsList().withIndex()
+                            .filter { it.value.enabled && it.value.user.isNotBlank() && it.value.domain.isNotBlank() }
+                        if (sipLinesSheet.isEmpty()) {
                             CallRouteTile(
-                                title = "SIP ${i + 1}",
-                                pill = if (online) "Online" else "Offline",
-                                pillStrong = online,
-                                pillWarn = !online,
-                                pillDot = true,
-                                subtitle = listOfNotNull(
-                                    accName.takeIf { it.isNotBlank() && it != acc.user },
-                                    acc.user,
-                                    if (hasPortal && accInfo.balanceText.isNotBlank())
-                                        lx("Balance", "ব্যালেন্স") + ": " + accInfo.balanceText
-                                    else "HD Voice"
-                                ).joinToString(" · "),
-                                gradient = listOf(Color(0xFF10B981), Color(0xFF0D9488)),
-                                simDigit = null,
+                                title = "SIP", pill = "No Account", pillStrong = false, pillWarn = false, pillDot = true,
+                                subtitle = "HD Voice",
+                                gradient = listOf(Color(0xFF10B981), Color(0xFF0D9488)), simDigit = null,
                                 dark = dark, cardBg = cardBg, cardEdge = cardEdge,
                                 strongColor = strongColor, subColor = subColor,
-                                onClick = { onChoose("SIP#$rawIndex") }
+                                onClick = { onChoose("SIP") }
                             )
+                        } else {
+                            sipLinesSheet.forEachIndexed { i, entry ->
+                                val acc = entry.value
+                                val rawIndex = entry.index
+                                if (i > 0) Spacer(Modifier.height(9.dp))
+                                val accKey = SipPortalStore.accountKey(acc.user, acc.domain)
+                                val accCfg = remember(accKey, balVer) { SipPortalStore.getConfig(activity, accKey) }
+                                val accInfo = remember(accKey, balVer) { SipPortalStore.getBalance(activity, accKey) }
+                                val hasPortal = accCfg.portalUrl.isNotBlank() || accCfg.balanceApiUrl.isNotBlank()
+                                val online = SipEngine.accountStatus(acc.user, acc.domain) == "ok"
+                                val accName = acc.displayName.ifBlank { acc.name }
+                                CallRouteTile(
+                                    title = "SIP ${i + 1}",
+                                    pill = if (online) "Online" else "Offline",
+                                    pillStrong = online,
+                                    pillWarn = !online,
+                                    pillDot = true,
+                                    subtitle = listOfNotNull(
+                                        accName.takeIf { it.isNotBlank() && it != acc.user },
+                                        acc.user,
+                                        if (hasPortal && accInfo.balanceText.isNotBlank())
+                                            lx("Balance", "ব্যালেন্স") + ": " + accInfo.balanceText
+                                        else "HD Voice"
+                                    ).joinToString(" · "),
+                                    gradient = listOf(Color(0xFF10B981), Color(0xFF0D9488)),
+                                    simDigit = null,
+                                    dark = dark, cardBg = cardBg, cardEdge = cardEdge,
+                                    strongColor = strongColor, subColor = subColor,
+                                    onClick = { onChoose("SIP#$rawIndex") }
+                                )
+                            }
+                        }
+                        sims.forEach { (slot, carrier, _) ->
+                            if (activity.simShown(slot)) {
+                                Spacer(Modifier.height(9.dp))
+                                CallRouteTile(
+                                    title = "SIM ${slot + 1}",
+                                    pill = carrier.ifBlank { "SIM ${slot + 1}" },
+                                    pillStrong = true,
+                                    pillWarn = false,
+                                    pillDot = false,
+                                    subtitle = "Mobile Network",
+                                    gradient = if (slot == 0) listOf(Color(0xFF2563EB), Color(0xFF1D4ED8))
+                                    else listOf(Color(0xFFF43F5E), Color(0xFFDC2626)),
+                                    simDigit = "${slot + 1}",
+                                    dark = dark, cardBg = cardBg, cardEdge = cardEdge,
+                                    strongColor = strongColor, subColor = subColor,
+                                    onClick = { onChoose("SIM ${slot + 1}") }
+                                )
+                            }
                         }
                     }
-                    sims.forEach { (slot, carrier, _) ->
-                        if (activity.simShown(slot)) {
-                            Spacer(Modifier.height(10.dp))
-                            CallRouteTile(
-                                title = "SIM ${slot + 1}",
-                                pill = carrier.ifBlank { "SIM ${slot + 1}" },
-                                pillStrong = true,
-                                pillWarn = false,
-                                pillDot = false,
-                                subtitle = "Mobile Network",
-                                gradient = if (slot == 0) listOf(Color(0xFF2563EB), Color(0xFF1D4ED8))
-                                else listOf(Color(0xFFF43F5E), Color(0xFFDC2626)),
-                                simDigit = "${slot + 1}",
-                                dark = dark, cardBg = cardBg, cardEdge = cardEdge,
-                                strongColor = strongColor, subColor = subColor,
-                                onClick = { onChoose("SIM ${slot + 1}") }
-                            )
-                        }
-                    }
-                    Spacer(Modifier.height(20.dp))
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        val checkEdge = if (dark) Color(0xFF475569) else Color(0xFFCBD5E1)
-                        Box(
-                            Modifier.size(18.dp).clip(RoundedCornerShape(5.dp))
-                                .background(if (setDefault) MaterialTheme.colorScheme.primary else Color.Transparent)
-                                .border(1.5.dp, if (setDefault) MaterialTheme.colorScheme.primary else checkEdge, RoundedCornerShape(5.dp))
-                                .clickable { onSetDefault(!setDefault) },
-                            contentAlignment = Alignment.Center
+                    Spacer(Modifier.height(16.dp))
+                    Row(
+                        Modifier
+                            .fillMaxWidth()
+                            .pointerInput(Unit) {
+                                var lastDelta = 0f
+                                detectVerticalDragGestures(
+                                    onDragStart = { lastDelta = 0f },
+                                    onVerticalDrag = { change, dragAmount ->
+                                        change.consume()
+                                        lastDelta = dragAmount
+                                        sheetScope.launch {
+                                            dragOffset.snapTo((dragOffset.value + dragAmount).coerceAtLeast(0f))
+                                        }
+                                    },
+                                    onDragEnd = { settleSheet(lastDelta * 45f) },
+                                    onDragCancel = { settleSheet(0f) }
+                                )
+                            },
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Row(
+                            Modifier
+                                .weight(1f)
+                                .clip(RoundedCornerShape(8.dp))
+                                .clickable { onSetDefault(!setDefault) }
+                                .padding(vertical = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically
                         ) {
-                            if (setDefault) Icon(Icons.Filled.Check, null, tint = Color.White, modifier = Modifier.size(13.dp))
+                            val checkEdge = if (dark) Color(0xFF475569) else Color(0xFFCBD5E1)
+                            Box(
+                                Modifier.size(18.dp).clip(RoundedCornerShape(5.dp))
+                                    .background(if (setDefault) MaterialTheme.colorScheme.primary else Color.Transparent)
+                                    .border(1.5.dp, if (setDefault) MaterialTheme.colorScheme.primary else checkEdge, RoundedCornerShape(5.dp)),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                if (setDefault) Icon(Icons.Filled.Check, null, tint = Color.White, modifier = Modifier.size(13.dp))
+                            }
+                            Spacer(Modifier.width(9.dp))
+                            Text(
+                                "Set default for this contact", fontSize = 13.sp, fontWeight = FontWeight.Medium,
+                                color = subColor, maxLines = 1, overflow = TextOverflow.Ellipsis
+                            )
                         }
-                        Spacer(Modifier.width(9.dp))
-                        Text(
-                            "Set default for this contact", fontSize = 13.sp, fontWeight = FontWeight.Medium,
-                            color = subColor, modifier = Modifier.clickable { onSetDefault(!setDefault) }
-                        )
-                        Spacer(Modifier.weight(1f))
-                        Surface(onClick = onDismiss, shape = RoundedCornerShape(50), color = cancelBg) {
+                        Spacer(Modifier.width(10.dp))
+                        Surface(onClick = { dismissSmoothly() }, shape = RoundedCornerShape(50), color = cancelBg) {
                             Text(
                                 "Cancel", fontSize = 13.5.sp, fontWeight = FontWeight.SemiBold, color = cancelFg,
-                                modifier = Modifier.padding(horizontal = 20.dp, vertical = 8.dp)
+                                modifier = Modifier.padding(horizontal = 20.dp, vertical = 9.dp)
                             )
                         }
                     }
-                    Spacer(Modifier.height(24.dp))
+                    Spacer(Modifier.height(16.dp))
                 }
             }
         }
