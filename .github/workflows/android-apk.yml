@@ -46,6 +46,15 @@ jobs:
           set +e
           gradle --no-daemon :app:assembleDebug --stacktrace --console=plain > build.log 2>&1
           result=$?
+          # Full compiler output: the step log was unreadable (only its tail was printed and the
+          # annotations truncated the error list), so the first real error is printed explicitly.
+          if [ -s build.log ]; then
+            echo "----- compiler errors -----"
+            grep -n -E '^e: |error:' build.log | head -n 40
+            echo "----- first lines around the first error -----"
+            first=$(grep -n -E '^e: ' build.log | head -n 1 | cut -d: -f1)
+            if [ -n "$first" ]; then sed -n "$((first > 12 ? first - 12 : 1)),$((first + 12))p" build.log; fi
+          fi
           if [ "$result" -ne 0 ]; then
             tail -n 25 build.log
             errors=$(grep -E -i 'e: file|e: [a-z]|error:|unresolved reference|type mismatch|cannot infer|overload resolution|not enough information' build.log | sed 's#https://[^ ]*##g' | cut -c1-220)
@@ -107,11 +116,24 @@ jobs:
       - name: Publish installable APK download
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: callerx-v1.5.83
-          name: CallerX Android APK v1.5.83
+          tag_name: callerx-v1.5.84
+          name: CallerX Android APK v1.5.84
           target_commitish: ${{ github.sha }}
           body: |
             Installable CallerX Android APK.
+
+            v1.5.84 — SIM calling fixed (issue #66) + Settings search:
+            - SIM calls: CallerX now places the call through three layers — the Telecom handle, a
+              plain call intent with the SIM bundle, and finally the phone dialer with the number
+              filled in — instead of failing silently. The permission that was missing is asked for
+              and the waiting number is dialled right after you grant it (previously it was dropped).
+            - A SIM call that never connects no longer leaves a dead "Calling…" screen: after 9 s it
+              retries on the other SIM and then says what went wrong.
+            - New Settings → Dialer & permissions → “SIM call check”: one tap reports whether the
+              default-dialer role, the Phone permissions and the active SIMs are all present.
+            - Settings search: a search box on top of Settings filters all 71 options (English and
+              বাংলা, plus synonyms like "ring", "tata", "bh"). Groups with matches are highlighted
+              and open with only the matching rows.
 
             v1.5.83 — the line picker always opens, every SIP line is callable:
             - "Choose calling line" could open as an invisible sheet: the dimmed page appeared but
