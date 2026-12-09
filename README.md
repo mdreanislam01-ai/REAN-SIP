@@ -41,13 +41,58 @@ The debug APK is written to `android/app/build/outputs/apk/debug/app-debug.apk`.
 
 Every push that touches `CallerX.html`, `android/**`, or the Gradle/workflow files runs the **Build CallerX APK** GitHub Actions workflow. It builds the debug APK, uploads it as a workflow artifact, and publishes it to the rolling GitHub release:
 
-**<https://github.com/mdreanislam01-ai/REAN-SIP/releases/tag/callerx-v1.5.15>**
+**<https://github.com/mdreanislam01-ai/REAN-SIP/releases/tag/callerx-v1.5.83>**
 
 ## Notes
 
 - This is a debug build, signed with the default debug key. For Play Store distribution a release keystore is required.
 - The native Android app uses standard SIP (UDP/TCP/TLS). The `CallerX.html` prototype uses SIP over secure WebSocket (WSS) + WebRTC in the browser.
 - In-app purchases / cloud backup / remote update checks are UI previews; they are not wired to a backend.
+
+## v1.5.84 — SIM calls actually go through, and Settings has a search box
+
+Issue #66 ("SIP calls work, SIM calls do not") was never a SIP-engine problem: on Android only the
+**default phone app** may place a cellular call, and CallerX used a single `placeCall()` path that
+either threw or was silently ignored — the call button looked dead, with no message at all.
+
+- **Three layers now, in order:** the Telecom handle → an `ACTION_CALL` intent that carries the SIM
+  bundle → the phone dialer opened with the number already filled in. If SIM 1 has no matching
+  account handle it uses the SIM that Android actually reports instead of refusing.
+- **The permission that was missing is used.** `startCellCall()` asks for `CALL_PHONE` **and**
+  `READ_PHONE_STATE`; the pending number used to be thrown away after the dialog, now it is dialled
+  as soon as you tap *Allow* (and if you decline, the phone dialer opens with the number).
+- **No more dead "Calling…" screen.** If Telecom accepts the number but no call appears within 9 s,
+  CallerX retries on the other SIM and then explains what to fix instead of pretending a call is up.
+- **Settings → Dialer & permissions → “SIM call check”** reports, in one dialog, whether the dialer
+  role, the Phone permissions and the active SIMs are all in place — every line starts with ✔ or ✘.
+- **Settings search** (roadmap 3ক #1): a search box on the first Settings page filters **all 71
+  options** across the 11 groups. It matches English and বাংলা titles plus synonyms, so *ring*,
+  *tata* or *bh* finds the row even when the menu name is not remembered. Groups with hits are
+  highlighted with a count, a searched group shows only its matching rows, and a group with no hit
+  says so and offers *Clear search* / *All groups*. `SettingsSearchTest` checks the index in CI.
+
+## v1.5.83 — the line picker always opens, every SIP line is callable
+
+- **"Choose calling line" could open invisibly.** The sheet itself was opened with
+  `requestAnimationFrame(...)`; this WebView can skip that callback, so the page dimmed and
+  blurred but the panel stayed translated below the screen - only a sliver of its rounded top and
+  the drag handle showed above the bottom navigation bar, and tapping a line did nothing. The
+  panel is now placed immediately (CSS still animates it), re-applied a tick later, and a final
+  check closes the sheet and hands the number to the native picker if it still is not on screen.
+- **One picker everywhere.** A call started from the Calls page now opens the native
+  *Choose calling line* sheet - the same drag-handle sheet Contacts, Favorites, Messages and the
+  dialer already use - so it can never be clipped by the bottom navigation bar.
+- **One card per SIP account, really.** `buildWebHomeState()` accepted `sipAccounts` but never put
+  it into the state it returned, so the Calls page always rendered a single placeholder SIP row.
+  Every enabled account now gets its own card with its name, number, per-account Online/Offline
+  state and its own portal balance, and dials out through that account.
+- **SIP 1 / SIP 2 dialled the wrong line** once an account was switched off: the card position in
+  the filtered list was being used as the account index. The index now always refers to the real
+  account, while the labels stay `SIP 1`, `SIP 2`, `SIP 3`… in display order (both sheets).
+- **Add call is visible during a call.** It used to live only inside the swipe-up drawer, so
+  there was no visible way to dial a second number. It is now one of the three buttons that are
+  always on screen (Mute / Speaker / Add call); the second leg goes out on the line the current
+  call uses, and the line can be switched in the panel when several SIP accounts are enabled.
 
 ## v1.5.37 — SIP calls no longer die in the middle
 

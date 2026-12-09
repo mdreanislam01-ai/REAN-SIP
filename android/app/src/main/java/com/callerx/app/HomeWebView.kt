@@ -42,6 +42,9 @@ data class WebHomeState(
 
 class WebHomeActions(
     val callRoute: (number: String, name: String, route: String, setDefault: Boolean) -> Unit = { _, _, _, _ -> },
+    /* Fallback line picker: the page asks for this when its own bottom sheet could not be
+       brought on screen (some WebViews drop the panel reveal), so a call can still be placed. */
+    val chooseLine: (number: String, name: String) -> Unit = { _, _ -> },
     val dialer: (number: String) -> Unit = {},
     val sip: () -> Unit = {},
     val favorites: () -> Unit = {},
@@ -111,6 +114,13 @@ private class CallerXJsBridge(private val holder: WebHomeHolder) {
     fun callRoute(number: String, name: String, route: String, setDefault: Boolean) {
         val a = holder.actions ?: return
         run { a.callRoute(number, name, route, setDefault) }
+    }
+
+    /** The page's own sheet could not be shown: open the native "Choose calling line" sheet. */
+    @JavascriptInterface
+    fun chooseLine(number: String, name: String) {
+        val a = holder.actions ?: return
+        run { a.chooseLine(number, name) }
     }
 
     @JavascriptInterface

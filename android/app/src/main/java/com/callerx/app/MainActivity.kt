@@ -1,4 +1,4 @@
-package com.callerx.app
+Regex("\s+")package com.callerx.app
 
 import android.Manifest
 import android.app.Notification
@@ -2304,7 +2304,7 @@ object SipEngine {
 
     /* Adds a second call: the running call is put on hold first, exactly like
        the system dialer does when you press "Add call". */
-    fun startSecondCall(number: String): Boolean {
+    fun startSecondCall(number: String, accountIndex: Int = -1): Boolean {
         val a = CallBridge.activity
         val c = core ?: return false
         val clean = number.trim().replace(" ", "").replace("-", "")
@@ -2313,10 +2313,31 @@ object SipEngine {
             c.calls.firstOrNull { it.state == Call.State.StreamsRunning }?.let { running ->
                 try { running.pause() } catch (_: Exception) { }
             }
-            val domain = c.defaultAccount?.params?.identityAddress?.domain.orEmpty()
+            /* `accountIndex` is the line the user picked in the Add-call panel. Without a choice
+               (-1) the second leg goes out on the SAME account as the call that is already up:
+               with several SIP accounts registered, using `defaultAccount` here meant the second
+               call could leave on a different number than the first one. */
+            val chosenSecond: Account? = if (accountIndex >= 0) {
+                try { c.accountList.getOrNull(accountIndex) } catch (_: Exception) { null }
+            } else null
+            val accountForSecond = chosenSecond ?: try {
+                c.accountList.firstOrNull { acc ->
+                    val id = acc.params?.identityAddress
+                    activeAccountKey.isNotBlank() &&
+                        "${id?.username.orEmpty()}@${id?.domain.orEmpty()}".equals(activeAccountKey, ignoreCase = true)
+                }
+            } catch (_: Exception) { null } ?: c.defaultAccount
+            val domain = accountForSecond?.params?.identityAddress?.domain.orEmpty()
             val target = if (clean.startsWith("sip:") || clean.contains("@")) clean else "sip:$clean@$domain"
             val address = c.interpretUrl(target) ?: run { a?.errorMessage = "“$number” is not a valid SIP address."; return false }
-            val call = c.inviteAddress(address) ?: run { a?.errorMessage = "The second call could not be started."; return false }
+            val call = try {
+                val params = c.createCallParams(null)
+                if (params != null && accountForSecond != null) {
+                    try { params.account = accountForSecond } catch (_: Throwable) { }
+                    c.inviteAddressWithParams(address, params)
+                } else c.inviteAddress(address)
+            } catch (_: Throwable) { c.inviteAddress(address) }
+                ?: run { a?.errorMessage = "The second call could not be started."; return false }
             activeCall = call
             lastCallState = "Calling…"
             a?.callState = lastCallState
@@ -2591,6 +2612,7 @@ object SipEngine {
     fun lastSrtpLabel(): String = lastSrtpName
     /** Display label of the SIP account that carries the live call (blank for SIM calls). */
     fun activeAccountName(): String = activeAccountLabel
+    fun activeAccountKeyOrEmpty(): String = activeAccountKey
 
     /* Mid-call parameter changes (record file, low-bandwidth fallback) each cost a reINVITE.
        Sending two of them at the same time — recording + codec watch — used to confuse the
@@ -3570,7 +3592,20 @@ class MainActivity : FragmentActivity() {
         }
     }
     private val cellPermission = registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
-        if (granted) placeCellCall(pendingCellNumber, pendingCellSlot) else errorMessage = "Phone permission is needed to start a cellular call."
+        val numberToPlace = pendingCellNumber
+        val slotToPlace = pendingCellSlot
+        pendingCellNumber = ""
+        pendingCellSlot = 0
+        if (granted) {
+            placeCellCall(numberToPlace, slotToPlace)
+        } else {
+            activeCallSource = ""
+            errorMessage = lx(
+                "Phone permission is needed to start a cellular call from CallerX. The phone dialer is opening with the number instead.",
+                "CallerX থেকে সিম কল করতে Phone অনুমতি দরকার। ফোনের ডায়ালার খুলছে — সেখানে কল করুন।"
+            )
+            openSystemDialer(numberToPlace)
+        }
     }
     private var permissionRequestedAt = 0L
     private val runtimePermissionLauncher = registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { results ->
@@ -3593,6 +3628,25 @@ class MainActivity : FragmentActivity() {
         } else if (results.containsKey(Manifest.permission.WRITE_CALL_LOG)) {
             pendingDeleteEntry = null
             pendingDeleteNumber = null
+        }
+        /* A SIM call that was waiting for CALL_PHONE / READ_PHONE_STATE: place it now that the
+           answer is known (before this the number was dropped and the call never happened). */
+        if (pendingCellNumber.isNotBlank() && results.keys.any { it == Manifest.permission.CALL_PHONE || it == Manifest.permission.READ_PHONE_STATE }) {
+            val numberToPlace = pendingCellNumber
+            val slotToPlace = pendingCellSlot
+            pendingCellNumber = ""
+            pendingCellSlot = 0
+            if (ContextCompat.checkSelfPermission(this, Manifest.permission.CALL_PHONE) == PackageManager.PERMISSION_GRANTED) {
+                mainHandler.postDelayed({ placeCellCall(numberToPlace, slotToPlace) }, 250L)
+            } else {
+                /* Declined: never leave the user with a dead call button - open the phone dialer. */
+                activeCallSource = ""
+                errorMessage = lx(
+                    "Phone permission is needed to start a cellular call from CallerX. The phone dialer is opening with the number instead.",
+                    "CallerX থেকে সিম কল করতে Phone অনুমতি দরকার। ফোনের ডায়ালার খুলছে — সেখানে কল করুন।"
+                )
+                openSystemDialer(numberToPlace)
+            }
         }
         resumeTick++
         refreshData()
@@ -4231,6 +4285,37 @@ class MainActivity : FragmentActivity() {
         }
     }
 
+    /**
+     * Issue #66 helper: one plain-language report of everything Android needs before a SIM call
+     * can be dialled from CallerX (dialer role, phone permissions, active SIMs, phone accounts).
+     * Settings → Dialer & permissions → "SIM call check".
+     */
+    fun simCallDiagnostics(): String {
+        val ok = "✔ "
+        val bad = "✘ "
+        val sb = StringBuilder()
+        sb.appendLine(if (isDefaultDialer()) "${ok}Default Phone app: CallerX"
+        else "${bad}Default Phone app: not CallerX — Android only lets the default phone app place SIM calls. Tap “Make CallerX the default dialer” below.")
+        sb.appendLine(if (ContextCompat.checkSelfPermission(this, Manifest.permission.CALL_PHONE) == PackageManager.PERMISSION_GRANTED)
+            "${ok}Phone permission: granted" else "${bad}Phone permission: missing (Android Settings → CallerX → Permissions → Phone)")
+        sb.appendLine(if (ContextCompat.checkSelfPermission(this, Manifest.permission.READ_PHONE_STATE) == PackageManager.PERMISSION_GRANTED)
+            "${ok}Phone state permission: granted" else "${bad}Phone state permission: missing")
+        val sims = try { simSlots() } catch (_: Throwable) { emptyList() }
+        sb.appendLine(if (sims.isEmpty()) "${bad}No active SIM is visible to Android"
+        else "${ok}SIM cards: " + sims.joinToString(", ") { "slot ${it.first + 1} (${it.second})" })
+        val accounts = try {
+            getSystemService(TelecomManager::class.java)?.callCapablePhoneAccounts.orEmpty().filter {
+                getSystemService(TelecomManager::class.java)?.getPhoneAccount(it)?.hasCapabilities(PhoneAccount.CAPABILITY_SIM_SUBSCRIPTION) == true
+            }.size
+        } catch (_: Throwable) { 0 }
+        sb.appendLine(if (accounts == 0) "${bad}Phone accounts: Android reported none — the SIM must be inserted and enabled"
+        else "${ok}Phone accounts: $accounts SIM line(s) ready")
+        sb.append(if (sims.isNotEmpty() && accounts > 0)
+            "SIM calling should work. If a call still does not start, restart the phone once (some ROMs cache the dialer role)."
+        else "Fix the ✘ lines above, then try the SIM call again.")
+        return sb.toString().trim()
+    }
+
     fun openPowerSettings() {
         try { startActivity(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)) }
         catch (_: Exception) { try { startActivity(Intent(Settings.ACTION_SETTINGS)) } catch (_: Exception) { errorMessage = "Could not open battery settings." } }
@@ -4569,6 +4654,14 @@ class MainActivity : FragmentActivity() {
     }
 
     /* ---------- Cellular calls ---------- */
+    /* Issue #66 ("SIP calls work but SIM calls do not"). A cellular call placed through
+       TelecomManager only works while CallerX is the phone app: without the dialer role
+       `placeCall()` either throws a SecurityException or the system silently ignores the
+       EXTRA_PHONE_ACCOUNT_HANDLE, so the user saw nothing happen at all. There are now three
+       layers, and the user is told what to do instead of being left with a dead button:
+         1. plain placeCall()  -> works when CallerX holds the dialer role
+         2. ACTION_CALL with a SIM-choosing bundle -> works as the only/best dialer
+         3. hand the dialled number to the system dialer (or the SIM chooser) -> always works  */
     fun startCellCall(number: String, simSlot: Int) {
         activeCallSource = "SIM ${simSlot + 1}"
         val cleaned = number.filter { it.isDigit() || it == '+' || it == '*' || it == '#' }
@@ -4580,29 +4673,127 @@ class MainActivity : FragmentActivity() {
         recording = false
         videoActive = false
         activeNumber = cleaned
-        if (ContextCompat.checkSelfPermission(this, Manifest.permission.CALL_PHONE) != PackageManager.PERMISSION_GRANTED) {
+        val needed = arrayOf(Manifest.permission.CALL_PHONE, Manifest.permission.READ_PHONE_STATE)
+        val missing = needed.filter {
+            ContextCompat.checkSelfPermission(this, it) != PackageManager.PERMISSION_GRANTED
+        }
+        if (missing.isNotEmpty()) {
             pendingCellNumber = cleaned; pendingCellSlot = simSlot
-            cellPermission.launch(Manifest.permission.CALL_PHONE)
-        } else placeCellCall(cleaned, simSlot)
+            try { runtimePermissionLauncher.launch(missing.toTypedArray()) }
+            catch (_: Throwable) { cellPermission.launch(Manifest.permission.CALL_PHONE) }
+            return
+        }
+        placeCellCall(cleaned, simSlot)
     }
 
-    private fun placeCellCall(number: String, simSlot: Int) {
+    /**
+     * Dispatches a SIM call and reports exactly why it could not start.
+     * [avoidSlot] is used by the retry path so a second attempt never picks the same SIM twice.
+     */
+    fun placeCellCall(number: String, simSlot: Int, allowFallback: Boolean = true, avoidSlot: Int = -1): Boolean {
+        val uri = Uri.fromParts("tel", number, null)
+        val wantSlot = if (simSlot == avoidSlot) -1 else simSlot
+        var lastProblem = ""
         try {
             val telecom = getSystemService(TelecomManager::class.java)
-                ?: run { errorMessage = "Calling service is unavailable on this device."; return }
-            val simAccounts = telecom.callCapablePhoneAccounts.filter { handle ->
-                telecom.getPhoneAccount(handle)?.hasCapabilities(PhoneAccount.CAPABILITY_SIM_SUBSCRIPTION) == true
+            if (telecom == null) {
+                lastProblem = "this device has no calling service"
+            } else {
+                val simAccounts = telecom.callCapablePhoneAccounts.filter { handle ->
+                    try {
+                        telecom.getPhoneAccount(handle)?.hasCapabilities(PhoneAccount.CAPABILITY_SIM_SUBSCRIPTION) == true
+                    } catch (_: Throwable) { false }
+                }
+                if (simAccounts.isEmpty()) {
+                    lastProblem = "no active SIM calling account was found"
+                } else {
+                    val subscriptions = try {
+                        getSystemService(SubscriptionManager::class.java)?.activeSubscriptionInfoList.orEmpty()
+                    } catch (_: SecurityException) { emptyList() }
+                    val ordered = simAccounts.sortedBy { handle ->
+                        subscriptions.firstOrNull { it.subscriptionId == handle.id.toIntOrNull() }?.simSlotIndex ?: Int.MAX_VALUE
+                    }
+                    var account = if (wantSlot >= 0) {
+                        val subId = subscriptions.firstOrNull { it.simSlotIndex == wantSlot }?.subscriptionId
+                        if (subId != null) simAccounts.firstOrNull { it.id.toIntOrNull() == subId } else null
+                    } else null
+                    /* No handle for the requested slot: fall back to the SIM that is actually there,
+                       so a phone whose SIM tray numbering differs still places the call. */
+                    if (account == null) {
+                        account = ordered.getOrNull(simSlot)
+                            ?: ordered.getOrNull(avoidSlot)
+                            ?: ordered.firstOrNull()
+                    }
+                    if (account != null) {
+                        try {
+                            val extras = Bundle().apply {
+                                putParcelable(TelecomManager.EXTRA_PHONE_ACCOUNT_HANDLE, account)
+                            }
+                            telecom.placeCall(uri, extras)
+                            return true
+                        } catch (t: Throwable) {
+                            lastProblem = t.message ?: t.javaClass.simpleName
+                        }
+                    }
+                    /* 2. ACTION_CALL: Android's own call intent understands the SIM bundle even
+                          when the app is not the default dialer. */
+                    try {
+                        val intent = Intent(Intent.ACTION_CALL, uri)
+                        if (account != null) {
+                            @Suppress("DEPRECATION")
+                            intent.putExtra(TelecomManager.EXTRA_PHONE_ACCOUNT_HANDLE, account)
+                        }
+                        startActivity(intent)
+                        return true
+                    } catch (t: Throwable) {
+                        if (lastProblem.isBlank()) lastProblem = t.message ?: t.javaClass.simpleName
+                    }
+                }
             }
-            if (simAccounts.isEmpty()) { errorMessage = "No active SIM calling account was found. Check that the SIM is enabled and CallerX has Phone permission."; return }
-            val subscriptions = try { getSystemService(SubscriptionManager::class.java)?.activeSubscriptionInfoList.orEmpty() } catch (_: SecurityException) { emptyList() }
-            val orderedAccounts = simAccounts.sortedBy { handle -> subscriptions.firstOrNull { it.subscriptionId == handle.id.toIntOrNull() }?.simSlotIndex ?: Int.MAX_VALUE }
-            val subId = subscriptions.firstOrNull { it.simSlotIndex == simSlot }?.subscriptionId
-            val account = if (subId != null) simAccounts.firstOrNull { it.id.toIntOrNull() == subId }
-                ?: orderedAccounts.getOrNull(simSlot) else orderedAccounts.getOrNull(simSlot)
-            if (account == null) { errorMessage = "SIM ${simSlot + 1} is not available. Check the SIM is inserted and enabled."; return }
-            val extras = Bundle().apply { putParcelable(TelecomManager.EXTRA_PHONE_ACCOUNT_HANDLE, account) }
-            telecom.placeCall(Uri.fromParts("tel", number, null), extras)
-        } catch (t: Throwable) { errorMessage = "Could not start SIM ${simSlot + 1} call: ${t.message ?: "check SIM and Phone permission"}" }
+        } catch (t: Throwable) {
+            lastProblem = t.message ?: t.javaClass.simpleName
+        }
+        /* 3. Nothing could be placed from here. Hand the number over instead of failing silently:
+              the system dialer (or CallerX itself when it IS the dialer) opens with it filled in. */
+        if (allowFallback) {
+            pendingCellNumber = ""
+            val reason = if (lastProblem.isBlank()) "" else " ($lastProblem)"
+            errorMessage = lx(
+                "SIM ${simSlot + 1} call could not be placed from CallerX$reason. The phone dialer is opening with the number — press the call button there. To dial SIM calls straight from CallerX, set it as your default Phone app (Settings → Dialer & permissions).",
+                "CallerX থেকে SIM ${simSlot + 1} কল করা যায়নি$reason। ফোনের ডায়ালার খুলছে — সেখানে কল বাটনে চাপ দিন। CallerX থেকেই সিম কল করতে Settings → Dialer & permissions থেকে এটি ডিফল্ট ফোন অ্যাপ করুন।"
+            )
+            openSystemDialer(number)
+        } else {
+            errorMessage = lx(
+                "SIM ${simSlot + 1} call could not be placed${
+                    if (lastProblem.isBlank()) "" else ": $lastProblem"
+                }.",
+                "SIM ${simSlot + 1} কল করা যায়নি${if (lastProblem.isBlank()) "" else ": $lastProblem"}।"
+            )
+        }
+        return false
+    }
+
+    /** Opens the phone's own dialer (or SIM chooser) on [number] — the guaranteed last resort. */
+    fun openSystemDialer(number: String) {
+        val uri = Uri.fromParts("tel", number, null)
+        val candidates = listOf(
+            Intent(TelecomManager.ACTION_DIAL, uri),
+            Intent(Intent.ACTION_DIAL, uri),
+            Intent(Intent.ACTION_VIEW, uri),
+            Intent(Intent.ACTION_VIEW, Uri.parse("tel://$number"))
+        )
+        for (intent in candidates) {
+            try {
+                intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                startActivity(intent)
+                return
+            } catch (_: Throwable) { }
+        }
+        errorMessage = lx(
+            "No dialer app is available on this device — add CallerX as default dialer or set a default Phone app.",
+            "এই ডিভাইসে কোনো ডায়ালার অ্যাপ নেই — CallerX কে ডিফল্ট ফোন অ্যাপ করুন বা একটি ডিফল্ট ফোন অ্যাপ সেট করুন।"
+        )
     }
 
     /* ---------- Lifecycle ---------- */
@@ -4774,7 +4965,9 @@ class MainActivity : FragmentActivity() {
     /** "usb" / "wired" / "bluetooth" / "" for the headset in use in Automatic mode. */
     fun autoHeadsetName(): String = SipEngine.autoHeadsetKey() ?: ""
     fun sipCallSummaries(): List<CallSummary> = SipEngine.callSummaries()
-    fun addSipCall(number: String): Boolean = SipEngine.startSecondCall(number)
+    fun addSipCall(number: String, accountIndex: Int = -1): Boolean = SipEngine.startSecondCall(number, accountIndex)
+    /** Key of the SIP account the live call runs on ("user@domain"), empty when unknown. */
+    fun activeAccountKeyOrEmpty(): String = SipEngine.activeAccountKeyOrEmpty()
     fun swapSipCalls() { SipEngine.swapCalls() }
     fun mergeSipCalls(): Boolean = SipEngine.mergeCalls()
 
@@ -5455,6 +5648,34 @@ private fun CallerXApp(activity: MainActivity) {
     LaunchedEffect(liveCall, activity.resumeTick) {
         if (liveCall && screen != "call") screen = "call"
     }
+    /* A SIM call that failed before it ever connected (wrong SIM slot, no dialer role, radio
+       refused the call) left the app on a dead "Calling…" screen forever. If Telecom accepted the
+       number but gave us no call within 9 s, retry once on the other SIM and then say what went
+       wrong instead of pretending a call is up. */
+    LaunchedEffect(activity.activeCallSource, screen, activity.resumeTick) {
+        if (screen != "call" || !activity.activeCallSource.startsWith("SIM")) return@LaunchedEffect
+        if (TelecomCallBridge.currentCall != null) return@LaunchedEffect
+        delay(9000)
+        if (screen != "call" || TelecomCallBridge.currentCall != null) return@LaunchedEffect
+        val triedSlot = activity.activeCallSource.removePrefix("SIM ").trim().toIntOrNull()?.minus(1) ?: 0
+        val number = activity.activeNumber
+        val sims = activity.simSlots()
+        val other = sims.map { it.first }.firstOrNull { it != triedSlot }
+        activity.activeCallSource = ""
+        screen = "home"; tab = "Calls"
+        if (other != null && number.isNotBlank()) {
+            activity.errorMessage = lx(
+                "SIM ${triedSlot + 1} did not start the call — trying SIM ${other + 1}.",
+                "SIM ${triedSlot + 1} দিয়ে কল শুরু হয়নি — SIM ${other + 1} দিয়ে চেষ্টা করছি।"
+            )
+            activity.startCellCall(number, other)
+        } else {
+            activity.errorMessage = lx(
+                "The SIM call did not start. Check that the SIM is enabled and that CallerX is allowed to make calls (Settings → Dialer & permissions), then try again.",
+                "সিম কল শুরু হয়নি। সিম চালু আছে কি না এবং CallerX-কে কল করার অনুমতি দেওয়া আছে কি না দেখুন (Settings → Dialer & permissions), তারপর আবার চেষ্টা করুন।"
+            )
+        }
+    }
     LaunchedEffect(liveCall, activity.callState, TelecomCallBridge.state, activity.callStartedAt) {
         val ended = !liveCall && (activity.callState == "Call ended" || activity.callState.startsWith("Call failed") || TelecomCallBridge.state == "Call ended")
         if (screen == "call" && ended) {
@@ -5778,15 +5999,19 @@ private fun CallerXApp(activity: MainActivity) {
                         val regStatesNow = SipEngine.accountRegStates.toMap()
                         val sipLinesJson = remember(activity.accountsTick, activity.resumeTick, SipPortalStore.version, regStatesNow) {
                             val arr = org.json.JSONArray()
+                            /* "index" is the position in the full account list - the value the
+                               app passes back as "SIP#n" when that card is tapped - so it must not
+                               be renumbered by the enabled/disabled filter here. */
                             activity.accountsList()
-                                .filter { it.enabled && it.user.isNotBlank() && it.domain.isNotBlank() }
-                                .forEachIndexed { i, acc ->
+                                .withIndex()
+                                .filter { it.value.enabled && it.value.user.isNotBlank() && it.value.domain.isNotBlank() }
+                                .forEach { (rawIndex, acc) ->
                                     val k = SipPortalStore.accountKey(acc.user, acc.domain)
                                     val cfg = SipPortalStore.getConfig(context, k)
                                     val info = SipPortalStore.getBalance(context, k)
                                     val hasPortal = cfg.portalUrl.isNotBlank() || cfg.balanceApiUrl.isNotBlank()
                                     arr.put(org.json.JSONObject().apply {
-                                        put("index", i)
+                                        put("index", rawIndex)
                                         put("label", acc.displayName.ifBlank { acc.name }.ifBlank { acc.user })
                                         put("number", acc.user)
                                         put("online", regStatesNow[k] == "ok")
@@ -5823,6 +6048,15 @@ private fun CallerXApp(activity: MainActivity) {
                                     val clean = number.filter { it.isDigit() || it == '+' || it == '*' || it == '#' }
                                     if (clean.isBlank()) activity.errorMessage = lx("Enter a phone number first.", "আগে একটি নম্বর লিখুন।")
                                     else placeCall(route, clean, name.ifBlank { clean })
+                                },
+                                /* The Calls page sheet paints into a WebView layer; when that layer
+                                   cannot be shown (some ROM WebViews skip the panel reveal) the page
+                                   calls back here and the native sheet - the same one Contacts,
+                                   Favorites and the dialer use - opens instead. */
+                                chooseLine = { number, name ->
+                                    val clean = number.filter { it.isDigit() || it == '+' || it == '*' || it == '#' }
+                                    if (clean.isBlank()) activity.errorMessage = lx("Enter a phone number first.", "আগে একটি নম্বর লিখুন।")
+                                    else requestCall(clean, name.ifBlank { clean })
                                 },
                                 dialer = { prefill -> number = prefill; screen = "dialer" },
                                 sip = { screen = "sip" },
@@ -7188,7 +7422,11 @@ private fun buildWebHomeState(
         white = white,
         accent = accent,
         sim1Operator = sim1,
-        sim2Operator = sim2
+        sim2Operator = sim2,
+        /* v1.5.83: this was dropped here, so the Calls-page route sheet kept rendering the
+           single placeholder "SIP" card instead of one card per SIP account. Without the
+           account list the page also could not tell which lines exist at all. */
+        sipAccountsJson = sipAccounts
     )
 }
 
@@ -7950,8 +8188,13 @@ private fun CallSheetDialog(
                     Spacer(Modifier.height(20.dp))
                     /* One card per SIP account added in the app: "SIP 1", "SIP 2", … each with its
                        own name/number, registration state and portal balance. */
-                    val sipLinesSheet = activity.accountsList()
-                        .filter { it.enabled && it.user.isNotBlank() && it.domain.isNotBlank() }
+                    /* `index` below is the position in the FULL account list, not in this filtered
+                       one: startSipCall resolves "SIP#n" against liblinphone's account list, which
+                       only contains the enabled accounts. Using the filtered position meant that
+                       as soon as one account was switched off, every card dialled out on the
+                       wrong line (or on no line at all). */
+                    val sipLinesSheet = activity.accountsList().withIndex()
+                        .filter { it.value.enabled && it.value.user.isNotBlank() && it.value.domain.isNotBlank() }
                     if (sipLinesSheet.isEmpty()) {
                         CallRouteTile(
                             title = "SIP", pill = "No Account", pillStrong = false, pillWarn = false, pillDot = true,
@@ -7962,7 +8205,9 @@ private fun CallSheetDialog(
                             onClick = { onChoose("SIP") }
                         )
                     } else {
-                        sipLinesSheet.forEachIndexed { i, acc ->
+                        sipLinesSheet.forEachIndexed { i, entry ->
+                            val acc = entry.value
+                            val rawIndex = entry.index
                             if (i > 0) Spacer(Modifier.height(10.dp))
                             val accKey = SipPortalStore.accountKey(acc.user, acc.domain)
                             val accCfg = remember(accKey, balVer) { SipPortalStore.getConfig(activity, accKey) }
@@ -7987,7 +8232,7 @@ private fun CallSheetDialog(
                                 simDigit = null,
                                 dark = dark, cardBg = cardBg, cardEdge = cardEdge,
                                 strongColor = strongColor, subColor = subColor,
-                                onClick = { onChoose("SIP#$i") }
+                                onClick = { onChoose("SIP#$rawIndex") }
                             )
                         }
                     }
@@ -8142,6 +8387,8 @@ private fun NativeCallScreen(
     var transferMode by remember { mutableStateOf("blind") } // "blind" | "attended"
     var transferNumber by remember { mutableStateOf("") }
     var addNumber by remember { mutableStateOf("") }
+    /* Which SIP account the "Add call" leg goes out on (-1 = the account of the live call). */
+    var addLineIndex by remember { mutableStateOf(-1) }
     var noteText by remember { mutableStateOf("") }
     var toastMsg by remember { mutableStateOf("") }
     var recSec by remember { mutableStateOf(0L) }
@@ -9137,7 +9384,7 @@ private fun NativeCallScreen(
                                                 fontWeight = FontWeight.Bold
                                             )
                                             Surface(
-                                                onClick = { subPanel = null },
+                                                onClick = { subPanel = null; addLineIndex = -1 },
                                                 shape = RoundedCornerShape(999.dp),
                                                 color = surfaceBtn
                                             ) {
@@ -9261,6 +9508,52 @@ private fun NativeCallScreen(
                                                 ) { Text(lx("Transfer Now", "ট্রান্সফার করুন"), color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.Bold) }
                                             }
                                             "addCall" -> {
+                                                /* The line the second call goes out on: it defaults to the
+                                                   account this call is already using and can be switched
+                                                   when several SIP accounts are enabled. The pairs keep
+                                                   the REAL account index - addSipCall resolves it against
+                                                   liblinphone's account list, so a filtered position would
+                                                   dial the wrong line once an account is switched off. */
+                                                val lineAccounts = remember(activity.accountsTick) {
+                                                    activity.accountsList().withIndex()
+                                                        .filter { it.value.enabled && it.value.user.isNotBlank() && it.value.domain.isNotBlank() }
+                                                        .map { it.index to it.value }
+                                                }
+                                                if (lineAccounts.size > 1) {
+                                                    Text(
+                                                        lx("Call out on", "যে লাইন দিয়ে কল"),
+                                                        color = textVar, fontSize = 11.sp, fontWeight = FontWeight.SemiBold,
+                                                        modifier = Modifier.padding(bottom = 6.dp)
+                                                    )
+                                                    Row(
+                                                        Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                                    ) {
+                                                        lineAccounts.forEachIndexed { i, pair ->
+                                                            val realIndex = pair.first
+                                                            val acc = pair.second
+                                                            val activeKey = activity.activeAccountKeyOrEmpty()
+                                                            val key = "${acc.user}@${acc.domain}"
+                                                            val sel = if (addLineIndex >= 0) addLineIndex == realIndex
+                                                                      else if (activeKey.isBlank()) i == 0
+                                                                      else key.equals(activeKey, ignoreCase = true)
+                                                            Surface(
+                                                                onClick = { addLineIndex = realIndex },
+                                                                shape = RoundedCornerShape(50),
+                                                                color = if (sel) accent else surfaceBtn,
+                                                                border = BorderStroke(1.dp, if (sel) accent else outline)
+                                                            ) {
+                                                                Text(
+                                                                    acc.displayName.ifBlank { acc.name }.ifBlank { acc.user },
+                                                                    color = if (sel) Color.White else textPrimary,
+                                                                    fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold,
+                                                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                                                                )
+                                                            }
+                                                        }
+                                                    }
+                                                    Spacer(Modifier.height(8.dp))
+                                                }
                                                 OutlinedTextField(
                                                     value = addNumber,
                                                     onValueChange = { addNumber = it.filter { c -> c.isDigit() || c == '+' || c == '*' || c == '#' } },
@@ -9270,14 +9563,16 @@ private fun NativeCallScreen(
                                                     shape = RoundedCornerShape(14.dp),
                                                     modifier = Modifier.fillMaxWidth()
                                                 )
+                                                Spacer(Modifier.height(8.dp))
                                                 Button(
                                                     onClick = {
-                                                        if (activity.addSipCall(addNumber)) {
+                                                        if (activity.addSipCall(addNumber, addLineIndex)) {
                                                             addNumber = ""
                                                             subPanel = null
-                                                            toastMsg = lx("2nd line dialing…", "২য় লাইন ডায়াল হচ্ছে…")
+                                                            toastMsg = lx("2nd line dialing…", "২য় লাইন ডায়াল হচ্ছে…")
                                                         }
                                                     },
+                                                    enabled = addNumber.isNotBlank(),
                                                     colors = ButtonDefaults.buttonColors(containerColor = accent),
                                                     shape = RoundedCornerShape(14.dp),
                                                     modifier = Modifier.fillMaxWidth().height(42.dp)
@@ -9371,11 +9666,15 @@ private fun NativeCallScreen(
                             horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically
                         ) {
+                            /* End pill: it shrinks with the row so three round buttons (Mute,
+                               Speaker, Add call) still fit on a narrow phone instead of being
+                               pushed off the screen edge. */
                             Box(
                                 Modifier
                                     .weight(1f)
                                     .widthIn(max = 168.dp)
-                                    .height(60.dp)
+                                    .heightIn(min = 56.dp)
+                                    .height(56.dp)
                                     .shadow(12.dp, RoundedCornerShape(22.dp), ambientColor = red.copy(alpha = 0.36f), spotColor = red.copy(alpha = 0.36f))
                                     .clip(RoundedCornerShape(22.dp))
                                     .background(Brush.linearGradient(listOf(red, redDark)))
@@ -9388,13 +9687,13 @@ private fun NativeCallScreen(
                                 }
                             }
 
-                            Spacer(Modifier.width(12.dp))
+                            Spacer(Modifier.width(10.dp))
 
-                            Row(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
+                            Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
                                 /* Mute 60dp round button */
                                 Box(
                                     Modifier
-                                        .size(60.dp)
+                                        .size(56.dp)
                                         .clip(CircleShape)
                                         .background(if (activity.muted) textPrimary else surfaceBtn)
                                         .border(1.dp, if (activity.muted) textPrimary else outline, CircleShape)
@@ -9416,7 +9715,7 @@ private fun NativeCallScreen(
                                 /* Speaker 60dp round button */
                                 Box(
                                     Modifier
-                                        .size(60.dp)
+                                        .size(56.dp)
                                         .clip(CircleShape)
                                         .background(if (activity.speaker || activity.headsetConnected()) accent else surfaceBtn)
                                         .border(1.dp, if (activity.speaker || activity.headsetConnected()) accent else outline, CircleShape)
@@ -9435,6 +9734,32 @@ private fun NativeCallScreen(
                                         tint = if (activity.speaker || activity.headsetConnected()) Color.White else textPrimary,
                                         modifier = Modifier.size(22.dp)
                                     )
+                                }
+
+                                /* Add call (second line). It used to live only inside the swipe-up
+                                   drawer, so during a call there was no visible way to dial another
+                                   number - which is exactly why "no option to make a call" showed up.
+                                   It is now one of the three buttons that are always on screen. */
+                                if (!incoming && !isCell) {
+                                    Box(
+                                        Modifier
+                                            .size(56.dp)
+                                            .clip(CircleShape)
+                                            .background(if (sipCalls.size > 1) accent else surfaceBtn)
+                                            .border(1.dp, if (sipCalls.size > 1) accent else outline, CircleShape)
+                                            .clickable {
+                                                expanded = true
+                                                subPanel = "addCall"
+                                            },
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Icon(
+                                            Icons.Filled.PersonAdd,
+                                            contentDescription = lx("Add call", "কল যোগ করুন"),
+                                            tint = if (sipCalls.size > 1) Color.White else textPrimary,
+                                            modifier = Modifier.size(22.dp)
+                                        )
+                                    }
                                 }
                             }
                         }
@@ -10623,9 +10948,19 @@ private fun SettingsScreen(
         SettingsGroup("updates", lx("App updates & support", "অ্যাপ আপডেট ও সাপোর্ট"), lx("Version, updates, crash log, diagnostics", "ভার্সন, আপডেট, ক্র্যাশ লগ, ডায়াগনস্টিকস"), Icons.Filled.SystemUpdate)
     )
     var openGroupId by rememberSaveable { mutableStateOf<String?>(null) }
+    /* Settings search (roadmap 3ক #1): filters the first page and every group page. */
+    var settingsQuery by rememberSaveable { mutableStateOf("") }
+    val settingsSearchFocus = remember { FocusRequester() }
     val openGroup = groups.firstOrNull { it.id == openGroupId }
     /* Back always steps from a group page to the settings list first. */
     BackHandler(enabled = openGroup != null) { openGroupId = null }
+    /* Settings search: while a query is typed a group page shows only the rows whose title
+       (English or বাংলা) or keywords match. Every branch of the page is wrapped in this, so a
+       search can never leave a page full of unrelated options on screen. */
+    fun rowVisible(groupId: String): Boolean {
+        if (settingsQuery.isBlank()) return true
+        return matchSettingsEntries(SettingsIndex.filter { it.groupId == groupId }, settingsQuery).isNotEmpty()
+    }
     fun groupSubtitle(id: String): String = when (id) {
         "sip" -> defaultAcc?.let { "${it.domain} · ${activity.registrationMessage}" } ?: lx("No account added · tap to add one", "কোনো অ্যাকাউন্ট নেই · যোগ করতে ট্যাপ করুন")
         "calls" -> when {
@@ -11207,6 +11542,16 @@ private fun SettingsScreen(
         }
         Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(bottom = 90.dp)) {
             if (openGroup == null) {
+                SettingsSearchField(
+                    query = settingsQuery,
+                    onQuery = { settingsQuery = it },
+                    focus = settingsSearchFocus,
+                    resultText = if (settingsQuery.isBlank()) "" else {
+                        val n = countSettingsMatches(settingsQuery)
+                        if (n == 0) lx("No option matches \"$settingsQuery\"", "\"$settingsQuery\" এর সাথে কোনো অপশন মেলেনি")
+                        else "$n " + lx("option(s) in total — open a highlighted group", "টি অপশন পাওয়া গেছে — হাইলাইট করা গ্রুপ খুলুন")
+                    }
+                )
                 /* ---------- First page: quick appearance & language card + categorized rounded cards ---------- */
                 Spacer(Modifier.height(12.dp))
                 Card(
@@ -11280,12 +11625,21 @@ private fun SettingsScreen(
                     ) {
                         Column(Modifier.fillMaxWidth()) {
                             ids.mapNotNull { groupMap[it] }.forEachIndexed { idx, g ->
+                                /* With a query typed, each group shows how many of its rows match and
+                                   opens with only those rows visible. */
+                                val groupHits = if (settingsQuery.isBlank()) -1 else matchSettingsEntries(
+                                    SettingsIndex.filter { it.groupId == g.id }, settingsQuery
+                                ).size
                                 NavigationRow(
                                     icon = g.icon,
                                     title = g.title,
-                                    subtitle = groupSubtitle(g.id),
+                                    subtitle = if (groupHits >= 0) {
+                                        if (groupHits == 0) lx("No matching option", "কোনো অপশন মেলেনি")
+                                        else "$groupHits " + lx("matching option(s)", "টি অপশন মিলেছে")
+                                    } else groupSubtitle(g.id),
                                     tint = groupTints[g.id] ?: MaterialTheme.colorScheme.primary,
                                     showDivider = idx != ids.lastIndex,
+                                    highlight = groupHits > 0,
                                     onClick = { openGroupId = g.id }
                                 )
                             }
@@ -11298,10 +11652,18 @@ private fun SettingsScreen(
                     fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.fillMaxWidth().padding(vertical = 6.dp), textAlign = TextAlign.Center
                 )
+            } else if (!rowVisible(openGroup.id)) {
+                /* Search is active and this group has no matching row: never show a page full of
+                   unrelated options - say so and offer a way back to the list. */
+                SettingsNoMatch(
+                    query = settingsQuery,
+                    onClear = { settingsQuery = "" },
+                    onBackToGroups = { openGroupId = null }
+                )
             } else when (openGroup.id) {
 
                 /* ---------- SIP account & PBX ---------- */
-                "sip" -> {
+                "sip" -> if (!rowVisible("sip")) { } else {
                     SettingRow(Icons.Filled.Cloud, Palette[0], lx("SIP account", "SIP অ্যাকাউন্ট"), if (defaultAcc != null) "${defaultAcc.domain} · ${activity.registrationMessage}" else lx("No account added · tap to add one", "কোনো অ্যাকাউন্ট নেই · যোগ করতে ট্যাপ করুন"), onClick = onSip)
                     SettingRow(Icons.Filled.Groups, Palette[1], lx("Office extensions (BLF)", "অফিস এক্সটেনশন স্ট্যাটাস (BLF)"), "${BlfStore.all(context).size} ${lx("monitored extensions · live presence", "টি এক্সটেনশন · লাইভ অবস্থা")}", onClick = onBlf)
                     SettingRow(Icons.Filled.Dialpad, Palette[4], lx("PBX feature codes", "PBX ফিচার কোড"), "Park ${parkCode.ifBlank { "—" }} · pickup ${pickupCode.ifBlank { "—" }}", onClick = { showPbx = true })
@@ -11313,7 +11675,7 @@ private fun SettingsScreen(
                 }
 
                 /* ---------- Calling & SIM ---------- */
-                "calls" -> {
+                "calls" -> if (!rowVisible("calls")) { } else {
                     SettingRow(Icons.Filled.Call, Palette[1], lx("Default call route", "ডিফল্ট কল রুট"), if (route.isBlank()) lx("Not set — ask every time", "সেট করা নেই — প্রতিবার জিজ্ঞাসা করবে") else "${lx("All calls go via", "সব কল যাবে")} $route", onClick = onRoute)
                     SettingRow(Icons.Filled.AltRoute, Palette[0], lx("Smart call routing rules", "স্মার্ট কল রাউটিং নিয়ম"), "${RoutingRuleStore.all(context).size} ${lx("prefix / range rules active", "টি নিয়ম চালু")}", onClick = onRoutingRules)
                     SettingRow(Icons.Filled.BarChart, Palette[4], lx("Call analytics & usage", "কল অ্যানালিটিক্স"), lx("7-day SIP vs SIM activity & talk time", "৭ দিনের SIP বনাম SIM ব্যবহার দেখুন"), onClick = onAnalytics)
@@ -11342,7 +11704,7 @@ private fun SettingsScreen(
                 }
 
                 /* ---------- Audio & codec ---------- */
-                "audio" -> {
+                "audio" -> if (!rowVisible("audio")) { } else {
                     SettingRow(Icons.Filled.RecordVoiceOver, Palette[1], lx("Voice clarity & noise control", "ভয়েস ক্লিয়ারিটি ও নয়েজ কন্ট্রোল"), "${VoiceProfileConfig.label(VoiceProfileConfig.current(context))} · ${lx("Echo cancel", "ইকো ক্যান্সেল")} ${if (VoiceProfileConfig.echoCancelEnabled(context)) lx("on", "চালু") else lx("off", "বন্ধ")}", onClick = { showVoiceProfile = true })
                     SettingRow(Icons.Filled.MusicNote, Palette[4], lx("Ringtone", "রিংটোন"), activity.ringtoneLabel(), onClick = { activity.pickRingtone() })
                     SettingRow(Icons.Filled.Vibration, Palette[5], lx("Incoming vibration", "কল আসার ভাইব্রেশন"), when (vibrationStyle) { 0 -> lx("Short buzz", "ছোট ভাইব্রেশন"); 2 -> lx("Long buzz", "দীর্ঘ ভাইব্রেশন"); else -> lx("Double buzz", "ডাবল ভাইব্রেশন") }, onClick = { showVibration = true })
@@ -11377,7 +11739,7 @@ private fun SettingsScreen(
                 }
 
                 /* ---------- Security & privacy ---------- */
-                "security" -> {
+                "security" -> if (!rowVisible("security")) { } else {
                     SettingRow(Icons.Filled.Security, Palette[1], lx("Encrypted SIP transport (TLS)", "এনক্রিপ্টেড SIP ট্রান্সপোর্ট (TLS)"), if (tls) lx("On · uses TLS on port 5061", "চালু · ৫০৬১ পোর্টে TLS ব্যবহার হবে") else lx("Off · account default transport", "বন্ধ · অ্যাকাউন্টের নিজস্ব ট্রান্সপোর্ট"), onClick = {
                         tls = !tls; prefs.edit().putBoolean("setting:tls", tls).apply(); activity.applyAccounts()
                     })
@@ -11397,7 +11759,7 @@ private fun SettingsScreen(
                 }
 
                 /* ---------- Missed calls & voicemail ---------- */
-                "missed" -> {
+                "missed" -> if (!rowVisible("missed")) { } else {
                     SettingRow(Icons.Filled.Message, Palette[1], lx("Auto-SMS on missed call", "মিসড কলে অটো-SMS"), if (missedSms) lx("On · sends SMS on missed SIP call", "চালু · SIP কল মিস হলে SMS যাবে") else lx("Off · logged only", "বন্ধ · শুধু লগ থাকবে"), onClick = {
                         missedSms = !missedSms
                         prefs.edit().putBoolean("setting:missedSms", missedSms).apply()
@@ -11408,7 +11770,7 @@ private fun SettingsScreen(
                 }
 
                 /* ---------- Recording & quality ---------- */
-                "recordings" -> {
+                "recordings" -> if (!rowVisible("recordings")) { } else {
                     val recRuleLabel = when (autoRecMode) {
                         1 -> lx("All calls", "সব কল")
                         2 -> lx("Unknown numbers only", "শুধু অজানা নম্বর")
@@ -11423,7 +11785,7 @@ private fun SettingsScreen(
                 }
 
                 /* ---------- Backup & restore ---------- */
-                "backup" -> {
+                "backup" -> if (!rowVisible("backup")) { } else {
                     SettingRow(Icons.Filled.Person, Palette[0], lx("Profile & backup account", "প্রোফাইল ও ব্যাকআপ অ্যাকাউন্ট"), if (activity.googleBackupAccount().isNotBlank()) "Google · ${activity.googleBackupAccount()}" else lx("Profile, Google backup & phone storage", "প্রোফাইল, গুগল ব্যাকআপ ও ফোন স্টোরেজ"), onClick = onProfile)
                     SettingRow(Icons.Filled.Folder, Palette[3], lx("Automatic backup folder", "অটো ব্যাকআপ ও ক্লাউড ফোল্ডার"), activity.autoBackupFolderLabel(), onClick = { activity.chooseBackupFolder() })
                     SettingRow(Icons.Filled.Sync, Palette[1], lx("Auto-sync notes & recordings", "নোট ও রেকর্ডিং অটো-সিঙ্ক"), if (cloudAutoSync) lx("On · uploads notes & recordings to backup folder", "চালু · ব্যাকআপ ফোল্ডারে স্বয়ংক্রিয়ভাবে সেভ হয়") else lx("Off · tap to enable folder auto-sync", "বন্ধ · চালু করতে ট্যাপ করুন"), toggle = true, checked = cloudAutoSync, onClick = {
@@ -11439,7 +11801,7 @@ private fun SettingsScreen(
                 }
 
                 /* ---------- Appearance ---------- */
-                "appearance" -> {
+                "appearance" -> if (!rowVisible("appearance")) { } else {
                     SettingRow(Icons.Filled.Translate, Palette[0], lx("Language / ভাষা", "ভাষা / Language"), if (CallerXLang.bangla) "বাংলা (Bangla)" else "English", onClick = {
                         CallerXLang.set(context, !CallerXLang.bangla); activity.resumeTick++
                     })
@@ -11450,7 +11812,7 @@ private fun SettingsScreen(
                 }
 
                 /* ---------- App lock & call alerts ---------- */
-                "lock" -> {
+                "lock" -> if (!rowVisible("lock")) { } else {
                     SettingRow(Icons.Filled.Lock, Palette[5], lx("App lock (PIN)", "অ্যাপ লক (পিন)"), if (pinDraft.isBlank()) lx("Off · lock with 4-digit PIN", "বন্ধ · ৪-অঙ্কের পিন দিন") else lx("On · PIN required on open", "চালু · অ্যাপ খুলতে পিন লাগবে"), onClick = { showPinDialog = true })
                     SettingRow(Icons.Filled.Fingerprint, Palette[1], lx("Biometric / Fingerprint unlock", "ফিঙ্গারপ্রিন্ট আনলক"), if (!activity.canUseBiometric()) lx("No biometric hardware enrolled", "ডিভাইসে বায়োমেট্রিক সেট করা নেই") else if (bioLock) lx("On · unlock with fingerprint / face", "চালু · ফিঙ্গারপ্রিন্ট দিয়ে আনলক হবে") else lx("Off · use PIN only", "বন্ধ · শুধু পিন ব্যবহার হবে"), onClick = {
                         if (pinDraft.isBlank()) {
@@ -11472,11 +11834,16 @@ private fun SettingsScreen(
                 }
 
                 /* ---------- Dialer & permissions ---------- */
-                "dialer" -> {
+                "dialer" -> if (!rowVisible("dialer")) { } else {
                     SettingRow(Icons.Filled.Phone, Palette[1], lx("Default dialer", "ডিফল্ট ডায়ালার"), if (activity.isDefaultDialer()) lx("CallerX is the default dialer", "CallerX ডিফল্ট ডায়ালার হিসেবে সেট করা") else lx("Not set · tap to choose CallerX", "সেট নেই · CallerX বেছে নিতে ট্যাপ করুন"), onClick = {
                         activity.requestDefaultDialer()
                     })
                     SettingRow(Icons.Filled.CheckCircle, Palette[0], lx("Android permissions", "অ্যান্ড্রয়েড অনুমতি"), lx("Default dialer, phone, contacts & SMS", "ডিফল্ট ডায়ালার, ফোন, কন্টাক্ট ও SMS"), onClick = onDialer)
+                    /* Issue #66: "SIP calls work, SIM calls do not" — one tap shows exactly which
+                       Android requirement is missing instead of guessing. */
+                    SettingRow(Icons.Filled.PhoneInTalk, Palette[6], lx("SIM call check", "সিম কল পরীক্ষা"), if (activity.isDefaultDialer()) lx("Diagnose SIM calling (dialer role, permissions, SIMs)", "সিম কলের সমস্যা দেখুন (ডায়ালার, অনুমতি, সিম)") else lx("SIM calls need the default-dialer role — tap to check", "সিম কলের জন্য ডিফল্ট ডায়ালার দরকার — দেখতে ট্যাপ করুন"), onClick = {
+                        activity.errorMessage = activity.simCallDiagnostics()
+                    })
                     SettingRow(Icons.Filled.FlashOn, Palette[3], lx("Power mode (battery)", "পাওয়ার মোড (ব্যাটারি)"), lx("Unrestricted · best for background SIP", "আনরেস্ট্রিক্টেড · ব্যাকগ্রাউন্ড SIP-এর জন্য সেরা"), onClick = onPower)
                     SettingRow(Icons.Filled.RocketLaunch, Palette[4], lx("Allow autostart", "অটোস্টার্ট চালু করুন"), lx("Xiaomi / Oppo / Vivo / Realme startup settings", "Xiaomi / Oppo / Vivo অটোস্টার্ট সেটিংস"), onClick = {
                         activity.openAutostartSettings()
@@ -11487,7 +11854,7 @@ private fun SettingsScreen(
                 }
 
                 /* ---------- App updates & support ---------- */
-                "updates" -> {
+                "updates" -> if (!rowVisible("updates")) { } else {
                     val upd = activity.updateInfo
                     SettingRow(Icons.Filled.SystemUpdate, Palette[0], lx("App updates", "অ্যাপ আপডেট"), when {
                         activity.updateDownloading -> "${lx("Downloading…", "ডাউনলোড হচ্ছে…")} ${(activity.updateProgress * 100).toInt()}%"
@@ -11514,8 +11881,242 @@ private fun SettingsScreen(
     }
 }
 
+/* ---------------------------------------------------------------------------------------
+   Settings search (roadmap 3ক #1).
+   Every row of the 11 group pages is listed here with the words people actually type
+   (English + বাংলা, plus a few synonyms), so "ring", "bh", "sip" or "taka" finds the row
+   even when the exact menu title is not remembered. The list is plain data and the matcher is
+   a pure function, so `SettingsSearchTest` (JVM) checks it without a device.
+   --------------------------------------------------------------------------------------- */
+internal data class SettingsEntry(
+    val groupId: String,
+    val titleEn: String,
+    val titleBn: String = "",
+    val keys: String = ""
+) {
+    fun haystack(): String = (titleEn + " " + titleBn + " " + keys).lowercase()
+}
+
+internal val SettingsIndex: List<SettingsEntry> = listOf(
+    /* ---- SIP account & PBX ---- */
+    SettingsEntry("sip", "SIP account (register / login)", "SIP অ্যাকাউন্ট", "account sip register login username password server domain pbx"),
+    SettingsEntry("sip", "Office extensions (BLF)", "অফিস এক্সটেনশন স্ট্যাটাস", "blf presence extension monitor colleague"),
+    SettingsEntry("sip", "PBX feature codes", "PBX ফিচার কোড", "park pickup code star"),
+    SettingsEntry("sip", "Call forwarding", "কল ফরওয়ার্ডিং", "forward divert busy no answer unconditional"),
+    SettingsEntry("sip", "Live SIP logs", "লাইভ SIP লগ", "log debug invite register error trace"),
+    SettingsEntry("sip", "SIP registration log", "SIP রেজিস্ট্রেশন লগ", "register history status"),
+    SettingsEntry("sip", "Server latency (ping)", "সার্ভার লেটেন্সি", "ping latency delay speed network test"),
+    SettingsEntry("sip", "Re-register all accounts", "সব অ্যাকাউন্ট রি-রেজিস্টার", "refresh reconnect registering stuck offline"),
+    /* ---- Calling & SIM ---- */
+    SettingsEntry("calls", "Default call route", "ডিফল্ট কল রুট", "route default sip sim line calling"),
+    SettingsEntry("calls", "Smart call routing rules", "স্মার্ট কল রাউটিং নিয়ম", "rule prefix range routing regex office"),
+    SettingsEntry("calls", "Call analytics & usage", "কল অ্যানালিটিক্স", "analytics stats usage report graph minutes"),
+    SettingsEntry("calls", "Monthly minute budget & cost", "মাসিক মিনিট বাজেট", "budget limit cost taka টাকা rate money bill charge"),
+    SettingsEntry("calls", "Ask before each call", "কলের আগে জিজ্ঞাসা", "ask choose sheet picker every call"),
+    SettingsEntry("calls", "SIM 1", "", "sim card slot one show hide"),
+    SettingsEntry("calls", "SIM 2", "", "sim card slot two show hide dual"),
+    SettingsEntry("calls", "Speed dial", "স্পিড ডায়াল", "speed dial quick key hold 1-9 favourite"),
+    SettingsEntry("calls", "Voicemail number", "ভয়েসমেইল নম্বর", "voicemail inbox missed message number"),
+    SettingsEntry("calls", "Call voicemail over SIP", "SIP দিয়ে ভয়েসমেইল", "voicemail sip line sim"),
+    SettingsEntry("calls", "Call waiting", "কল ওয়েটিং", "waiting second call busy hold"),
+    SettingsEntry("calls", "Time format in call history", "কল ইতিহাসে সময়ের ফরম্যাট", "time clock 24 hour am pm format"),
+    /* ---- Audio & codec ---- */
+    SettingsEntry("audio", "Voice clarity & noise control", "ভয়েস ক্লিয়ারিটি", "noise echo cancel clarity voice quality"),
+    SettingsEntry("audio", "Ringtone", "রিংটোন", "ring ringtone sound tone music"),
+    SettingsEntry("audio", "Incoming vibration", "কল আসার ভাইব্রেশন", "vibrate vibration buzz haptic"),
+    SettingsEntry("audio", "Keypad tones", "কীপ্যাড টোন", "dtmf tone beep keypad sound dial"),
+    SettingsEntry("audio", "Louder ringtone", "উচ্চ শব্দে রিংটোন", "volume loud ring boost"),
+    SettingsEntry("audio", "Silent during active call", "কলের মাঝে নীরব", "silent quiet during call"),
+    SettingsEntry("audio", "Quiet hours", "কোয়ায়েট আওয়ার", "quiet hours dnd do not disturb night sleep silent"),
+    SettingsEntry("audio", "Allow Favorites during Quiet Hours", "কোয়ায়েট আওয়ারে প্রিয় কন্টাক্ট", "favorite star exception quiet hours"),
+    SettingsEntry("audio", "Flip phone face-down to silence", "ফোন উল্টালে রিং বন্ধ", "flip silence mute face down"),
+    SettingsEntry("audio", "Adaptive audio (weak network)", "অ্যাডাপ্টিভ অডিও", "adaptive bitrate low bandwidth weak network"),
+    SettingsEntry("audio", "Audio codecs & bandwidth", "অডিও কোডেক", "codec opus pcmu bandwidth audio"),
+    SettingsEntry("audio", "Audio diagnostics", "অডিও ডায়াগনস্টিকস", "diagnostics speaker usb bluetooth device debug"),
+    /* ---- Security & privacy ---- */
+    SettingsEntry("security", "Encrypted SIP transport (TLS)", "এনক্রিপ্টেড SIP (TLS)", "tls ssl 5061 secure encryption transport"),
+    SettingsEntry("security", "Encrypt call audio (SRTP)", "কল অডিও এনক্রিপশন", "srtp encryption media secure rtp"),
+    SettingsEntry("security", "Blocked numbers", "ব্লকড নম্বর", "block blacklist spam"),
+    SettingsEntry("security", "Block before ringing", "রিং হওয়ার আগেই ব্লক", "screening role screen before ring spam"),
+    SettingsEntry("security", "Block unknown callers", "অজানা কলার ব্লক", "unknown caller block strangers"),
+    SettingsEntry("security", "Export blocked list", "ব্লক তালিকা এক্সপোর্ট", "export share text file block"),
+    SettingsEntry("security", "Import blocked list", "ব্লক তালিকা ইম্পোর্ট", "import wildcard block file"),
+    /* ---- Missed calls & voicemail ---- */
+    SettingsEntry("missed", "Auto-SMS on missed call", "মিসড কলে অটো-SMS", "auto sms missed call reply message"),
+    SettingsEntry("missed", "Auto-reply text", "অটো-রিপ্লাই বার্তা", "reply text template message"),
+    SettingsEntry("missed", "Voicemail", "ভয়েসমেইল", "voicemail number message"),
+    /* ---- Recording & quality ---- */
+    SettingsEntry("recordings", "Auto call recording", "অটো কল রেকর্ডিং", "record recording auto voice"),
+    SettingsEntry("recordings", "Saved recordings", "সংরক্ষিত রেকর্ডিং", "recording files listen delete storage"),
+    SettingsEntry("recordings", "Call quality report", "কল মান রিপোর্ট", "quality mos report audio score"),
+    /* ---- Backup & restore ---- */
+    SettingsEntry("backup", "Profile", "প্রোফাইল", "profile name photo avatar about"),
+    SettingsEntry("backup", "Auto backup folder", "অটো ব্যাকআপ ফোল্ডার", "backup folder cloud sync google drive"),
+    SettingsEntry("backup", "Backup password", "ব্যাকআপ পাসওয়ার্ড", "password encrypt backup"),
+    SettingsEntry("backup", "Restore parts", "রিস্টোর অংশ", "restore parts choose sip contacts settings"),
+    SettingsEntry("backup", "Save backup now", "এখনই ব্যাকআপ", "save export json backup now"),
+    SettingsEntry("backup", "Restore backup", "ব্যাকআপ রিস্টোর", "restore import json"),
+    /* ---- Appearance ---- */
+    SettingsEntry("appearance", "Theme colour", "থিম রঙ", "theme color colour accent palette white"),
+    SettingsEntry("appearance", "Dark mode", "ডার্ক মোড", "dark light mode night theme"),
+    SettingsEntry("appearance", "AMOLED black", "AMOLED কালো", "amoled black oled battery"),
+    SettingsEntry("appearance", "Text size", "লেখার আকার", "font text size scale zoom"),
+    SettingsEntry("appearance", "Language", "ভাষা", "language bangla english bengali"),
+    /* ---- App lock & call alerts ---- */
+    SettingsEntry("lock", "App lock PIN", "অ্যাপ লক পিন", "pin lock password privacy"),
+    SettingsEntry("lock", "Fingerprint unlock", "ফিঙ্গারপ্রিন্ট", "biometric fingerprint face unlock"),
+    SettingsEntry("lock", "Skip PIN during calls", "কলে পিন ছাড়া", "skip pin call lock"),
+    SettingsEntry("lock", "Calls over lock screen", "লক স্ক্রিনে কল", "lock screen show call over"),
+    SettingsEntry("lock", "Full-screen call alerts", "ফুল স্ক্রিন কল অ্যালার্ট", "full screen incoming alert notification"),
+    /* ---- Dialer & permissions ---- */
+    SettingsEntry("dialer", "Default dialer", "ডিফল্ট ডায়ালার", "default phone app dialer role sim call"),
+    SettingsEntry("dialer", "Android permissions", "অনুমতি", "permission mic microphone contacts sms phone"),
+    SettingsEntry("dialer", "SIM call check", "সিম কল পরীক্ষা", "sim call diagnose diagnostic not working fix issue phone role"),
+    SettingsEntry("dialer", "Power mode", "পাওয়ার মোড", "power battery mode background"),
+    SettingsEntry("dialer", "OEM autostart", "অটোস্টার্ট", "autostart xiaomi miui oppo vivo huawei boot"),
+    SettingsEntry("dialer", "Battery optimisation", "ব্যাটারি অপ্টিমাইজেশন", "battery optimisation exemption doze idle"),
+    /* ---- App updates & support ---- */
+    SettingsEntry("updates", "App updates", "অ্যাপ আপডেট", "update version new release download"),
+    SettingsEntry("updates", "Check for updates automatically", "স্বয়ংক্রিয় আপডেট", "auto update check github"),
+    SettingsEntry("updates", "Crash log", "ক্র্যাশ লগ", "crash log error report share"),
+    SettingsEntry("updates", "Audio diagnostics", "অডিও ডায়াগনস্টিকস", "diagnostics device debug")
+)
+
+/**
+ * Rows matching [query] inside one group page. An empty query returns [entries] untouched.
+ * All words of the query must appear somewhere in the row (title in English or বাংলা, keys),
+ * so "sip log" finds "Live SIP logs".
+ */
+internal fun matchSettingsEntries(entries: List<SettingsEntry>, query: String): List<SettingsEntry> {
+    val words = query.trim().lowercase().split(Regex("\\s+")).filter { it.isNotBlank() }
+    if (words.isEmpty()) return entries
+    return entries.filter { e ->
+        val hay = e.haystack()
+        words.all { w -> hay.contains(w) }
+    }
+}
+
+/** Total number of rows that a query finds across every Settings group (for the badge). */
+internal fun countSettingsMatches(query: String): Int = matchSettingsEntries(SettingsIndex, query).size
+
 /* One entry of the first Settings page (a group that opens its own short page). */
 private data class SettingsGroup(val id: String, val title: String, val subtitle: String, val icon: ImageVector)
+
+/* Search box on top of the Settings list (roadmap 3ক #1). A clear button appears as soon as
+   something is typed, and [resultText] reports how many rows the whole Settings tree matched. */
+@Composable
+private fun SettingsSearchField(
+    query: String,
+    onQuery: (String) -> Unit,
+    focus: FocusRequester,
+    resultText: String
+) {
+    val keyboard = LocalSoftwareKeyboardController.current
+    Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp)) {
+        Surface(
+            shape = RoundedCornerShape(14.dp),
+            color = MaterialTheme.colorScheme.surface,
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.8f)),
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Row(
+                Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 2.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Icon(Icons.Filled.Search, null, tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(18.dp))
+                BasicTextField(
+                    value = query,
+                    onValueChange = onQuery,
+                    singleLine = true,
+                    textStyle = androidx.compose.ui.text.TextStyle(
+                        fontSize = 14.sp,
+                        color = MaterialTheme.colorScheme.onSurface
+                    ),
+                    cursorBrush = androidx.compose.ui.graphics.SolidColor(MaterialTheme.colorScheme.primary),
+                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                    keyboardActions = KeyboardActions(onSearch = { keyboard?.hide() }),
+                    modifier = Modifier.weight(1f).padding(horizontal = 10.dp, vertical = 12.dp)
+                        .focusRequester(focus),
+                    decorationBox = { inner ->
+                        if (query.isBlank()) {
+                            Text(
+                                lx("Search settings — ring, sip, block, light…", "সেটিংস খুঁজুন — ring, sip, block, light…"),
+                                fontSize = 14.sp, color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.75f),
+                                maxLines = 1, overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        inner()
+                    }
+                )
+                if (query.isNotBlank()) {
+                    Surface(
+                        onClick = { onQuery(""); keyboard?.hide() },
+                        shape = CircleShape,
+                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.8f),
+                        modifier = Modifier.size(26.dp)
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(Icons.Filled.Close, lx("Clear search", "সার্চ মুছুন"), tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(15.dp))
+                        }
+                    }
+                }
+            }
+        }
+        if (resultText.isNotBlank()) {
+            Text(
+                resultText,
+                fontSize = 11.5.sp,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(start = 4.dp, top = 6.dp)
+            )
+        }
+    }
+}
+
+/* Shown instead of a group page whose rows do not match the Settings search. */
+@Composable
+private fun SettingsNoMatch(query: String, onClear: () -> Unit, onBackToGroups: () -> Unit) {
+    Column(
+        Modifier.fillMaxWidth().padding(horizontal = 28.dp, vertical = 44.dp),
+        horizontalAlignment = Alignment.CenterHorizontally
+    ) {
+        Box(
+            Modifier.size(56.dp).clip(CircleShape).background(MaterialTheme.colorScheme.primary.copy(alpha = 0.10f)),
+            contentAlignment = Alignment.Center
+        ) {
+            Icon(Icons.Filled.SearchOff, null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(26.dp))
+        }
+        Spacer(Modifier.height(14.dp))
+        Text(
+            "“$query” " + lx("is not in this group", "এই গ্রুপে নেই"),
+            fontSize = 15.sp, fontWeight = FontWeight.SemiBold,
+            color = MaterialTheme.colorScheme.onSurface, textAlign = TextAlign.Center
+        )
+        Text(
+            lx("Clear the search to see every option again.", "সার্চ মুছলে সব অপশন আবার দেখা যাবে।"),
+            fontSize = 12.5.sp, color = MaterialTheme.colorScheme.onSurfaceVariant,
+            textAlign = TextAlign.Center, modifier = Modifier.padding(top = 6.dp)
+        )
+        Spacer(Modifier.height(16.dp))
+        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            Surface(onClick = onClear, shape = RoundedCornerShape(50), color = MaterialTheme.colorScheme.primary) {
+                Text(
+                    lx("Clear search", "সার্চ মুছুন"), color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.SemiBold,
+                    modifier = Modifier.padding(horizontal = 18.dp, vertical = 9.dp)
+                )
+            }
+            Surface(
+                onClick = onBackToGroups, shape = RoundedCornerShape(50),
+                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.8f)
+            ) {
+                Text(
+                    lx("All groups", "সব গ্রুপ"), color = MaterialTheme.colorScheme.onSurface, fontSize = 13.sp, fontWeight = FontWeight.SemiBold,
+                    modifier = Modifier.padding(horizontal = 18.dp, vertical = 9.dp)
+                )
+            }
+        }
+    }
+}
 
 /* A row on the first page: icon, title, what is inside, and a chevron. */
 @Composable
@@ -11525,10 +12126,14 @@ private fun NavigationRow(
     subtitle: String,
     tint: Color = MaterialTheme.colorScheme.primary,
     showDivider: Boolean = true,
+    /* Settings search: a group that contains matching rows gets a soft accent ring. */
+    highlight: Boolean = false,
     onClick: () -> Unit
 ) {
     Row(
-        Modifier.fillMaxWidth().clickable { onClick() }.padding(horizontal = 16.dp, vertical = 12.dp),
+        Modifier.fillMaxWidth()
+            .background(if (highlight) tint.copy(alpha = 0.07f) else Color.Transparent)
+            .clickable { onClick() }.padding(horizontal = 16.dp, vertical = 12.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
         Box(Modifier.size(42.dp).clip(CircleShape).background(tint.copy(alpha = 0.13f)), contentAlignment = Alignment.Center) {
