@@ -843,7 +843,7 @@
         }
 
         function getRouteLabel(route) {
-            route = String(route || 'SIP');
+            route = String(route || 'SIP').trim() || 'SIP';
             if (route === 'SIM 1') return window.__cxSim1Op ? ('SIM 1 · ' + window.__cxSim1Op) : 'SIM 1';
             if (route === 'SIM 2') return window.__cxSim2Op ? ('SIM 2 · ' + window.__cxSim2Op) : 'SIM 2';
             if (route.indexOf('SIP#') === 0) {
@@ -856,7 +856,10 @@
                 if (acc && acc.label && acc.label !== acc.number) tag += ' · ' + acc.label;
                 return tag;
             }
-            return 'SIP';
+            if (route.indexOf('SIP · ') === 0 && route.length > 6) {
+                return route;
+            }
+            return route || 'SIP';
         }
 
         function showToast(message, undoCallback = null) {
@@ -1186,11 +1189,11 @@
                                                 <div class="min-w-0 flex-1 cursor-pointer" onclick="openContactProfile('${contact.id}')">
                                                     <div class="flex items-center gap-1.5">
                                                         <span class="text-[14.5px] font-semibold text-slate-900 dark:text-slate-100 truncate">${contact.name}</span>
-                                                        ${contact.defaultRoute ? `<span class="px-1.5 py-0.5 rounded text-[9.5px] font-bold bg-blue-50 dark:bg-blue-500/20 text-[#2563EB] dark:text-blue-300 flex-shrink-0">${contact.defaultRoute}</span>` : ''}
+                                                        ${contact.defaultRoute ? `<span class="px-1.5 py-0.5 rounded text-[9.5px] font-bold bg-blue-50 dark:bg-blue-500/20 text-[#2563EB] dark:text-blue-300 flex-shrink-0">${cxEsc(getRouteLabel(contact.defaultRoute))}</span>` : ''}
                                                     </div>
                                                     <div class="flex items-center gap-1.5 mt-0.5 text-[12.5px] ${log.direction === 'missed' ? 'text-rose-500 dark:text-rose-400 font-medium' : 'text-slate-500 dark:text-slate-400'}">
                                                         ${getDirectionIcon(log.direction)}
-                                                        <span class="truncate">${typeLabel} · ${log.route}</span>
+                                                        <span class="truncate">${typeLabel} · ${cxEsc(getRouteLabel(log.route))}</span>
                                                     </div>
                                                     <div class="text-[11.5px] text-slate-400 dark:text-slate-500 mt-0.5 tabular-nums">
                                                         ${contact.number}
@@ -1472,6 +1475,16 @@
                 cxSipAccounts = Array.isArray(arr) ? arr : [];
             } catch (e) { cxSipAccounts = []; }
             renderSipRoutes();
+            try { renderCallLogs(); } catch (e) { }
+            try {
+                if (currentProfileContactId) {
+                    var openOverlay = document.getElementById('contact-profile-overlay');
+                    if (openOverlay && !openOverlay.classList.contains('hidden')) {
+                        var pc = getContactById(currentProfileContactId);
+                        if (pc) renderContactProfileContent(pc);
+                    }
+                }
+            } catch (e) { }
         };
 
         function handleRouteSelection(route) {
@@ -1656,8 +1669,8 @@
                                 <div class="flex items-center gap-2.5">
                                     ${getDirectionIcon(h.direction)}
                                     <div>
-                                        <div class="text-[13px] font-semibold text-slate-800 dark:text-slate-100 tabular-nums">${h.group === 'TODAY' ? 'Today' : 'Yesterday'}, ${h.time}</div>
-                                        <div class="text-[11px] text-slate-500 dark:text-slate-400">${getRouteLabel(h.route)}</div>
+                                        <div class="text-[13px] font-semibold text-slate-800 dark:text-slate-100 tabular-nums">${h.group === 'TODAY' ? 'Today' : (h.group === 'YESTERDAY' ? 'Yesterday' : cxEsc(h.group || ''))}${h.time ? (h.group ? ', ' + cxEsc(h.time) : cxEsc(h.time)) : ''}</div>
+                                        <div class="text-[11px] text-slate-500 dark:text-slate-400">${cxEsc(getRouteLabel(h.route))}</div>
                                     </div>
                                 </div>
                                 <span class="text-[12px] font-semibold tabular-nums ${h.direction === 'missed' ? 'text-rose-500' : 'text-slate-600 dark:text-slate-300'}">
@@ -2376,7 +2389,7 @@
                 html += '<div class="divide-y divide-slate-100/90 dark:divide-slate-800/60">';
                 for (i = 0; i < contactHits.length && i < 40; i++) {
                     c = contactHits[i];
-                    html += cxResultRow(c, cxEsc(c.carrier || 'Contact'), '');
+                    html += cxResultRow(c, cxEsc(c.carrier ? getRouteLabel(c.carrier) : 'Contact'), '');
                 }
                 html += '</div>';
             }
@@ -2387,7 +2400,7 @@
                     var hit = logHits[i], lg = hit.log, ct = hit.contact;
                     var label = lg.direction === 'outgoing' ? 'Outgoing' : (lg.direction === 'missed' ? 'Missed' : 'Incoming');
                     var cls = lg.direction === 'missed' ? 'text-rose-500 dark:text-rose-400 font-medium' : 'text-slate-500 dark:text-slate-400';
-                    html += cxResultRow(ct, cxEsc(label) + ' &middot; ' + cxEsc(lg.route || 'SIP'), lg.time || '', cls);
+                    html += cxResultRow(ct, cxEsc(label) + ' &middot; ' + cxEsc(getRouteLabel(lg.route || 'SIP')), lg.time || '', cls);
                 }
                 html += '</div>';
             }
