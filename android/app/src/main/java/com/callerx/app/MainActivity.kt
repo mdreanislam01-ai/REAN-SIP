@@ -4778,10 +4778,11 @@ class MainActivity : FragmentActivity() {
     fun openSystemDialer(number: String) {
         val uri = Uri.fromParts("tel", number, null)
         val candidates = listOf(
-            Intent(TelecomManager.ACTION_DIAL, uri),
             Intent(Intent.ACTION_DIAL, uri),
             Intent(Intent.ACTION_VIEW, uri),
-            Intent(Intent.ACTION_VIEW, Uri.parse("tel://$number"))
+            Intent(Intent.ACTION_VIEW, Uri.parse("tel://$number")),
+            /* Last resort: Android's "open the dialer" action (no number, but a real dialer). */
+            Intent(Intent.ACTION_CALL_BUTTON)
         )
         for (intent in candidates) {
             try {
