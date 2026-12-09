@@ -41,13 +41,31 @@ The debug APK is written to `android/app/build/outputs/apk/debug/app-debug.apk`.
 
 Every push that touches `CallerX.html`, `android/**`, or the Gradle/workflow files runs the **Build CallerX APK** GitHub Actions workflow. It builds the debug APK, uploads it as a workflow artifact, and publishes it to the rolling GitHub release:
 
-**<https://github.com/mdreanislam01-ai/REAN-SIP/releases/tag/callerx-v1.5.83>**
+**<https://github.com/mdreanislam01-ai/REAN-SIP/releases/tag/callerx-v1.5.85>**
 
 ## Notes
 
 - This is a debug build, signed with the default debug key. For Play Store distribution a release keystore is required.
 - The native Android app uses standard SIP (UDP/TCP/TLS). The `CallerX.html` prototype uses SIP over secure WebSocket (WSS) + WebRTC in the browser.
 - In-app purchases / cloud backup / remote update checks are UI previews; they are not wired to a backend.
+
+## v1.5.85 — the old big launcher icon is back
+
+The home-screen icon returns to its original full-bleed look. v1.5.83 had shrunk the
+phone-with-a-check glyph into the adaptive icon's 66dp safe zone (and the legacy/round tiles
+from 83% down to 74%), so every launcher showed the icon visibly smaller — that version was
+rejected, and the big, zoomed-in crop is back:
+
+- **Adaptive icon:** the glyph again fills the whole 108dp canvas edge-to-edge, so the
+  launcher mask crops it into the large tile it had before.
+- **Legacy square + round:** the glyph is back at the original 83% of the tile.
+- **Regeneration-proof:** `scripts/make-launcher-icon.py` now encodes that scale
+  (`GLYPH_FRACTION = 1.0`, `LEGACY_GLYPH = 0.83`) and `scripts/callerx-logo-source.png` is the
+  tracked source image, so rebuilding the icons (`python3 scripts/make-launcher-icon.py
+  scripts/callerx-logo-source.png`) can never silently shrink them again.
+- versionCode 104 / versionName 1.5.85 — installed apps get it through Settings → App updates
+  (the automatic check finds the new GitHub release, downloads the matching APK and hands it
+  to the Android installer).
 
 ## v1.5.84 — SIM calls actually go through, and Settings has a search box
 

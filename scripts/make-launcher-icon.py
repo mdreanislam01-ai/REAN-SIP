@@ -3,23 +3,29 @@
 
 Why this exists
 ---------------
-The previous icon was produced by cropping the artwork edge-to-edge and using it as the
-adaptive-icon foreground, so the launcher's own mask zoomed the logo until the phone glyph
-touched the mask and looked "zoomed in" (see the v1.5.82 report).
+The CallerX launcher icon must keep the look it shipped with: the phone-with-a-check glyph
+fills the tile edge-to-edge and the launcher's own mask crops it, giving the big, zoomed-in
+icon. v1.5.83 shrank the glyph into the 66dp adaptive safe zone so nothing could ever be
+cropped — every launcher then showed it visibly smaller, and that version was rejected
+("the new one is not wanted"). The scale below therefore encodes the original look
+(GLYPH_FRACTION = 1.0, LEGACY_GLYPH = 0.83) so regenerating the icons can never silently
+shrink them again.
 
-Android adaptive icons are drawn on a 108x108dp canvas where only the middle **66x66dp**
-(≈72dp for the safe zone) is guaranteed to be visible: launchers crop to 72dp circles /
-squircles and apply parallax. So the artwork must be scaled to fit inside that safe zone and
-centred, with the navy background supplied by the icon XML (or baked in for legacy icons).
+Android adaptive icons are drawn on a 108x108dp canvas; launchers crop it to circles /
+squircles (roughly the middle 66-72dp) and apply parallax. Filling the whole canvas is the
+intended behaviour here — the mask shows the glyph large and lets its edges run off, which
+is the zoomed-in look. The navy background is supplied by the icon XML (or baked in for
+legacy icons).
 
 Usage
 -----
-    python3 scripts/make-launcher-icon.py path/to/logo.png
+    python3 scripts/make-launcher-icon.py scripts/callerx-logo-source.png
 
 A square source is expected; non-square images are centre-cropped to a square first. The
 script finds the logo pixels (anything that is not the navy background), crops to them, then
-places that crop centred on the adaptive canvas at `GLYPH_FRACTION` of the canvas size, which
-keeps the whole glyph inside the 66dp safe zone for every launcher mask.
+places that crop centred on the adaptive canvas at `GLYPH_FRACTION` of the canvas size and
+builds the legacy tiles at `LEGACY_GLYPH`. `scripts/callerx-logo-source.png` is the tracked
+source (white page, navy plate, glyph), so the shipped icons can be rebuilt at any time.
 
 Writes:
     res/mipmap-{mdpi,hdpi,xhdpi,xxhdpi,xxxhdpi}/ic_launcher_foreground.png  (transparent bg)
@@ -33,13 +39,14 @@ import sys
 
 from PIL import Image
 
-# Adaptive icon: 108dp canvas, 72dp guaranteed-visible safe zone, 66dp circle mask.
-# 0.62 keeps the glyph comfortably inside the circle/squircle masks with breathing room.
-GLYPH_FRACTION = 0.66
+# Adaptive icon: 108dp canvas. The glyph fills it edge-to-edge on purpose - the launcher
+# mask crops it into the big, zoomed-in CallerX look. Do NOT shrink this back into the
+# safe zone (0.66): that is the visibly smaller icon users rejected after v1.5.83.
+GLYPH_FRACTION = 1.0
 
 BACKGROUND = (18, 35, 63, 255)          # #12233F - same colour as @color/ic_launcher_background
 LEGACY_CORNER = 0.22
-LEGACY_GLYPH = 0.74                     # corner radius of the legacy square icon (fraction of size)
+LEGACY_GLYPH = 0.83                     # glyph size on the legacy tile - the original icon's scale
 DENSITIES = {                            # density -> (legacy px, adaptive canvas px)
     "mdpi": (48, 108),
     "hdpi": (72, 162),
