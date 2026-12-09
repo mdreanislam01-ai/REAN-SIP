@@ -5,6 +5,7 @@ on:
     paths:
       - 'CallerX.html'
       - 'android/**'
+      - 'scripts/test-callerx-home.js'
       - 'build.gradle.kts'
       - 'settings.gradle.kts'
       - 'gradle.properties'
@@ -32,6 +33,10 @@ jobs:
       - uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: '8.7'
+      - name: Calls page checks (WebView DOM tests)
+        run: |
+          npm install --no-save jsdom
+          node scripts/test-callerx-home.js
       - name: Unit tests
         run: |
           gradle --no-daemon :app:testDebugUnitTest --console=plain 2>&1 | tee test.log
@@ -102,11 +107,32 @@ jobs:
       - name: Publish installable APK download
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: callerx-v1.5.82
-          name: CallerX Android APK v1.5.82
+          tag_name: callerx-v1.5.83
+          name: CallerX Android APK v1.5.83
           target_commitish: ${{ github.sha }}
           body: |
             Installable CallerX Android APK.
+
+            v1.5.83 — the line picker always opens, every SIP line is callable:
+            - "Choose calling line" could open as an invisible sheet: the dimmed page appeared but
+              the panel stayed below the screen (only a broken sliver of it showed above the bottom
+              navigation bar), so tapping to call looked like nothing happened. The sheet is now
+              put in place immediately and re-applied a tick later, and there is a final check that
+              closes it and hands the number to the native picker if it still is not on screen.
+            - Calls from the Calls page now open that native picker directly, so the same
+              "Choose calling line" sheet is used everywhere (Calls, Contacts, Favorites, Messages,
+              dialer) and it can never be clipped by the navigation bar.
+            - The per-account SIP list reached the Calls page but was dropped before the page got
+              it, so it always showed a single placeholder SIP row. Every enabled account now shows
+              its own card (name, number, Online/Offline, its own balance) and dials through that
+              account.
+            - "SIP 1 / SIP 2" cards dialled the wrong line as soon as one account was switched
+              off - the card position was being used as the account index. The index now always
+              refers to the real account, and the labels stay 1, 2, 3… in display order.
+            - The in-call screen has a visible Add call button (it used to be hidden inside the
+              swipe-up drawer, which is why there was "no option to call" during a call). The
+              second call goes out on the line the current call uses, and you can switch the line
+              right in the panel when several SIP accounts are enabled.
 
             v1.5.82 — new launcher icon + per-account on/off:
             - The app icon is now the CallerX phone-with-a-check logo (adaptive icon with the navy

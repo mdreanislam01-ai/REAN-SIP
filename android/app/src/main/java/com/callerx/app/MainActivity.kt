@@ -2304,7 +2304,7 @@ object SipEngine {
 
     /* Adds a second call: the running call is put on hold first, exactly like
        the system dialer does when you press "Add call". */
-    fun startSecondCall(number: String): Boolean {
+    fun startSecondCall(number: String, accountIndex: Int = -1): Boolean {
         val a = CallBridge.activity
         val c = core ?: return false
         val clean = number.trim().replace(" ", "").replace("-", "")
@@ -2313,10 +2313,31 @@ object SipEngine {
             c.calls.firstOrNull { it.state == Call.State.StreamsRunning }?.let { running ->
                 try { running.pause() } catch (_: Exception) { }
             }
-            val domain = c.defaultAccount?.params?.identityAddress?.domain.orEmpty()
+            /* `accountIndex` is the line the user picked in the Add-call panel. Without a choice
+               (-1) the second leg goes out on the SAME account as the call that is already up:
+               with several SIP accounts registered, using `defaultAccount` here meant the second
+               call could leave on a different number than the first one. */
+            val chosenSecond: Account? = if (accountIndex >= 0) {
+                try { c.accountList.getOrNull(accountIndex) } catch (_: Exception) { null }
+            } else null
+            val accountForSecond = chosenSecond ?: try {
+                c.accountList.firstOrNull { acc ->
+                    val id = acc.params?.identityAddress
+                    activeAccountKey.isNotBlank() &&
+                        "${id?.username.orEmpty()}@${id?.domain.orEmpty()}".equals(activeAccountKey, ignoreCase = true)
+                }
+            } catch (_: Exception) { null } ?: c.defaultAccount
+            val domain = accountForSecond?.params?.identityAddress?.domain.orEmpty()
             val target = if (clean.startsWith("sip:") || clean.contains("@")) clean else "sip:$clean@$domain"
             val address = c.interpretUrl(target) ?: run { a?.errorMessage = "“$number” is not a valid SIP address."; return false }
-            val call = c.inviteAddress(address) ?: run { a?.errorMessage = "The second call could not be started."; return false }
+            val call = try {
+                val params = c.createCallParams(null)
+                if (params != null && accountForSecond != null) {
+                    try { params.account = accountForSecond } catch (_: Throwable) { }
+                    c.inviteAddressWithParams(address, params)
+                } else c.inviteAddress(address)
+            } catch (_: Throwable) { c.inviteAddress(address) }
+                ?: run { a?.errorMessage = "The second call could not be started."; return false }
             activeCall = call
             lastCallState = "Calling…"
             a?.callState = lastCallState
@@ -2591,6 +2612,7 @@ object SipEngine {
     fun lastSrtpLabel(): String = lastSrtpName
     /** Display label of the SIP account that carries the live call (blank for SIM calls). */
     fun activeAccountName(): String = activeAccountLabel
+    fun activeAccountKeyOrEmpty(): String = activeAccountKey
 
     /* Mid-call parameter changes (record file, low-bandwidth fallback) each cost a reINVITE.
        Sending two of them at the same time — recording + codec watch — used to confuse the
@@ -4774,7 +4796,9 @@ class MainActivity : FragmentActivity() {
     /** "usb" / "wired" / "bluetooth" / "" for the headset in use in Automatic mode. */
     fun autoHeadsetName(): String = SipEngine.autoHeadsetKey() ?: ""
     fun sipCallSummaries(): List<CallSummary> = SipEngine.callSummaries()
-    fun addSipCall(number: String): Boolean = SipEngine.startSecondCall(number)
+    fun addSipCall(number: String, accountIndex: Int = -1): Boolean = SipEngine.startSecondCall(number, accountIndex)
+    /** Key of the SIP account the live call runs on ("user@domain"), empty when unknown. */
+    fun activeAccountKeyOrEmpty(): String = SipEngine.activeAccountKeyOrEmpty()
     fun swapSipCalls() { SipEngine.swapCalls() }
     fun mergeSipCalls(): Boolean = SipEngine.mergeCalls()
 
@@ -5778,15 +5802,19 @@ private fun CallerXApp(activity: MainActivity) {
                         val regStatesNow = SipEngine.accountRegStates.toMap()
                         val sipLinesJson = remember(activity.accountsTick, activity.resumeTick, SipPortalStore.version, regStatesNow) {
                             val arr = org.json.JSONArray()
+                            /* "index" is the position in the full account list - the value the
+                               app passes back as "SIP#n" when that card is tapped - so it must not
+                               be renumbered by the enabled/disabled filter here. */
                             activity.accountsList()
-                                .filter { it.enabled && it.user.isNotBlank() && it.domain.isNotBlank() }
-                                .forEachIndexed { i, acc ->
+                                .withIndex()
+                                .filter { it.value.enabled && it.value.user.isNotBlank() && it.value.domain.isNotBlank() }
+                                .forEach { (rawIndex, acc) ->
                                     val k = SipPortalStore.accountKey(acc.user, acc.domain)
                                     val cfg = SipPortalStore.getConfig(context, k)
                                     val info = SipPortalStore.getBalance(context, k)
                                     val hasPortal = cfg.portalUrl.isNotBlank() || cfg.balanceApiUrl.isNotBlank()
                                     arr.put(org.json.JSONObject().apply {
-                                        put("index", i)
+                                        put("index", rawIndex)
                                         put("label", acc.displayName.ifBlank { acc.name }.ifBlank { acc.user })
                                         put("number", acc.user)
                                         put("online", regStatesNow[k] == "ok")
@@ -5823,6 +5851,15 @@ private fun CallerXApp(activity: MainActivity) {
                                     val clean = number.filter { it.isDigit() || it == '+' || it == '*' || it == '#' }
                                     if (clean.isBlank()) activity.errorMessage = lx("Enter a phone number first.", "আগে একটি নম্বর লিখুন।")
                                     else placeCall(route, clean, name.ifBlank { clean })
+                                },
+                                /* The Calls page sheet paints into a WebView layer; when that layer
+                                   cannot be shown (some ROM WebViews skip the panel reveal) the page
+                                   calls back here and the native sheet - the same one Contacts,
+                                   Favorites and the dialer use - opens instead. */
+                                chooseLine = { number, name ->
+                                    val clean = number.filter { it.isDigit() || it == '+' || it == '*' || it == '#' }
+                                    if (clean.isBlank()) activity.errorMessage = lx("Enter a phone number first.", "আগে একটি নম্বর লিখুন।")
+                                    else requestCall(clean, name.ifBlank { clean })
                                 },
                                 dialer = { prefill -> number = prefill; screen = "dialer" },
                                 sip = { screen = "sip" },
@@ -7188,7 +7225,11 @@ private fun buildWebHomeState(
         white = white,
         accent = accent,
         sim1Operator = sim1,
-        sim2Operator = sim2
+        sim2Operator = sim2,
+        /* v1.5.83: this was dropped here, so the Calls-page route sheet kept rendering the
+           single placeholder "SIP" card instead of one card per SIP account. Without the
+           account list the page also could not tell which lines exist at all. */
+        sipAccountsJson = sipAccounts
     )
 }
 
@@ -7950,8 +7991,13 @@ private fun CallSheetDialog(
                     Spacer(Modifier.height(20.dp))
                     /* One card per SIP account added in the app: "SIP 1", "SIP 2", … each with its
                        own name/number, registration state and portal balance. */
-                    val sipLinesSheet = activity.accountsList()
-                        .filter { it.enabled && it.user.isNotBlank() && it.domain.isNotBlank() }
+                    /* `index` below is the position in the FULL account list, not in this filtered
+                       one: startSipCall resolves "SIP#n" against liblinphone's account list, which
+                       only contains the enabled accounts. Using the filtered position meant that
+                       as soon as one account was switched off, every card dialled out on the
+                       wrong line (or on no line at all). */
+                    val sipLinesSheet = activity.accountsList().withIndex()
+                        .filter { it.value.enabled && it.value.user.isNotBlank() && it.value.domain.isNotBlank() }
                     if (sipLinesSheet.isEmpty()) {
                         CallRouteTile(
                             title = "SIP", pill = "No Account", pillStrong = false, pillWarn = false, pillDot = true,
@@ -7962,7 +8008,9 @@ private fun CallSheetDialog(
                             onClick = { onChoose("SIP") }
                         )
                     } else {
-                        sipLinesSheet.forEachIndexed { i, acc ->
+                        sipLinesSheet.forEachIndexed { i, entry ->
+                            val acc = entry.value
+                            val rawIndex = entry.index
                             if (i > 0) Spacer(Modifier.height(10.dp))
                             val accKey = SipPortalStore.accountKey(acc.user, acc.domain)
                             val accCfg = remember(accKey, balVer) { SipPortalStore.getConfig(activity, accKey) }
@@ -7987,7 +8035,7 @@ private fun CallSheetDialog(
                                 simDigit = null,
                                 dark = dark, cardBg = cardBg, cardEdge = cardEdge,
                                 strongColor = strongColor, subColor = subColor,
-                                onClick = { onChoose("SIP#$i") }
+                                onClick = { onChoose("SIP#$rawIndex") }
                             )
                         }
                     }
@@ -8142,6 +8190,8 @@ private fun NativeCallScreen(
     var transferMode by remember { mutableStateOf("blind") } // "blind" | "attended"
     var transferNumber by remember { mutableStateOf("") }
     var addNumber by remember { mutableStateOf("") }
+    /* Which SIP account the "Add call" leg goes out on (-1 = the account of the live call). */
+    var addLineIndex by remember { mutableStateOf(-1) }
     var noteText by remember { mutableStateOf("") }
     var toastMsg by remember { mutableStateOf("") }
     var recSec by remember { mutableStateOf(0L) }
@@ -9137,7 +9187,7 @@ private fun NativeCallScreen(
                                                 fontWeight = FontWeight.Bold
                                             )
                                             Surface(
-                                                onClick = { subPanel = null },
+                                                onClick = { subPanel = null; addLineIndex = -1 },
                                                 shape = RoundedCornerShape(999.dp),
                                                 color = surfaceBtn
                                             ) {
@@ -9261,6 +9311,52 @@ private fun NativeCallScreen(
                                                 ) { Text(lx("Transfer Now", "ট্রান্সফার করুন"), color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.Bold) }
                                             }
                                             "addCall" -> {
+                                                /* The line the second call goes out on: it defaults to the
+                                                   account this call is already using and can be switched
+                                                   when several SIP accounts are enabled. The pairs keep
+                                                   the REAL account index - addSipCall resolves it against
+                                                   liblinphone's account list, so a filtered position would
+                                                   dial the wrong line once an account is switched off. */
+                                                val lineAccounts = remember(activity.accountsTick) {
+                                                    activity.accountsList().withIndex()
+                                                        .filter { it.value.enabled && it.value.user.isNotBlank() && it.value.domain.isNotBlank() }
+                                                        .map { it.index to it.value }
+                                                }
+                                                if (lineAccounts.size > 1) {
+                                                    Text(
+                                                        lx("Call out on", "যে লাইন দিয়ে কল"),
+                                                        color = textVar, fontSize = 11.sp, fontWeight = FontWeight.SemiBold,
+                                                        modifier = Modifier.padding(bottom = 6.dp)
+                                                    )
+                                                    Row(
+                                                        Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                                    ) {
+                                                        lineAccounts.forEachIndexed { i, pair ->
+                                                            val realIndex = pair.first
+                                                            val acc = pair.second
+                                                            val activeKey = activity.activeAccountKeyOrEmpty()
+                                                            val key = "${acc.user}@${acc.domain}"
+                                                            val sel = if (addLineIndex >= 0) addLineIndex == realIndex
+                                                                      else if (activeKey.isBlank()) i == 0
+                                                                      else key.equals(activeKey, ignoreCase = true)
+                                                            Surface(
+                                                                onClick = { addLineIndex = realIndex },
+                                                                shape = RoundedCornerShape(50),
+                                                                color = if (sel) accent else surfaceBtn,
+                                                                border = BorderStroke(1.dp, if (sel) accent else outline)
+                                                            ) {
+                                                                Text(
+                                                                    acc.displayName.ifBlank { acc.name }.ifBlank { acc.user },
+                                                                    color = if (sel) Color.White else textPrimary,
+                                                                    fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold,
+                                                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                                                                )
+                                                            }
+                                                        }
+                                                    }
+                                                    Spacer(Modifier.height(8.dp))
+                                                }
                                                 OutlinedTextField(
                                                     value = addNumber,
                                                     onValueChange = { addNumber = it.filter { c -> c.isDigit() || c == '+' || c == '*' || c == '#' } },
@@ -9270,14 +9366,16 @@ private fun NativeCallScreen(
                                                     shape = RoundedCornerShape(14.dp),
                                                     modifier = Modifier.fillMaxWidth()
                                                 )
+                                                Spacer(Modifier.height(8.dp))
                                                 Button(
                                                     onClick = {
-                                                        if (activity.addSipCall(addNumber)) {
+                                                        if (activity.addSipCall(addNumber, addLineIndex)) {
                                                             addNumber = ""
                                                             subPanel = null
-                                                            toastMsg = lx("2nd line dialing…", "২য় লাইন ডায়াল হচ্ছে…")
+                                                            toastMsg = lx("2nd line dialing…", "২য় লাইন ডায়াল হচ্ছে…")
                                                         }
                                                     },
+                                                    enabled = addNumber.isNotBlank(),
                                                     colors = ButtonDefaults.buttonColors(containerColor = accent),
                                                     shape = RoundedCornerShape(14.dp),
                                                     modifier = Modifier.fillMaxWidth().height(42.dp)
@@ -9371,11 +9469,15 @@ private fun NativeCallScreen(
                             horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically
                         ) {
+                            /* End pill: it shrinks with the row so three round buttons (Mute,
+                               Speaker, Add call) still fit on a narrow phone instead of being
+                               pushed off the screen edge. */
                             Box(
                                 Modifier
                                     .weight(1f)
                                     .widthIn(max = 168.dp)
-                                    .height(60.dp)
+                                    .heightIn(min = 56.dp)
+                                    .height(56.dp)
                                     .shadow(12.dp, RoundedCornerShape(22.dp), ambientColor = red.copy(alpha = 0.36f), spotColor = red.copy(alpha = 0.36f))
                                     .clip(RoundedCornerShape(22.dp))
                                     .background(Brush.linearGradient(listOf(red, redDark)))
@@ -9388,13 +9490,13 @@ private fun NativeCallScreen(
                                 }
                             }
 
-                            Spacer(Modifier.width(12.dp))
+                            Spacer(Modifier.width(10.dp))
 
-                            Row(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
+                            Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
                                 /* Mute 60dp round button */
                                 Box(
                                     Modifier
-                                        .size(60.dp)
+                                        .size(56.dp)
                                         .clip(CircleShape)
                                         .background(if (activity.muted) textPrimary else surfaceBtn)
                                         .border(1.dp, if (activity.muted) textPrimary else outline, CircleShape)
@@ -9416,7 +9518,7 @@ private fun NativeCallScreen(
                                 /* Speaker 60dp round button */
                                 Box(
                                     Modifier
-                                        .size(60.dp)
+                                        .size(56.dp)
                                         .clip(CircleShape)
                                         .background(if (activity.speaker || activity.headsetConnected()) accent else surfaceBtn)
                                         .border(1.dp, if (activity.speaker || activity.headsetConnected()) accent else outline, CircleShape)
@@ -9435,6 +9537,32 @@ private fun NativeCallScreen(
                                         tint = if (activity.speaker || activity.headsetConnected()) Color.White else textPrimary,
                                         modifier = Modifier.size(22.dp)
                                     )
+                                }
+
+                                /* Add call (second line). It used to live only inside the swipe-up
+                                   drawer, so during a call there was no visible way to dial another
+                                   number - which is exactly why "no option to make a call" showed up.
+                                   It is now one of the three buttons that are always on screen. */
+                                if (!incoming && !isCell) {
+                                    Box(
+                                        Modifier
+                                            .size(56.dp)
+                                            .clip(CircleShape)
+                                            .background(if (sipCalls.size > 1) accent else surfaceBtn)
+                                            .border(1.dp, if (sipCalls.size > 1) accent else outline, CircleShape)
+                                            .clickable {
+                                                expanded = true
+                                                subPanel = "addCall"
+                                            },
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Icon(
+                                            Icons.Filled.PersonAdd,
+                                            contentDescription = lx("Add call", "কল যোগ করুন"),
+                                            tint = if (sipCalls.size > 1) Color.White else textPrimary,
+                                            modifier = Modifier.size(22.dp)
+                                        )
+                                    }
                                 }
                             }
                         }

@@ -132,7 +132,11 @@
         #dialpad-overlay,
         #calling-overlay { position: fixed !important; }
         /* room so the last call-log row can scroll clear of the FAB */
-        #app-shell { padding-bottom: 96px; }
+        /* The native bottom navigation bar is drawn by Compose *outside* this WebView, so the
+           page only needs room for the floating dialpad button - not for a tab bar. 96px of dead
+           space pushed the last call row (and the FAB) behind the navigation bar. */
+        #app-shell { padding-bottom: 0; }
+        #call-log-container { padding-bottom: 96px; }
         /* Swipe reveal: soft tints instead of the loud green/red blocks, icon only - no text.
            (Own rules, not Tailwind utilities, so nothing depends on the compiled CSS.) */
         .swipe-bg-call { background-color: #EAF8F1; color: #12A469; }
@@ -934,19 +938,61 @@
             const overlay = document.getElementById(overlayId);
             const backdrop = document.getElementById(backdropId);
             const panel = document.getElementById(panelId);
+            if (!overlay || !panel) return;
+            /* Clear any leftover inline transform from a drag gesture first. */
+            panel.classList.remove('dragging');
             panel.style.transform = '';
             backdrop.style.opacity = '';
             overlay.classList.remove('hidden');
-            requestAnimationFrame(() => {
-                backdrop.classList.remove('opacity-0');
+
+            /* The reveal used to run inside requestAnimationFrame. This WebView can skip the
+               callback entirely (the screen stays blank behind the backdrop and the sheet never
+               slides up), which is exactly why "Choose calling line" appeared to do nothing.
+               The panel is now put in its final position straight away - the CSS transition on
+               .sheet-panel still animates it - and a timer re-applies it a tick later as a
+               safety net if the class was re-added by a previous close. */
+            function reveal() {
+                if (backdrop) backdrop.classList.remove('opacity-0');
                 panel.classList.remove('translate-y-full');
-            });
+                if (panel.style.transform && panel.style.transform !== 'translateY(0px)') {
+                    panel.style.transform = '';
+                }
+            }
+            reveal();
+            setTimeout(reveal, 30);
+
+            /* Last line of defence for the line picker only: if its panel still has no on-screen
+               box after the sheet had time to animate in, close the whole overlay instead of
+               leaving a dimmed, blurred page with a broken sliver of a sheet on top of the bottom
+               navigation bar - and let the app open its own picker so the call can still be
+               placed. Other sheets are never force-closed here. */
+            if (overlayId !== 'call-selector-overlay') return;
+            setTimeout(function () {
+                if (overlay.classList.contains('hidden')) return;
+                var box = panel.getBoundingClientRect();
+                var vh = window.innerHeight || document.documentElement.clientHeight || 0;
+                if (!(box.height > 40 && box.top < vh - 20)) {
+                    overlay.classList.add('hidden');
+                    panel.classList.add('translate-y-full');
+                    if (backdrop) backdrop.classList.add('opacity-0');
+                    try {
+                        if (pendingCallContact && !window.__cxChooseLineFallenBack) {
+                            window.__cxChooseLineFallenBack = true;
+                            var b = window.AndroidBridge || window.NB || null;
+                            if (b && b.chooseLine) {
+                                b.chooseLine(String(pendingCallContact.number || ''), String(pendingCallContact.name || ''));
+                            }
+                        }
+                    } catch (e) { }
+                }
+            }, 420);
         }
 
         function closeSheet(overlayId, backdropId, panelId) {
             const overlay = document.getElementById(overlayId);
             const backdrop = document.getElementById(backdropId);
             const panel = document.getElementById(panelId);
+            if (!overlay || !panel) return;
             panel.classList.remove('dragging');
             panel.style.transform = '';
             backdrop.style.opacity = '';
@@ -1273,12 +1319,30 @@
         /* =========================================================
            CALL METHOD SELECTOR SHEET (SIP / SIM 1 / SIM 2) & ACTIVE CALL
            ========================================================= */
+        /* Inside the app the line picker is the native sheet ("Choose calling line"): it is a
+           real Android dialog, it lists one card per SIP account plus every SIM, and it cannot be
+           clipped by the bottom navigation bar the way an in-page sheet can. The HTML sheet below
+           is only used when there is no bridge (browser preview of this file). */
+        function cxNativeChooseLine(contact) {
+            try {
+                var b = window.AndroidBridge || window.NB || null;
+                if (b && b.chooseLine) {
+                    b.chooseLine(String(contact && contact.number || ''), String(contact && contact.name || ''));
+                    return true;
+                }
+            } catch (e) { }
+            return false;
+        }
+
         function initiateCallFlow(contactOrId, forceSelector = false) {
             const contact = typeof contactOrId === 'string' ? getContactById(contactOrId) : contactOrId;
             if (!forceSelector && contact.defaultRoute) {
                 startSimulatedCall(contact, contact.defaultRoute);
                 return;
             }
+            /* Always offer the picker when the user explicitly asked for it; only use the
+               per-contact default silently when they tapped the plain call button. */
+            if (cxNativeChooseLine(contact)) return;
             openCallSelectorSheet(contact);
         }
 
@@ -1300,6 +1364,46 @@
             } catch (e) { }
 
             openSheet('call-selector-overlay', 'call-selector-backdrop', 'call-selector-panel');
+
+            /* Verify the sheet is really on screen. Some WebViews refuse to lay the panel out
+               (it stays translated below the viewport, so tapping "call" looked like nothing
+               happened at all). If that happens, hand the number to the native
+               "Choose calling line" sheet, which is the exact same picker used by Contacts,
+               Favorites and the dialer - so a call can always be placed. */
+            verifyCallSelectorVisible(contact);
+        }
+
+        /* One fallback per sheet opening: verifyCallSelectorVisible() and openSheet()'s own
+           safety net both watch the same panel, so the guard flag keeps them from handing the
+           same number to the native picker twice. */
+        window.__cxChooseLineFallenBack = false;
+        function verifyCallSelectorVisible(contact) {
+            window.__cxChooseLineFallenBack = false;
+            var tries = 0;
+            function check() {
+                tries++;
+                var overlay = document.getElementById('call-selector-overlay');
+                var panel = document.getElementById('call-selector-panel');
+                if (!overlay || !panel) return;
+                var box = panel.getBoundingClientRect();
+                var vh = window.innerHeight || document.documentElement.clientHeight || 0;
+                var visible = !overlay.classList.contains('hidden') && box.height > 80 && box.top < vh - 40;
+                if (visible) return;
+                if (tries < 3) { setTimeout(check, 120); return; }
+                /* Give up on the HTML sheet and let the app open its own picker. */
+                if (window.__cxChooseLineFallenBack) return;
+                window.__cxChooseLineFallenBack = true;
+                try { closeCallSelectorSheet(); } catch (e) { }
+                try {
+                    var b = window.AndroidBridge || window.NB || null;
+                    if (b && b.chooseLine) {
+                        b.chooseLine(String(contact && contact.number || ''), String(contact && contact.name || ''));
+                        return;
+                    }
+                } catch (e2) { }
+                if (typeof showToast === 'function') showToast('Could not open the line picker');
+            }
+            setTimeout(check, 160);
         }
 
         function closeCallSelectorSheet() {
@@ -1314,9 +1418,12 @@
             });
         }
         function cxSipRouteCard(acc, i) {
+            /* `index` is the position in the app's full account list and is what the bridge
+               expects back ("SIP#<index>"). The visible "SIP n" label stays positional, exactly
+               like the native sheet, so the first card you see is always "SIP 1". */
             var idx = acc && typeof acc.index === 'number' ? acc.index : i;
             var online = acc ? !!acc.online : currentSipStatus === 'online';
-            var title = acc ? ('SIP ' + (idx + 1)) : 'SIP';
+            var title = acc ? ('SIP ' + (i + 1)) : 'SIP';
             var badge = online
                 ? 'bg-emerald-100 dark:bg-emerald-500/20 text-emerald-700 dark:text-emerald-300'
                 : 'bg-amber-100 dark:bg-amber-500/20 text-amber-700 dark:text-amber-300';
