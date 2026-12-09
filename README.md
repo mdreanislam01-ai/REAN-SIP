@@ -41,13 +41,36 @@ The debug APK is written to `android/app/build/outputs/apk/debug/app-debug.apk`.
 
 Every push that touches `CallerX.html`, `android/**`, or the Gradle/workflow files runs the **Build CallerX APK** GitHub Actions workflow. It builds the debug APK, uploads it as a workflow artifact, and publishes it to the rolling GitHub release:
 
-**<https://github.com/mdreanislam01-ai/REAN-SIP/releases/tag/callerx-v1.5.15>**
+**<https://github.com/mdreanislam01-ai/REAN-SIP/releases/tag/callerx-v1.5.83>**
 
 ## Notes
 
 - This is a debug build, signed with the default debug key. For Play Store distribution a release keystore is required.
 - The native Android app uses standard SIP (UDP/TCP/TLS). The `CallerX.html` prototype uses SIP over secure WebSocket (WSS) + WebRTC in the browser.
 - In-app purchases / cloud backup / remote update checks are UI previews; they are not wired to a backend.
+
+## v1.5.83 — the line picker always opens, every SIP line is callable
+
+- **"Choose calling line" could open invisibly.** The sheet itself was opened with
+  `requestAnimationFrame(...)`; this WebView can skip that callback, so the page dimmed and
+  blurred but the panel stayed translated below the screen - only a sliver of its rounded top and
+  the drag handle showed above the bottom navigation bar, and tapping a line did nothing. The
+  panel is now placed immediately (CSS still animates it), re-applied a tick later, and a final
+  check closes the sheet and hands the number to the native picker if it still is not on screen.
+- **One picker everywhere.** A call started from the Calls page now opens the native
+  *Choose calling line* sheet - the same drag-handle sheet Contacts, Favorites, Messages and the
+  dialer already use - so it can never be clipped by the bottom navigation bar.
+- **One card per SIP account, really.** `buildWebHomeState()` accepted `sipAccounts` but never put
+  it into the state it returned, so the Calls page always rendered a single placeholder SIP row.
+  Every enabled account now gets its own card with its name, number, per-account Online/Offline
+  state and its own portal balance, and dials out through that account.
+- **SIP 1 / SIP 2 dialled the wrong line** once an account was switched off: the card position in
+  the filtered list was being used as the account index. The index now always refers to the real
+  account, while the labels stay `SIP 1`, `SIP 2`, `SIP 3`… in display order (both sheets).
+- **Add call is visible during a call.** It used to live only inside the swipe-up drawer, so
+  there was no visible way to dial a second number. It is now one of the three buttons that are
+  always on screen (Mute / Speaker / Add call); the second leg goes out on the line the current
+  call uses, and the line can be switched in the panel when several SIP accounts are enabled.
 
 ## v1.5.37 — SIP calls no longer die in the middle
 

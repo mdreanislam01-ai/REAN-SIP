@@ -4,3 +4,7 @@ keystore.properties
 *.jks
 *.keystore
 !android/app/debug.keystore
+
+# local JS test deps for scripts/test-callerx-home.js
+node_modules/
+package-lock.json
