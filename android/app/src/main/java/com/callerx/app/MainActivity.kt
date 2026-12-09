@@ -1164,9 +1164,63 @@ object SipEngine {
             applyCodecSettings()
             applyVoiceProfile()
             try { ctx.getSystemService(ConnectivityManager::class.java)?.registerDefaultNetworkCallback(netCallback) } catch (_: Exception) { }
+            registerHeadsetWatch()
             applyAccounts(ctx)
         } catch (e: Exception) {
             CallBridge.activity?.errorMessage = "VoIP engine couldn't start: ${e.message ?: "unknown error"}"
+        }
+    }
+
+    /* ---------------------------------------------------------------------------------------
+       Headset plugged in / removed during a call. Android 12+ moved the route for a running
+       call to the system (AudioDeviceCallback is deprecated for this); on several ROMs the
+       already open liblinphone stream keeps playing on the old device, so the headset stays
+       silent until the call is restarted. Watching the device list and rebuilding the stream
+       fixes that, and can be switched off in Settings (Audio & codec).
+       ------------------------------------------------------------------------------------- */
+    private var headsetCallback: AudioDeviceCallback? = null
+    private var lastHeadsetLabel: String = ""
+
+    private fun registerHeadsetWatch() {
+        val ctx = appContext ?: return
+        if (headsetCallback != null) return
+        try {
+            val am = ctx.getSystemService(AudioManager::class.java) ?: return
+            lastHeadsetLabel = externalRouteLabel()
+            val cb = object : AudioDeviceCallback() {
+                override fun onAudioDevicesAdded(addedDevices: Array<out AudioDeviceInfo>?) {
+                    onHeadsetDeviceChange(added = true)
+                }
+                override fun onAudioDevicesRemoved(removedDevices: Array<out AudioDeviceInfo>?) {
+                    onHeadsetDeviceChange(added = false)
+                }
+            }
+            am.registerAudioDeviceCallback(cb, mainHandler)
+            headsetCallback = cb
+        } catch (t: Throwable) { recordNonFatal("registerHeadsetWatch", t) }
+    }
+
+    private fun onHeadsetDeviceChange(added: Boolean) {
+        val label = externalRouteLabel()
+        val before = lastHeadsetLabel
+        if (label == before) return
+        lastHeadsetLabel = label
+        /* Only a real headset change matters, and only while a SIP call is up. */
+        if (!callActive) return
+        if (label.isBlank()) {
+            mainHandler.post {
+                try {
+                    android.widget.Toast.makeText(appContext, "Headset disconnected · call audio back on the phone", android.widget.Toast.LENGTH_SHORT).show()
+                } catch (_: Exception) { }
+            }
+            if (autoSwitchToHeadset()) mainHandler.postDelayed({ restartCallAudio() }, 300L)
+        } else if (added) {
+            mainHandler.post {
+                try {
+                    android.widget.Toast.makeText(appContext, "$label connected · moving call audio", android.widget.Toast.LENGTH_SHORT).show()
+                } catch (_: Exception) { }
+            }
+            if (autoSwitchToHeadset()) mainHandler.postDelayed({ restartCallAudio() }, 400L)
         }
     }
 
@@ -1620,6 +1674,9 @@ object SipEngine {
         try {
             val wanted = if (key == "auto") autoHeadsetKey() else key
             val dev = if (wanted == null || wanted == "auto") null else linphoneDeviceFor(wanted)
+            /* A headset Android reports but liblinphone does not list must NOT be replaced by the
+               earpiece — that is exactly how a USB-C headset ends up silent. Leave the routing to
+               AudioManager in that case (the "auto" branch below only reloads the devices). */
             if (dev != null) {
                 val call = liveCall()
                 if (call != null) {
@@ -1734,6 +1791,30 @@ object SipEngine {
         val key = try { forcedRoute() } catch (_: Exception) { "auto" }
         applyAudioRoute(if (key.isBlank()) "auto" else key)
     }
+
+    /**
+     * liblinphone builds its audio track once per stream; on several ROMs (HyperOS included) a
+     * later `setCommunicationDevice()` does not move the already running track. Pausing and
+     * resuming the call rebuilds the stream against the new device — a fraction of a second of
+     * silence instead of a whole call stuck on the loudspeaker.
+     */
+    fun restartCallAudio(): Boolean {
+        val call = liveCall() ?: return false
+        return try {
+            reapplyAudioRoute()
+            if (call.state == Call.State.StreamsRunning) {
+                call.pause()
+                mainHandler.postDelayed({ try { call.resume() } catch (_: Exception) { } }, 800L)
+                true
+            } else false
+        } catch (t: Throwable) { recordNonFatal("restartCallAudio", t); false }
+    }
+
+    /** Auto-move the audio to a headset that is plugged in during a call (Settings toggle). */
+    fun autoSwitchToHeadset(): Boolean = try {
+        appContext?.getSharedPreferences("callerx", Context.MODE_PRIVATE)
+            ?.getBoolean("setting:autoSwitchAudio", true) ?: true
+    } catch (_: Exception) { true }
 
     /** Applies the STUN/ICE settings immediately and re-registers every account. */
     fun applyNetworkSettings() {
@@ -5240,7 +5321,15 @@ class MainActivity : FragmentActivity() {
     fun playTestTone() { SipEngine.playTestTone() }
 
     /** Rebuilds the running call's audio stream so a just-chosen route takes effect. */
-    fun restartCallAudio(): Boolean { SipEngine.reapplyAudioRoute(); return true }
+    fun restartCallAudio(): Boolean = SipEngine.restartCallAudio()
+
+    /** Auto-move call audio to a headset that was plugged in during a call (Settings toggle). */
+    fun autoSwitchAudioEnabled(): Boolean = SipEngine.autoSwitchToHeadset()
+
+    fun setAutoSwitchAudio(on: Boolean) {
+        prefs().edit().putBoolean("setting:autoSwitchAudio", on).apply()
+        resumeTick++
+    }
     fun currentCallRoute(): String = SipEngine.currentAudioRoute()
 
     fun contactNameForNumber(number: String): String {
@@ -11737,6 +11826,10 @@ private fun SettingsScreen(
                         showCodecDialog = true
                     })
                     SettingRow(Icons.Filled.Troubleshoot, Palette[8], lx("Audio diagnostics", "অডিও ডায়াগনস্টিকস"), lx("Inspect speaker / USB-C / Bluetooth devices", "স্পিকার / USB-C / ব্লুটুথ ডিভাইস দেখুন"), onClick = { showAudioDiag = true })
+                    /* Ported from the abandoned v1.5.36 branch: the setting was never shipped. */
+                    SettingRow(Icons.Filled.Hearing, Palette[6], lx("Move audio to a new headset automatically", "নতুন হেডসেটে অডিও নিজে থেকেই যাবে"), if (activity.autoSwitchAudioEnabled()) lx("On · plugging a headset during a call rebuilds the audio stream", "চালু · কলে হেডসেট লাগালে অডিও সেখানে চলে যাবে") else lx("Off · choose the route yourself in ⋮ → Audio output", "বন্ধ · ⋮ → Audio output থেকে নিজে বেছে নিন"), onClick = {
+                        activity.setAutoSwitchAudio(!activity.autoSwitchAudioEnabled())
+                    })
                 }
 
                 /* ---------- Security & privacy ---------- */
@@ -11934,6 +12027,7 @@ internal val SettingsIndex: List<SettingsEntry> = listOf(
     SettingsEntry("audio", "Adaptive audio (weak network)", "অ্যাডাপ্টিভ অডিও", "adaptive bitrate low bandwidth weak network"),
     SettingsEntry("audio", "Audio codecs & bandwidth", "অডিও কোডেক", "codec opus pcmu bandwidth audio"),
     SettingsEntry("audio", "Audio diagnostics", "অডিও ডায়াগনস্টিকস", "diagnostics speaker usb bluetooth device debug"),
+    SettingsEntry("audio", "Move audio to a new headset automatically", "নতুন হেডসেটে অডিও", "headset plug usb bluetooth audio route switch auto"),
     /* ---- Security & privacy ---- */
     SettingsEntry("security", "Encrypted SIP transport (TLS)", "এনক্রিপ্টেড SIP (TLS)", "tls ssl 5061 secure encryption transport"),
     SettingsEntry("security", "Encrypt call audio (SRTP)", "কল অডিও এনক্রিপশন", "srtp encryption media secure rtp"),

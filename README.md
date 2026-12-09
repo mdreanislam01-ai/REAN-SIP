@@ -65,6 +65,13 @@ either threw or was silently ignored — the call button looked dead, with no me
   CallerX retries on the other SIM and then explains what to fix instead of pretending a call is up.
 - **Settings → Dialer & permissions → “SIM call check”** reports, in one dialog, whether the dialer
   role, the Phone permissions and the active SIMs are all in place — every line starts with ✔ or ✘.
+- **Headset audio (carried over from the abandoned v1.5.36 branch, never shipped until now):** a
+  headset plugged in *during* a SIP call now takes the audio over — an `AudioDeviceCallback` notices
+  the device change and the call's audio stream is rebuilt (pause → resume), because several ROMs
+  keep an already open mediastreamer2 track on the old device while the screen already shows the
+  headset. There is a **Settings → Audio & codec → Move audio to a new headset automatically**
+  switch, a manual *Restart call audio* button in the in-call ⋮ → Audio output panel, and a headset
+  that Android reports but liblinphone does not list is no longer replaced by the earpiece.
 - **Settings search** (roadmap 3ক #1): a search box on the first Settings page filters **all 71
   options** across the 11 groups. It matches English and বাংলা titles plus synonyms, so *ring*,
   *tata* or *bh* finds the row even when the menu name is not remembered. Groups with hits are
