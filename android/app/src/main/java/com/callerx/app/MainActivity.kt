@@ -1,4 +1,4 @@
-Regex("\s+")package com.callerx.app
+package com.callerx.app
 
 import android.Manifest
 import android.app.Notification
