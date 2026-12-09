@@ -41,13 +41,20 @@ The debug APK is written to `android/app/build/outputs/apk/debug/app-debug.apk`.
 
 Every push that touches `CallerX.html`, `android/**`, or the Gradle/workflow files runs the **Build CallerX APK** GitHub Actions workflow. It builds the debug APK, uploads it as a workflow artifact, and publishes it to the rolling GitHub release:
 
-**<https://github.com/mdreanislam01-ai/REAN-SIP/releases/tag/callerx-v1.5.85>**
+**<https://github.com/mdreanislam01-ai/REAN-SIP/releases/tag/callerx-v1.5.86>**
 
 ## Notes
 
 - This is a debug build, signed with the default debug key. For Play Store distribution a release keystore is required.
 - The native Android app uses standard SIP (UDP/TCP/TLS). The `CallerX.html` prototype uses SIP over secure WebSocket (WSS) + WebRTC in the browser.
 - In-app purchases / cloud backup / remote update checks are UI previews; they are not wired to a backend.
+
+## v1.5.86 — proportioned launcher icon + smooth "Choose calling line" sheet
+
+- **Proportioned launcher icon:** regenerated from the official navy-and-cyan CallerX artwork inside Android's adaptive safe zone (`GLYPH_FRACTION = 0.43` on the 108dp canvas, `LEGACY_GLYPH = 0.64`) so the glyph keeps the exact 64% tile balance of standard Android icons (Google, YouTube, Facebook) without looking zoomed-in or getting clipped by circle/squircle masks, plus Android 13+ monochrome icon support.
+- **"Choose calling line" sheet fixed:** the sheet now respects system navigation/status bar insets (`decorFitsSystemWindows = false`) with a bounded scrollable route list so the "Set default for this contact" and "Cancel" row is never cut off at the bottom of the screen, and supports smooth pull-down/swipe-down dismissal, backdrop tap, close button, Cancel, and Back.
+- **Per-contact default line fixes:** `SIP#n` per-account defaults are recognised properly, saving a contact default no longer overwrites the global route setting, and dialling from the keypad never leaves a ghost HTML overlay behind the native picker.
+- versionCode 105 / versionName 1.5.86 — installed apps get it through Settings → App updates.
 
 ## v1.5.85 — the old big launcher icon is back
 

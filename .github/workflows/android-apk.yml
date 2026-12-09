@@ -116,11 +116,28 @@ jobs:
       - name: Publish installable APK download
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: callerx-v1.5.85
-          name: CallerX Android APK v1.5.85
+          tag_name: callerx-v1.5.86
+          name: CallerX Android APK v1.5.86
           target_commitish: ${{ github.sha }}
           body: |
             Installable CallerX Android APK.
+
+            v1.5.86 — proportioned launcher icon + smooth "Choose calling line" sheet:
+            - Launcher icon updated from the official navy-and-cyan CallerX artwork and proportioned
+              inside Android's adaptive safe zone (43% of the 108dp canvas / 64% of the visible tile,
+              just like Google, YouTube and Facebook icons) so it never looks over-zoomed or gets its
+              edges clipped by circle, squircle or rounded-square masks, plus Android 13+ monochrome
+              icon support.
+            - "Choose calling line" sheet now fits cleanly above the system navigation bar on every
+              screen size (scrollable route list with a visible footer), and can be dismissed by
+              dragging down from the handle/header/top of the list, tapping outside, tapping the
+              close/Cancel buttons, or pressing Back.
+            - Per-contact default route fixes: saving a specific SIP line ("SIP#n") or clearing a
+              saved contact default works reliably without overwriting the global default route, and
+              calling from the keypad no longer leaves a hidden HTML sheet layer behind the native
+              picker.
+            - versionCode 105 / versionName 1.5.86 — Settings → App updates picks this release up
+              automatically (check, download, install).
 
             v1.5.85 — the old big launcher icon is back:
             - The home-screen icon returns to its original full-bleed look: the phone-with-a-check

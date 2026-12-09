@@ -844,12 +844,15 @@
 
         function getRouteLabel(route) {
             route = String(route || 'SIP');
-            if (route === 'SIM 1') return 'SIM 1 · Banglalink';
-            if (route === 'SIM 2') return 'SIM 2 · Robi';
+            if (route === 'SIM 1') return window.__cxSim1Op ? ('SIM 1 · ' + window.__cxSim1Op) : 'SIM 1';
+            if (route === 'SIM 2') return window.__cxSim2Op ? ('SIM 2 · ' + window.__cxSim2Op) : 'SIM 2';
             if (route.indexOf('SIP#') === 0) {
-                var idx = parseInt(route.slice(4), 10);
-                var acc = cxSipAccounts[idx];
-                var tag = 'SIP ' + (isNaN(idx) ? 1 : idx + 1);
+                var rawIdx = parseInt(route.slice(4), 10);
+                var pos = -1, acc = null;
+                for (var k = 0; k < cxSipAccounts.length; k++) {
+                    if (cxSipAccounts[k] && cxSipAccounts[k].index === rawIdx) { pos = k; acc = cxSipAccounts[k]; break; }
+                }
+                var tag = 'SIP ' + (pos >= 0 ? pos + 1 : (isNaN(rawIdx) ? 1 : rawIdx + 1));
                 if (acc && acc.label && acc.label !== acc.number) tag += ' · ' + acc.label;
                 return tag;
             }
@@ -994,9 +997,12 @@
             const panel = document.getElementById(panelId);
             if (!overlay || !panel) return;
             panel.classList.remove('dragging');
+            panel.style.transition = '';
             panel.style.transform = '';
-            backdrop.style.opacity = '';
-            backdrop.classList.add('opacity-0');
+            if (backdrop) {
+                backdrop.style.opacity = '';
+                backdrop.classList.add('opacity-0');
+            }
             panel.classList.add('translate-y-full');
             setTimeout(() => overlay.classList.add('hidden'), 280);
         }
@@ -1323,11 +1329,17 @@
            real Android dialog, it lists one card per SIP account plus every SIM, and it cannot be
            clipped by the bottom navigation bar the way an in-page sheet can. The HTML sheet below
            is only used when there is no bridge (browser preview of this file). */
-        function cxNativeChooseLine(contact) {
+        function cxNativeChooseLine(contact, force) {
             try {
                 var b = window.AndroidBridge || window.NB || null;
                 if (b && b.chooseLine) {
-                    b.chooseLine(String(contact && contact.number || ''), String(contact && contact.name || ''));
+                    var num = String(contact && contact.number || '');
+                    var nm = String(contact && contact.name || '');
+                    if (force) {
+                        try { b.chooseLine(num, nm, true); } catch (e0) { b.chooseLine(num, nm); }
+                    } else {
+                        b.chooseLine(num, nm);
+                    }
                     return true;
                 }
             } catch (e) { }
@@ -1342,7 +1354,7 @@
             }
             /* Always offer the picker when the user explicitly asked for it; only use the
                per-contact default silently when they tapped the plain call button. */
-            if (cxNativeChooseLine(contact)) return;
+            if (cxNativeChooseLine(contact, !!forceSelector)) return;
             openCallSelectorSheet(contact);
         }
 
@@ -1475,7 +1487,7 @@
             }
             const target = pendingCallContact;
             closeCallSelectorSheet();
-            startSimulatedCall(target, route);
+            startSimulatedCall(target, route, saveDefault);
         }
 
         function startSimulatedCall(contact, route) {
@@ -1587,7 +1599,7 @@
                     <h2 class="text-[21px] font-bold text-slate-900 dark:text-white mt-3 tracking-tight">${contact.name}</h2>
                     <p class="text-[14px] font-medium text-slate-500 dark:text-slate-400 mt-0.5 tabular-nums">${contact.number}</p>
                     <div class="mt-2.5">
-                        <button type="button" onclick="openCallSelectorSheet(getContactById('${contact.id}'))" class="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-[11.5px] font-semibold bg-blue-50 dark:bg-blue-500/15 text-[#2563EB] dark:text-blue-300 border border-blue-200/70 dark:border-blue-500/30 active:scale-95 transition-all">
+                        <button type="button" onclick="initiateCallFlow('${contact.id}', true)" class="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-[11.5px] font-semibold bg-blue-50 dark:bg-blue-500/15 text-[#2563EB] dark:text-blue-300 border border-blue-200/70 dark:border-blue-500/30 active:scale-95 transition-all">
                             <span>${contact.defaultRoute ? `Default: ${getRouteLabel(contact.defaultRoute)}` : 'Default line: Ask every time'}</span>
                             <svg class="w-3 h-3" fill="none" stroke="currentColor" stroke-width="2.4" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M19 9l-7 7-7-7"/></svg>
                         </button>
@@ -1978,7 +1990,7 @@
             overlayId: 'call-selector-overlay',
             backdropId: 'call-selector-backdrop',
             panelId: 'call-selector-panel',
-            handleSelector: '.drag-handle-area'
+            handleSelector: '#call-selector-panel'
         });
         enableDragToDismiss({
             overlayId: 'item-menu-overlay',
@@ -2022,6 +2034,15 @@
             for (var j = 0; j < ls.length; j++) { callLogs.push(ls[j]); }
             try { renderFrequentlyCalled(); } catch (e) { }
             try { renderCallLogs(); } catch (e) { }
+            try {
+                if (currentProfileContactId) {
+                    var openOverlay = document.getElementById('contact-profile-overlay');
+                    if (openOverlay && !openOverlay.classList.contains('hidden')) {
+                        var pc = getContactById(currentProfileContactId);
+                        if (pc) renderContactProfileContent(pc);
+                    }
+                }
+            } catch (e) { }
         };
         window.CX_setStatus = function (s) {
             applySipStatus(s === 'online' ? 'online' : (s === 'offline' ? 'offline' : 'none'));
@@ -2104,9 +2125,10 @@
         }
 
         /* ---------------- real actions ---------------- */
-        window.startSimulatedCall = function (contact, route) {
+        window.startSimulatedCall = function (contact, route, saveDefault) {
             var save = false;
-            try { save = !!document.getElementById('selector-default-checkbox').checked; } catch (e) { }
+            if (typeof saveDefault === 'boolean') save = saveDefault;
+            else { try { save = !!document.getElementById('selector-default-checkbox').checked; } catch (e) { } }
             try { NB.callRoute(String(contact.number || ''), String(contact.name || ''), String(route || 'SIP'), save); } catch (e) { }
         };
         window.endSimulatedCall = function () { };
@@ -2690,6 +2712,44 @@
             bindTap(document.getElementById('cx-key-hide'), close);
             document.getElementById('cx-key-scrim').addEventListener('click', close);
 
+            /* Swipe down on the keypad handle / header to close it cleanly too. */
+            (function () {
+                var sheetEl = document.getElementById('cx-key-sheet');
+                var scrimEl = document.getElementById('cx-key-scrim');
+                if (!sheetEl) return;
+                var sy = 0, cy = 0, st = 0, drag = false;
+                sheetEl.addEventListener('touchstart', function (ev) {
+                    if (ev.touches.length !== 1) return;
+                    var t = ev.target;
+                    if (t && t.closest && t.closest('button, input, #cx-key-sug')) return;
+                    if (sheetEl.scrollTop > 0) return;
+                    sy = ev.touches[0].clientY; cy = 0; st = Date.now(); drag = true;
+                    sheetEl.style.transition = 'none';
+                }, { passive: true });
+                sheetEl.addEventListener('touchmove', function (ev) {
+                    if (!drag || ev.touches.length !== 1) return;
+                    var dy = ev.touches[0].clientY - sy;
+                    if (dy > 0) {
+                        if (ev.cancelable) ev.preventDefault();
+                        cy = dy;
+                        sheetEl.style.transform = 'translateY(' + dy + 'px)';
+                        if (scrimEl) scrimEl.style.opacity = String(Math.max(0.15, 1 - dy / 340));
+                    }
+                }, { passive: false });
+                function endDrag() {
+                    if (!drag) return;
+                    drag = false;
+                    var vel = cy / Math.max(1, Date.now() - st);
+                    sheetEl.style.transition = '';
+                    sheetEl.style.transform = '';
+                    if (scrimEl) scrimEl.style.opacity = '';
+                    if (cy > 95 || (cy > 38 && vel > 0.55)) close();
+                    cy = 0;
+                }
+                sheetEl.addEventListener('touchend', endDrag);
+                sheetEl.addEventListener('touchcancel', endDrag);
+            })();
+
             /* Make sure a sheet the page opens is really on screen (the page's openSheet relies
                on a requestAnimationFrame tick that this WebView can skip). */
             function forceSheetOpen(overlayId, backdropId, panelId) {
@@ -2712,6 +2772,7 @@
                 if (!num) { safeToast('Enter a phone number first'); return; }
                 close();
                 setTimeout(function () {
+                    var b = bridge();
                     try {
                         initiateCallFlow({
                             id: 'dialed-number', name: 'Dialed number', number: num,
@@ -2719,11 +2780,15 @@
                         }, true);
                     } catch (e) {
                         try {
-                            var b = bridge();
                             if (b && b.callRoute) b.callRoute(num, 'Dialed number', 'SIP', false);
                         } catch (e2) { }
                     }
-                    forceSheetOpen('call-selector-overlay', 'call-selector-backdrop', 'call-selector-panel');
+                    /* Only reveal the HTML sheet in browser preview when no native bridge exists;
+                       inside the app, initiateCallFlow already opened the native sheet, so opening
+                       the HTML overlay here used to stick a ghost backdrop on top of the page. */
+                    if (!(b && b.chooseLine)) {
+                        forceSheetOpen('call-selector-overlay', 'call-selector-backdrop', 'call-selector-panel');
+                    }
                 }, 40);
             });
 
