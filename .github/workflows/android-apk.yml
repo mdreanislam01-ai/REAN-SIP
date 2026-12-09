@@ -116,11 +116,24 @@ jobs:
       - name: Publish installable APK download
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: callerx-v1.5.84
-          name: CallerX Android APK v1.5.84
+          tag_name: callerx-v1.5.85
+          name: CallerX Android APK v1.5.85
           target_commitish: ${{ github.sha }}
           body: |
             Installable CallerX Android APK.
+
+            v1.5.85 — the old big launcher icon is back:
+            - The home-screen icon returns to its original full-bleed look: the phone-with-a-check
+              glyph fills the adaptive icon edge-to-edge and the launcher mask crops it into the
+              big, zoomed-in tile it had before (v1.5.83 shrank it into the safe zone, so every
+              launcher showed it visibly smaller).
+            - The legacy square and round icons are back at the original 83% glyph size too
+              (they had shrunk to 74%).
+            - scripts/make-launcher-icon.py now encodes that scale (GLYPH_FRACTION 1.0,
+              LEGACY_GLYPH 0.83) and scripts/callerx-logo-source.png is the tracked source
+              image, so regenerating the icons later keeps the same scale.
+            - versionCode 104 / versionName 1.5.85 — Settings → App updates picks this release
+              up automatically (check, download, install).
 
             v1.5.84 — SIM calling fixed (issue #66) + Settings search:
             - SIM calls: CallerX now places the call through three layers — the Telecom handle, a
