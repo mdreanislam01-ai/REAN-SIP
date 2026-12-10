@@ -725,6 +725,18 @@ object SipEngine {
     /* The attempt that is being replaced by the next dial-plan format (its late teardown
        events must not kill the call that replaced it). */
     private var dialRetryFrom: Call? = null
+
+    /* ---------- v1.5.96 · carrier rescue ----------
+       Some mobile-data packs let the account REGISTER but silently drop the INVITE: the call
+       screen sits on "Calling…" for the whole 90 s timeout and nothing ever happens. It is a
+       transport problem, not a provider/dial-plan problem — the same SIM works over Wi-Fi and
+       another SIM works in the same phone. When no SIP reply at all arrives, CallerX now
+       redials the same number over TCP, then TLS, then TCP with a minimal G.711 offer, and
+       remembers the transport that worked for that operator so the next call starts there. */
+    private val transportRescueStages = listOf("tcp", "tls", "tcp+g711")
+    private var dialTransportStage = 0
+    private var dialRescuedTransport = ""
+    private var dialWatchdog: Runnable? = null
     /* Mute is applied to the native audio stream only once it exists; remember the wish. */
     private var muteWanted = false
     /* Record file prepared before the call was created (the only reliable way in liblinphone). */
@@ -1190,6 +1202,13 @@ object SipEngine {
                                 mainHandler.postDelayed({ try { reapplyAudioRoute() } catch (_: Throwable) { } }, 300L)
                                 applyMuteToCalls()
                                 startCodecWatch()
+                                /* v1.5.96: the INVITE got through — stop the silent-drop
+                                   watchdog and remember the transport that worked. */
+                                disarmDialWatchdog()
+                                if (!sipCallIncoming && dialRescuedTransport.isNotBlank()) {
+                                    rememberTransportForOperator(dialRescuedTransport)
+                                    dialRescuedTransport = ""
+                                }
                             }
                             Call.State.StreamsRunning -> {
                                 val now = System.currentTimeMillis()
@@ -1234,9 +1253,31 @@ object SipEngine {
                                    drop its row and immediately try the next format instead of
                                    ending with a dead "call failed" screen. */
                                 var retryDialUri: String? = null
+                                var pendingRetryStage: String? = null
                                 if (state == Call.State.Error && !sipCallIncoming && !wasConnected) {
                                     val why = message.ifBlank { "rejected by the provider" }
-                                    if (dialIndex < dialCandidates.lastIndex) {
+                                    /* No reply at all: no number format would change that, so
+                                       skip straight to the transport rescue (v1.5.96). */
+                                    val noReply = looksLikeNoResponse(why) && dialTransportStage < transportRescueStages.size
+                                    var retryStage: String? = null
+                                    if (noReply) {
+                                        retryStage = nextTransportStage()
+                                        if (retryStage != null) {
+                                            dialRetryFrom = call
+                                            sipCallLogged = true
+                                            val stale = activeSipLogTs
+                                            activeSipLogTs = 0L
+                                            appContext?.let { removeSipLogRow(it, stale) }
+                                            try {
+                                                SipLogBuffer.append("WARN", "dial", "INVITE to “$dialUsedUri” got no reply ($why) → retrying over $retryStage")
+                                            } catch (_: Throwable) { }
+                                        }
+                                    }
+                                    if (retryStage != null) {
+                                        /* The redial is issued after this call is torn down
+                                           (same place as the number-format retries). */
+                                        pendingRetryStage = retryStage
+                                    } else if (dialIndex < dialCandidates.lastIndex) {
                                         dialIndex += 1
                                         retryDialUri = dialCandidates.getOrNull(dialIndex)
                                         dialRetryFrom = call
@@ -1344,11 +1385,19 @@ object SipEngine {
                                 /* Only restore when no compat retry is being started below. */
                                 if (dialMediaCompat && retryDialUri == null) { applyDialCodecProfile(false); dialMediaCompat = false }
                                 FlipToSilenceDetector.stop()
+                                disarmDialWatchdog()
                                 stopCodecWatch()
                                 scheduleReleaseCallLocks()
                                 releaseAudioFocus()
-                                /* Start the next dial-plan attempt once this one is fully torn down. */
-                                if (retryDialUri != null) {
+                                /* Start the next attempt once this one is fully torn down. */
+                                if (pendingRetryStage != null) {
+                                    val stage = pendingRetryStage
+                                    pendingRetryStage = null
+                                    mainHandler.postDelayed({
+                                        try { call.terminate() } catch (_: Throwable) { }
+                                        applyTransportRescue(stage)
+                                    }, 300L)
+                                } else if (retryDialUri != null) {
                                     val nextUri = retryDialUri
                                     val retryNumber = dialOriginalNumber
                                     val retryName = dialName
@@ -2116,6 +2165,10 @@ object SipEngine {
                     a.transport.equals("tls", ignoreCase = true) -> "tls"
                     negotiated != null -> negotiated
                     forceTcpEnabled(context) -> "tcp"
+                    /* v1.5.96: an operator that dropped INVITEs until the call went out on
+                       TCP/TLS is remembered, so the next call starts there instead of waiting
+                       for another 18 s timeout. */
+                    rememberedTransportForOperator(context).isNotBlank() -> rememberedTransportForOperator(context)
                     else -> a.transport.lowercase().ifBlank { "udp" }
                 }
                 val port = a.port.trim().ifBlank { if (transport == "tls") "5061" else "5060" }
@@ -2649,10 +2702,189 @@ object SipEngine {
             r.contains("488") || r.contains("606") || r.contains("415")
     }
 
+    /** No SIP reply at all (timeout / 408 / silent drop) — a transport problem, not the digits. */
+    private fun looksLikeNoResponse(reason: String): Boolean {
+        val r = reason.lowercase(java.util.Locale.US)
+        return r.contains("timeout") || r.contains("time out") || r.contains("timed out") ||
+            r.contains("no response") || r.contains("408") || r.contains("connection closed") ||
+            r.contains("connection reset") || r.contains("unreachable") || r.contains("transport error")
+    }
+
+    /* ---------- v1.5.96 · transport rescue for carriers that eat the INVITE ---------- */
+
+    private fun nextTransportStage(): String? {
+        if (dialTransportStage >= transportRescueStages.size) return null
+        val stage = transportRescueStages[dialTransportStage]
+        dialTransportStage += 1
+        return stage
+    }
+
+    /** 18 s without a single SIP reply ⇒ stop waiting for the 90 s timeout and switch transport. */
+    private fun armDialWatchdog() {
+        disarmDialWatchdog()
+        val runnable = object : Runnable {
+            override fun run() {
+                try {
+                    if (!callActive || sipCallIncoming) return
+                    val call = liveCall() ?: return
+                    val st = try { call.state } catch (_: Exception) { return }
+                    if (st != Call.State.OutgoingInit && st != Call.State.OutgoingProgress) return
+                    val stage = nextTransportStage() ?: return
+                    try {
+                        SipLogBuffer.append("WARN", "dial", "no SIP reply to the INVITE to ${dialUsedUri} for 18 s → trying $stage")
+                    } catch (_: Throwable) { }
+                    dialRetryFrom = call
+                    sipCallLogged = true
+                    val stale = activeSipLogTs
+                    activeSipLogTs = 0L
+                    appContext?.let { removeSipLogRow(it, stale) }
+                    try { call.terminate() } catch (_: Throwable) { }
+                    mainHandler.postDelayed({ applyTransportRescue(stage) }, 400L)
+                } catch (t: Throwable) { recordNonFatal("dial watchdog", t) }
+            }
+        }
+        dialWatchdog = runnable
+        mainHandler.postDelayed(runnable, 18_000L)
+    }
+
+    private fun disarmDialWatchdog() {
+        try { dialWatchdog?.let { mainHandler.removeCallbacks(it) } } catch (_: Exception) { }
+        dialWatchdog = null
+    }
+
+    /**
+     * Switches this account's transport (in memory), re-registers it and redials the very same
+     * URI. `stage` is "tcp", "tls" or "tcp+g711".
+     */
+    private fun applyTransportRescue(stage: String) {
+        val ctx = appContext ?: return
+        val transport = stage.substringBefore('+')
+        val shrinkCodecs = stage.contains("g711")
+        val key = activeAccountKey.ifBlank {
+            try {
+                core?.defaultAccount?.params?.identityAddress
+                    ?.let { "${it.username.orEmpty()}@${it.domain.orEmpty()}" }.orEmpty()
+            } catch (_: Exception) { "" }
+        }
+        if (key.isNotBlank()) {
+            transportOverride[key] = transport
+            transportTries[key] = 0
+            transportLastSwitch[key] = android.os.SystemClock.elapsedRealtime()
+        }
+        dialRescuedTransport = transport
+        if (shrinkCodecs && !dialMediaCompat) {
+            dialMediaCompat = true
+            applyDialCodecProfile(true)
+        }
+        try {
+            SipLogBuffer.append("WARN", "dial", "switching ${key.ifBlank { "the account" }} to ${transport.uppercase()}${if (shrinkCodecs) " with G.711-only audio" else ""} and redialling ${dialUsedUri}")
+        } catch (_: Throwable) { }
+        mainHandler.post {
+            try {
+                val msg = if (shrinkCodecs) {
+                    lx("Still no reply — one last try over ${transport.uppercase()} with G.711 audio…",
+                       "এখনও সাড়া নেই — ${transport.uppercase()} দিয়ে G.711 অডিওসহ শেষ চেষ্টা…")
+                } else {
+                    lx("This network is not letting the call through — retrying over ${transport.uppercase()}…",
+                       "এই নেটওয়ার্ক কলটি যেতে দিচ্ছে না — ${transport.uppercase()} দিয়ে আবার চেষ্টা করা হচ্ছে…")
+                }
+                android.widget.Toast.makeText(ctx, msg, android.widget.Toast.LENGTH_LONG).show()
+            } catch (_: Throwable) { }
+        }
+        mainHandler.postDelayed({ rebuildAccountsThenRedial(0) }, 400L)
+    }
+
+    /** Rebuilding the accounts restarts the core, so it waits until the dead call is gone. */
+    private fun rebuildAccountsThenRedial(attempt: Int) {
+        val ctx = appContext ?: return
+        if (callActive && attempt < 15) {
+            mainHandler.postDelayed({ rebuildAccountsThenRedial(attempt + 1) }, 400L)
+            return
+        }
+        try { applyAccounts(ctx) } catch (_: Exception) { }
+        dialAfterTransportSwitch(0)
+    }
+
+    /** Waits (up to ~7 s) for the account to register on the new transport, then redials. */
+    private fun dialAfterTransportSwitch(attempt: Int) {
+        val registered = try {
+            isRegistered || accountRegStates.values.any { it == "ok" }
+        } catch (_: Exception) { isRegistered }
+        if (!registered && attempt < 8) {
+            mainHandler.postDelayed({ dialAfterTransportSwitch(attempt + 1) }, 900L)
+            return
+        }
+        /* startSipCall() refuses to dial an offline account; the rescue knows better. */
+        startSipCall(dialOriginalNumber, dialName, dialAccountIndex, dialVideo, dialUsedUri, rescue = true)
+    }
+
+    /** Which transport worked for the operator we are on, remembered across calls. */
+    private fun operatorKey(ctx: Context): String = try {
+        val tm = ctx.getSystemService(android.telephony.TelephonyManager::class.java)
+        val op = tm?.networkOperator.orEmpty().ifBlank { tm?.simOperator.orEmpty() }
+        op.trim()
+    } catch (_: Exception) { "" }
+
+    /** True when the phone's active internet path is Wi-Fi (the operator memory is mobile-only). */
+    private fun onWifiNow(ctx: Context): Boolean = try {
+        val cm = ctx.getSystemService(ConnectivityManager::class.java) ?: return false
+        val caps = cm.getNetworkCapabilities(cm.activeNetwork) ?: return false
+        caps.hasTransport(android.net.NetworkCapabilities.TRANSPORT_WIFI)
+    } catch (_: Exception) { false }
+
+    private fun rememberedTransportForOperator(ctx: Context): String = try {
+        val key = operatorKey(ctx)
+        /* Only for the SIM's own data path: on Wi-Fi the operator is still the one the SIM is
+           registered to, but its data network is not carrying the call. */
+        if (key.isBlank() || onWifiNow(ctx)) "" else ctx.getSharedPreferences("callerx", Context.MODE_PRIVATE)
+            .getString("setting:transportByOp:$key", "").orEmpty()
+    } catch (_: Exception) { "" }
+
+    private fun rememberTransportForOperator(transport: String) {
+        if (transport.isBlank()) return
+        val ctx = appContext ?: return
+        val key = operatorKey(ctx)
+        if (key.isBlank()) return
+        try {
+            ctx.getSharedPreferences("callerx", Context.MODE_PRIVATE).edit()
+                .putString("setting:transportByOp:$key", transport).apply()
+            SipLogBuffer.append("INFO", "dial", "the call went through over ${transport.uppercase()} — remembered for operator $key")
+        } catch (_: Throwable) { }
+    }
+
+    /** "TCP · 47003" style label of the transport remembered for the current operator. */
+    fun transportMemoryLabel(): String = try {
+        val ctx = appContext ?: return ""
+        val key = operatorKey(ctx)
+        val tr = rememberedTransportForOperator(ctx)
+        if (tr.isBlank()) "" else "${tr.uppercase()} · ${key.ifBlank { "this network" }}"
+    } catch (_: Exception) { "" }
+
+    fun forgetTransportMemory() {
+        val ctx = appContext ?: return
+        try {
+            val key = operatorKey(ctx)
+            ctx.getSharedPreferences("callerx", Context.MODE_PRIVATE).edit()
+                .remove("setting:transportByOp:$key").apply()
+            transportOverride.clear()
+            SipLogBuffer.append("INFO", "dial", "forgot the remembered SIP transport for operator ${key.ifBlank { "?" }}")
+        } catch (_: Throwable) { }
+    }
+
     /** Readable message when every attempt was rejected: it names the reason and what to change. */
     private fun outgoingDialHelp(number: String, reason: String): String {
         val tried = dialCandidates.joinToString(", ").ifBlank { number }
         val media = looksLikeMediaRefusal(reason)
+        if (looksLikeNoResponse(reason)) {
+            return "No reply at all from the SIP provider for $number ($reason). The account is online " +
+                "(incoming calls work), so the network is eating the outgoing INVITE — some mobile-data " +
+                "packs do exactly that while Wi-Fi and other SIMs work. CallerX already retried this " +
+                "call over TCP, TLS and TCP with G.711 audio. What to do: (1) go back to Wi-Fi or " +
+                "another SIM for this call, (2) or open Settings → SIP network and turn on “Start with " +
+                "TCP” for this SIM — with that the account registers over TCP from the beginning, " +
+                "(3) if TCP does not help either, ask the provider whether the SIM's data APN blocks " +
+                "VoIP and use the Wi-Fi/other-SIM data. Details: Settings → Live SIP logs (domain dial)."
+        }
         val base = "The SIP provider rejected the outgoing call to $number ($reason). " +
             "CallerX tried these number formats: $tried."
         return if (media) {
@@ -2670,7 +2902,7 @@ object SipEngine {
         }
     }
 
-    fun startSipCall(number: String, name: String, accountIndex: Int = -1, video: Boolean = false, uriNumber: String = ""): Boolean {
+    fun startSipCall(number: String, name: String, accountIndex: Int = -1, video: Boolean = false, uriNumber: String = "", rescue: Boolean = false): Boolean {
         val a = CallBridge.activity
         callStartedAtMirror = 0L
         a?.activeCallSource = "SIP VOIP · HD AUDIO"
@@ -2679,7 +2911,7 @@ object SipEngine {
         if (core == null) {
             (appContext ?: a?.applicationContext)?.let { ensureStarted(it) }
         }
-        if (a != null && !a.registered && !isRegistered) {
+        if (a != null && !a.registered && !isRegistered && !rescue) {
             a.errorMessage = "SIP account is not registered yet. Open Settings → SIP Account, add your account and wait until the status shows “SIP Online”, then call again."
             return false
         }
@@ -2703,6 +2935,8 @@ object SipEngine {
             if (uriNumber.isBlank()) {
                 dialRetryFrom = null
                 dialCompatTried = false
+                dialTransportStage = 0
+                dialRescuedTransport = ""
                 if (dialMediaCompat) { applyDialCodecProfile(false); dialMediaCompat = false }
                 dialOriginalNumber = clean
                 dialName = name
@@ -2777,6 +3011,10 @@ object SipEngine {
             activeCall = call
             lastCallState = "Calling…"
             a?.callState = lastCallState
+            /* v1.5.96: silent INVITE drop detection (a data SIM that lets the account
+               register but eats the call). */
+            disarmDialWatchdog()
+            armDialWatchdog()
             true
         } catch (t: Throwable) {
             recordNonFatal("startSipCall", t)
@@ -11666,7 +11904,7 @@ private fun SipNetworkScreen(activity: MainActivity, onBack: () -> Unit) {
                     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                         Column(Modifier.weight(1f)) {
                             Text(lx("Start with TCP", "TCP দিয়ে শুরু"), fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = textPrimary)
-                            Text(lx("Optional · CallerX already switches between UDP and TCP by itself", "ঐচ্ছিক · CallerX নিজেই UDP ও TCP বদলে চেষ্টা করে"), fontSize = 11.sp, color = textVar)
+                            Text(lx("Optional · CallerX also rescues a call that gets no reply by retrying over TCP/TLS automatically", "ঐচ্ছিক · সাড়া না পেলে CallerX নিজেই TCP/TLS দিয়ে কল আবার চেষ্টা করে"), fontSize = 11.sp, color = textVar)
                         }
                         Switch(checked = tcp, onCheckedChange = { tcp = it }, colors = SwitchDefaults.colors(checkedTrackColor = MaterialTheme.colorScheme.primary))
                     }
@@ -11694,7 +11932,9 @@ private fun SipNetworkScreen(activity: MainActivity, onBack: () -> Unit) {
                             stun = ""
                             ice = true
                             tcp = false
-                            prefs.edit().remove("setting:stunServer").putBoolean("setting:ice", true).putBoolean("setting:sipForceTcp", false).apply()
+                            val ed = prefs.edit().remove("setting:stunServer").putBoolean("setting:ice", true).putBoolean("setting:sipForceTcp", false)
+                            prefs.all.keys.filter { it.startsWith("setting:transportByOp:") }.forEach { ed.remove(it) }
+                            ed.apply()
                             activity.applyNetworkSettings()
                             reload++
                         },
@@ -11707,6 +11947,21 @@ private fun SipNetworkScreen(activity: MainActivity, onBack: () -> Unit) {
                 Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     Text(lx("This phone's network", "এই ফোনের নেটওয়ার্ক"), fontSize = 14.sp, fontWeight = FontWeight.Bold, color = textPrimary)
                     Text("${activity.networkTypeLabel()} · ${localIps}", fontSize = 11.5.sp, color = textVar, fontFamily = FontFamily.Monospace)
+                    val mem = SipEngine.transportMemoryLabel()
+                    if (mem.isNotBlank()) {
+                        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                            Text(lx("Calls on this network use: $mem", "এই নেটওয়ার্কে কল যায়: $mem"), fontSize = 11.5.sp, color = textVar, modifier = Modifier.weight(1f))
+                            TextButton(
+                                onClick = {
+                                    SipEngine.forgetTransportMemory()
+                                    activity.applyNetworkSettings()
+                                    reload++
+                                    Toast.makeText(ctx, lx("Transport memory cleared", "ট্রান্সপোর্ট মেমোরি মুছে ফেলা হয়েছে"), Toast.LENGTH_SHORT).show()
+                                },
+                                contentPadding = PaddingValues(0.dp)
+                            ) { Text(lx("Forget", "মুছুন"), fontSize = 12.sp) }
+                        }
+                    }
                 }
             }
 

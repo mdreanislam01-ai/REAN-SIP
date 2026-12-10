@@ -116,11 +116,26 @@ jobs:
       - name: Publish installable APK download
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: callerx-v1.5.95
-          name: CallerX Android APK v1.5.95
+          tag_name: callerx-v1.5.96
+          name: CallerX Android APK v1.5.96
           target_commitish: ${{ github.sha }}
           body: |
             Installable CallerX Android APK.
+
+            v1.5.96 — a call that gets no reply is rescued instead of sitting on "Calling…":
+            - Some mobile-data packs (reported with Banglalink/Ryze) let the SIP account register
+              but silently drop the outgoing INVITE: the screen stays on "Calling…" for the full
+              90 s and no ringback or error ever appears. CallerX now notices after 18 s without a
+              single SIP reply and redials the same number over TCP, then TLS, then TCP with a
+              minimal G.711 audio offer.
+            - The transport that worked is remembered for that operator, so the next call on the
+              same SIM starts on it straight away (no 18 s wait). Forget it any time in
+              Settings → SIP network → "This phone's network" → Forget.
+            - Number-format retries are no longer wasted on a silent network: silence means
+              transport, so the app goes straight to the transport rescue. A real provider
+              rejection (4xx/6xx) still walks the dial-plan ladder as before.
+            - The "no reply" error text now explains exactly this situation and what to do.
+            - Everything is logged in Settings → Live SIP logs (domain "dial").
 
             v1.5.95 — SIP calls repair their own audio (no more "one side cannot hear"):
             - A watchdog now watches the live RTP in both directions during a SIP call. If one
