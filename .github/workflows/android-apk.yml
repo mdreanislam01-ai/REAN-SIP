@@ -116,11 +116,19 @@ jobs:
       - name: Publish installable APK download
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: callerx-v1.5.88
-          name: CallerX Android APK v1.5.88
+          tag_name: callerx-v1.5.89
+          name: CallerX Android APK v1.5.89
           target_commitish: ${{ github.sha }}
           body: |
             Installable CallerX Android APK.
+
+            v1.5.89 — the in-call speaker button switches in one tap:
+            - Tapping the round speaker button during a call now turns the loudspeaker on, and
+              tapping it again turns it off (back to Bluetooth / wired / earpiece). No extra
+              options jump up on a normal tap any more.
+            - The audio-output list is still there: hold the same button (or use the "Output"
+              tile inside the swipe-up drawer) to pick earpiece, Bluetooth, wired or USB-C.
+            - Nothing else in the call screen, the design, light/dark or any other screen changed.
 
             v1.5.88 — eight call fixes:
             - Call waiting, hold/resume, swap and merge now work for cellular (SIM) calls too:
