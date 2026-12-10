@@ -697,6 +697,8 @@ object SipEngine {
     private var incomingCallAnswered = false
     private var missedReplyDone = true
     private var regFailCount = 0
+    /* One "SIP registration failed" popup per outage — never one per retry. */
+    private var offlineNoticeShown = false
     private var regRetryPending = false
     /* Automatic transport negotiation. A SIP server that only listens on UDP (most
        Bangladeshi providers) fails over TCP, and a Wi-Fi network that silently drops UDP
@@ -847,6 +849,15 @@ object SipEngine {
            register flapping when switching between Wi-Fi and mobile data. */
     }
 
+    /** True when the phone currently has a usable internet connection. */
+    private fun hasInternet(): Boolean {
+        return try {
+            val cm = appContext?.getSystemService(ConnectivityManager::class.java) ?: return true
+            val caps = cm.getNetworkCapabilities(cm.activeNetwork ?: return false) ?: return false
+            caps.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_INTERNET)
+        } catch (_: Throwable) { true }
+    }
+
     private val audioFocusListener = AudioManager.OnAudioFocusChangeListener { }
 
     @Synchronized
@@ -930,6 +941,7 @@ object SipEngine {
                             }
                         } catch (_: Exception) { }
                         if (state == RegistrationState.Ok) {
+                            offlineNoticeShown = false
                             if (accountRegStates.values.none { it == "failed" }) regFailCount = 0
                             /* Remember the transport that actually registered, so the next
                                applyAccounts() keeps using it on this network. */
@@ -938,7 +950,11 @@ object SipEngine {
                             if (isDefault) regFailCount++
                             if (state == RegistrationState.Failed) autoSwitchTransport(accKey)
                             scheduleRegRetry()
-                            if (isDefault && regFailCount >= 3 && a != null) {
+                            /* No internet = normal, not an error: stay silent and let the
+                               network callback re-register. One short notice per outage at most,
+                               instead of a popup on every retry. */
+                            if (isDefault && regFailCount >= 3 && a != null && !offlineNoticeShown && hasInternet()) {
+                                offlineNoticeShown = true
                                 a.errorMessage = "SIP registration failed: $message — CallerX keeps retrying automatically. If it stays offline, check username, password, server domain, port and transport (UDP/TCP/TLS) with your SIP provider."
                             }
                         }
@@ -1187,8 +1203,12 @@ object SipEngine {
                                     activeSipLogTs = 0L
                                     sipCallLogged = true
                                     releaseMicMute()
-                                    /* Make the open Activity show the new row immediately. */
-                                    CallBridge.activity?.let { act -> act.resumeTick = act.resumeTick + 1 }
+                                    /* Make the open Activity re-read and re-render the log right
+                                       away — bumping resumeTick alone repainted the old list. */
+                                    CallBridge.activity?.let { act ->
+                                        act.resumeTick = act.resumeTick + 1
+                                        act.scheduleDataRefresh(250)
+                                    }
                                 }
                                 if (sipCallIncoming && !incomingCallAnswered && !missedReplyDone) {
                                     missedReplyDone = true
@@ -2533,15 +2553,20 @@ object SipEngine {
         } catch (e: Exception) { a?.errorMessage = "Second call failed: ${e.message}"; false }
     }
 
-    fun swapCalls() {
-        val c = core ?: return
-        try {
+    fun swapCalls(): Boolean {
+        val c = core ?: return false
+        return try {
             val running = c.calls.firstOrNull { it.state == Call.State.StreamsRunning }
             val held = c.calls.firstOrNull { it.state == Call.State.Paused || it.state == Call.State.Pausing }
-            running?.let { try { it.pause() } catch (_: Exception) { } }
-            held?.let { try { it.resume() } catch (_: Exception) { } }
+            if (running == null || held == null) return false
+            try { running.pause() } catch (_: Exception) { }
+            try { held.resume() } catch (_: Exception) { }
             mainHandler.postDelayed({ refreshCallMirror() }, 300)
-        } catch (e: Exception) { CallBridge.activity?.errorMessage = "Swap failed: ${e.message}" }
+            true
+        } catch (e: Exception) {
+            CallBridge.activity?.errorMessage = "Swap failed: ${e.message}"
+            false
+        }
     }
 
     /* Merge every established call into a local conference (both parties hear
@@ -2682,8 +2707,12 @@ object SipEngine {
     }
     fun toggleHold(held: Boolean) {
         try {
-            if (TelecomCallBridge.currentCall != null) { if (held) TelecomCallBridge.currentCall?.hold() else TelecomCallBridge.currentCall?.unhold() }
-            else liveCall()?.let { if (held) it.pause() else it.resume() }
+            if (TelecomCallBridge.currentCall != null) {
+                /* With two cellular calls, hold/resume the one that is not ringing. */
+                val target = if (held) TelecomCallBridge.activeCall() else TelecomCallBridge.heldCall()
+                val call = target ?: TelecomCallBridge.currentCall
+                if (held) call?.hold() else call?.unhold()
+            } else liveCall()?.let { if (held) it.pause() else it.resume() }
         } catch (e: Exception) { CallBridge.activity?.errorMessage = "Could not ${if (held) "hold" else "resume"} call: ${e.message}" }
     }
     fun setSpeakerOn(enabled: Boolean) {
@@ -4482,15 +4511,55 @@ class MainActivity : FragmentActivity() {
     }
 
     fun requestDefaultDialer() {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            val roles = getSystemService(RoleManager::class.java)
-            if (!roles.isRoleAvailable(RoleManager.ROLE_DIALER)) { errorMessage = "This Android device does not offer the dialer role to CallerX. Check your phone manufacturer's default-app settings."; return }
-            if (roles.isRoleHeld(RoleManager.ROLE_DIALER)) { errorMessage = "CallerX is already your default dialer."; return }
-            defaultDialerLauncher.launch(roles.createRequestRoleIntent(RoleManager.ROLE_DIALER))
-        } else {
-            @Suppress("DEPRECATION")
-            defaultDialerLauncher.launch(Intent(TelecomManager.ACTION_CHANGE_DEFAULT_DIALER).putExtra(TelecomManager.EXTRA_CHANGE_DEFAULT_DIALER_PACKAGE_NAME, packageName))
+        /* Nothing in here may crash the app: some OEM builds hand back an intent that cannot
+           be resolved (ActivityNotFoundException), or the role intent throws outright. Every
+           failure falls back to the system "Default apps" screen. */
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                val roles = getSystemService(RoleManager::class.java)
+                if (roles == null) { openDefaultAppsSettings(); return }
+                if (!roles.isRoleAvailable(RoleManager.ROLE_DIALER)) {
+                    errorMessage = "This Android device does not offer the dialer role to CallerX. Open the system default-app settings and pick CallerX as the Phone app."
+                    openDefaultAppsSettings()
+                    return
+                }
+                if (roles.isRoleHeld(RoleManager.ROLE_DIALER)) {
+                    errorMessage = "CallerX is already your default dialer."
+                    return
+                }
+                val request = roles.createRequestRoleIntent(RoleManager.ROLE_DIALER)
+                try {
+                    defaultDialerLauncher.launch(request)
+                } catch (_: Throwable) {
+                    openDefaultAppsSettings()
+                }
+            } else {
+                @Suppress("DEPRECATION")
+                val change = Intent(TelecomManager.ACTION_CHANGE_DEFAULT_DIALER)
+                    .putExtra(TelecomManager.EXTRA_CHANGE_DEFAULT_DIALER_PACKAGE_NAME, packageName)
+                try {
+                    defaultDialerLauncher.launch(change)
+                } catch (_: Throwable) {
+                    openDefaultAppsSettings()
+                }
+            }
+        } catch (t: Throwable) {
+            errorMessage = "Could not open the default-app screen: ${t.message ?: "unknown error"}"
+            openDefaultAppsSettings()
         }
+    }
+
+    /** System screens that let the user pick the default phone app. */
+    fun openDefaultAppsSettings() {
+        val targets = listOf(
+            Intent(Settings.ACTION_MANAGE_DEFAULT_APPS_SETTINGS),
+            Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.fromParts("package", packageName, null)),
+            Intent(Settings.ACTION_SETTINGS)
+        )
+        for (i in targets) {
+            try { startActivity(i); return } catch (_: Throwable) { }
+        }
+        errorMessage = "This phone does not let an app open its default-app settings. Open Android Settings → Apps → Default apps → Phone app and choose CallerX."
     }
 
     /**
@@ -5203,7 +5272,7 @@ class MainActivity : FragmentActivity() {
     fun addSipCall(number: String, accountIndex: Int = -1): Boolean = SipEngine.startSecondCall(number, accountIndex)
     /** Key of the SIP account the live call runs on ("user@domain"), empty when unknown. */
     fun activeAccountKeyOrEmpty(): String = SipEngine.activeAccountKeyOrEmpty()
-    fun swapSipCalls() { SipEngine.swapCalls() }
+    fun swapSipCalls(): Boolean = SipEngine.swapCalls()
     fun mergeSipCalls(): Boolean = SipEngine.mergeCalls()
 
     /* ---------- Call metrics: duration, quality, network, recording ---------- */
@@ -9334,8 +9403,9 @@ private fun NativeCallScreen(
                     }
                 }
 
-                /* Second Line Pill + Swap / Merge */
-                if (sipCalls.size > 1) {
+                /* Second Line Pill + Swap / Merge (SIP lines and cellular call waiting) */
+                val cellSecondLine = isCell && TelecomCallBridge.callCount > 1
+                if (sipCalls.size > 1 || cellSecondLine) {
                     Surface(
                         shape = RoundedCornerShape(999.dp),
                         color = accentSoft,
@@ -9348,7 +9418,11 @@ private fun NativeCallScreen(
                             horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
                             Text(
-                                "${sipCalls.last().number.ifBlank { "Line ${sipCalls.size}" }} · ${lx("Line ${sipCalls.size} Active", "লাইন ${sipCalls.size} সক্রিয়")}",
+                                if (isCell) {
+                                    "${TelecomCallBridge.remoteNumber.ifBlank { lx("Line 2", "লাইন ২") }} · ${lx("Call waiting", "কল ওয়েটিং")}"
+                                } else {
+                                    "${sipCalls.last().number.ifBlank { "Line ${sipCalls.size}" }} · ${lx("Line ${sipCalls.size} Active", "লাইন ${sipCalls.size} সক্রিয়")}"
+                                },
                                 color = accent,
                                 fontSize = 11.5.sp,
                                 fontWeight = FontWeight.SemiBold,
@@ -9363,7 +9437,12 @@ private fun NativeCallScreen(
                                 modifier = Modifier
                                     .clip(RoundedCornerShape(999.dp))
                                     .background(surfaceBtn)
-                                    .clickable { activity.swapSipCalls() }
+                                    .clickable {
+                                        if (isCell) {
+                                            val ok = TelecomCallBridge.swapCalls()
+                                            toastMsg = if (ok) lx("Switched to the other call", "অন্য লাইনে গেলাম") else lx("No held call to swap", "বদলানোর জন্য হোল্ড করা কল নেই")
+                                        } else activity.swapSipCalls()
+                                    }
                                     .padding(horizontal = 8.dp, vertical = 2.dp)
                             )
                             Text(
@@ -9374,14 +9453,50 @@ private fun NativeCallScreen(
                                 modifier = Modifier
                                     .clip(RoundedCornerShape(999.dp))
                                     .background(green)
-                                    .clickable { activity.mergeSipCalls() }
+                                    .clickable {
+                                        if (isCell) {
+                                            val ok = TelecomCallBridge.mergeCalls()
+                                            toastMsg = if (ok) lx("Calls merged", "কল মার্জ হয়েছে") else lx("Merge is not available on this call", "এই কলে মার্জ সম্ভব নয়")
+                                        } else activity.mergeSipCalls()
+                                    }
                                     .padding(horizontal = 8.dp, vertical = 2.dp)
                             )
                         }
                     }
                 }
 
-                /* Call Waiting Banner */
+                /* Call Waiting Banner (SIP waiting call, or a second cellular call) */
+                val cellWaiting = isCell && TelecomCallBridge.waitingIncoming
+                if (cellWaiting) {
+                    Surface(
+                        shape = RoundedCornerShape(18.dp),
+                        color = surface,
+                        border = BorderStroke(1.dp, green.copy(alpha = 0.35f)),
+                        modifier = Modifier.fillMaxWidth().padding(top = 10.dp)
+                    ) {
+                        Column(Modifier.padding(12.dp)) {
+                            Text(
+                                "${lx("CALL WAITING", "কল ওয়েটিং")} · ${TelecomCallBridge.remoteNumber.ifBlank { lx("Second call", "দ্বিতীয় কল") }}",
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = green
+                            )
+                            Row(Modifier.fillMaxWidth().padding(top = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Button(
+                                    onClick = {
+                                        val ok = TelecomCallBridge.answerWaiting()
+                                        if (ok) { hold = true; toastMsg = lx("Answered · first call on hold", "রিসিভ হলো · আগের কল হোল্ডে") }
+                                    },
+                                    modifier = Modifier.weight(1f),
+                                    colors = ButtonDefaults.buttonColors(containerColor = green)
+                                ) { Text(lx("Answer & hold", "রিসিভ ও হোল্ড"), fontSize = 12.sp, color = Color.White) }
+                                OutlinedButton(onClick = { TelecomCallBridge.declineWaiting() }, modifier = Modifier.weight(1f)) {
+                                    Text(lx("Decline", "প্রত্যাখ্যান"), fontSize = 12.sp, color = textPrimary)
+                                }
+                            }
+                        }
+                    }
+                }
                 if (!isCell && activity.callWaiting) {
                     Surface(
                         shape = RoundedCornerShape(18.dp),

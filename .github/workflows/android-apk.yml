@@ -116,11 +116,30 @@ jobs:
       - name: Publish installable APK download
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: callerx-v1.5.87
-          name: CallerX Android APK v1.5.87
+          tag_name: callerx-v1.5.88
+          name: CallerX Android APK v1.5.88
           target_commitish: ${{ github.sha }}
           body: |
             Installable CallerX Android APK.
+
+            v1.5.88 — eight call fixes:
+            - Call waiting, hold/resume, swap and merge now work for cellular (SIM) calls too:
+              a second call shows an "Answer & hold" banner and the in-call sheet shows the
+              second-line pill with Swap and Merge (conference). SIP already had them.
+            - The keypad's T9 suggestion list moved into its own scrollable area above the number
+              row, so Paste / digits / Backspace stay locked right on top of the 1-2-3 keys and
+              nothing jumps while typing.
+            - The Missed filter chip is a plain "• Missed" again (no call count).
+            - SIM calling no longer depends on the dialer role (kept the three-layer fallback and
+              made the role request crash-proof).
+            - Setting the default dialer can no longer crash: role/telecom intents are wrapped and
+              fall back to the system "Default apps" screen.
+            - "SIP registration failed" appears once per outage, and never while the phone has no
+              internet (reconnect stays automatic).
+            - A SIP call row is written and the Calls list refreshes the moment the call ends — no
+              app restart, and the same for cellular calls.
+            - The call log is grouped: one row per number (newest first) with a subtle call count;
+              tapping opens that contact's full history with time, type and duration.
 
             v1.5.87 — SIP account identification in Missed & Call History:
             - Missed, incoming, and outgoing SIP calls now store the exact SIP account key and label
