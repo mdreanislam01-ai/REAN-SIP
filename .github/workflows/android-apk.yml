@@ -116,11 +116,26 @@ jobs:
       - name: Publish installable APK download
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: callerx-v1.5.91
-          name: CallerX Android APK v1.5.91
+          tag_name: callerx-v1.5.92
+          name: CallerX Android APK v1.5.92
           target_commitish: ${{ github.sha }}
           body: |
             Installable CallerX Android APK.
+
+            v1.5.92 — the call stays visible, and the whole app is faster:
+            - Pressing back during a call no longer hides it: a green "Call in progress · 00:42"
+              strip with the name/number sits on every screen (above the home list, and on top of
+              the other screens), for outgoing and incoming, SIP and SIM alike. One tap goes
+              straight back to the call screen.
+            - The ongoing-call notification now exists for cellular calls too, not only for SIP:
+              it shows the state and the number the call is on ("Connected · 017… · SIM 1"), with
+              Mute / Speaker / End call, and tapping it opens CallerX on the call screen — even
+              after the app was closed or the phone was locked.
+            - The number is always part of the notification text now, so a quick look at the shade
+              tells exactly which line and which number is busy.
+            - Every interaction animation is roughly 45% shorter (drawer, sheets, popovers, key
+              feedback, search debounce), so taps, tabs and panels open noticeably faster;
+              nothing moves further or looks different.
 
             v1.5.91 — Add call / transfer / conference, and one ringtone for SIP + SIM:
             - "Add call" now works during a cellular (SIM) call too: the number you type dials on

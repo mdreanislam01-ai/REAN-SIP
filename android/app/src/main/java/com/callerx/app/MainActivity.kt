@@ -3612,9 +3612,16 @@ object SipEngine {
         } catch (_: Exception) { }
     }
 
-    fun showCallNotification() {
-        val ctx = appContext ?: return
+    /**
+     * v1.5.92 — the ongoing-call notification for BOTH kinds of call. It used to be posted only
+     * for SIP calls, so a cellular call left the shade empty and a tap could not bring the call
+     * screen back. [fallbackContext] is the InCallService, used when this Activity is gone.
+     */
+    fun showCallNotification(fallbackContext: Context? = null) {
         val a = CallBridge.activity
+        val ctx = appContext ?: fallbackContext ?: a?.applicationContext ?: return
+        // A cellular call is mirrored by TelecomCallBridge, not by the SIP engine.
+        val cell = TelecomCallBridge.currentCall != null
         try {
             val nm = ctx.getSystemService(NotificationManager::class.java) ?: return
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && nm.getNotificationChannel("callerx_call_v2") == null) {
@@ -3625,24 +3632,35 @@ object SipEngine {
             }
             @Suppress("DEPRECATION")
             val builder = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) Notification.Builder(ctx, "callerx_call_v2") else Notification.Builder(ctx)
-            val baseTitle = (a?.activeCallName ?: "").ifBlank { a?.activeNumber ?: "" }.ifBlank { "CallerX call" }
-            val ringing = lastCallState == "Incoming SIP call" && !callConnected && !(a?.callConnected == true)
+            val number = if (cell) TelecomCallBridge.remoteNumber else (a?.activeNumber ?: "")
+            val name = if (cell) {
+                try { a?.contactNameForNumber(number).orEmpty() } catch (_: Throwable) { "" }
+            } else (a?.activeCallName ?: "")
+            val stateText = if (cell) TelecomCallBridge.state.ifBlank { "Connected" } else (a?.callState ?: lastCallState)
+            val source = if (cell) TelecomCallBridge.source else (a?.activeCallSource ?: "")
+            val baseTitle = name.ifBlank { number }.ifBlank { "CallerX call" }
+            val ringing = stateText.startsWith("Incoming") && !(if (cell) TelecomCallBridge.callConnected else (callConnected || a?.callConnected == true))
             val title = if (ringing) "Incoming · $baseTitle" else baseTitle
-            val accountLabel = activeAccountLabel
+            val accountLabel = if (cell) "" else activeAccountLabel
             /* A chronometer makes the notification show a live mm:ss timer
                without re-posting it every second. */
-            val startedAt = callStartedAt.takeIf { it > 0L } ?: a?.callStartedAt ?: 0L
-            val inCall = callConnected || (a?.callConnected == true) || lastCallState == "In call" || lastCallState == "Connected"
+            val startedAt = if (cell) TelecomCallBridge.callStartedAt
+                            else (callStartedAt.takeIf { it > 0L } ?: a?.callStartedAt ?: 0L)
+            val inCall = if (cell) TelecomCallBridge.callConnected
+                         else (callConnected || (a?.callConnected == true) || lastCallState == "In call" || lastCallState == "Connected")
+            val contentText = buildString {
+                append(stateText)
+                /* The number is always shown - that is what "which number is the call
+                   on" means for a quick look at the shade. */
+                if (number.isNotBlank() && number != title) append(" · ").append(number)
+                if (source.isNotBlank()) append(" · ").append(source)
+            }
             builder.setSmallIcon(android.R.drawable.stat_sys_phone_call)
                 .setContentTitle(title)
-                .setContentText(
-                    buildString {
-                        append(a?.callState ?: lastCallState)
-                        if (ringing && !a?.activeNumber.isNullOrBlank()) append(" · ").append(a?.activeNumber)
-                        val src = a?.activeCallSource ?: "SIP VOIP · HD AUDIO"
-                        if (src.isNotBlank()) append(" · ").append(src)
-                    }
-                )
+                .setContentText(contentText)
+                /* Expanded, the shade shows the whole line ("Connected · 01712345678 · SIM 1")
+                   instead of truncating it. */
+                .setStyle(Notification.BigTextStyle().bigText(contentText))
                 .setSubText(if (accountLabel.isNotBlank()) accountLabel else null)
                 .setOngoing(true)
                 .setOnlyAlertOnce(true)
@@ -3655,7 +3673,9 @@ object SipEngine {
                 .putExtra("callerx_open_call", true)
             val openPending = PendingIntent.getActivity(ctx, 0, openIntent, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
             builder.setContentIntent(openPending)
-            if (lastCallState == "Incoming SIP call") {
+            if (ringing) {
+                /* Incoming SIP and cellular calls alike: show the call screen on top when the
+                   phone is locked or the app is in the background. */
                 try { builder.setFullScreenIntent(openPending, true) } catch (_: Exception) { }
             }
             builder.addAction(Notification.Action.Builder(android.R.drawable.stat_sys_phone_call, if (a?.muted == true) "Unmute" else "Mute", callPendingIntent(ctx, "callerx.call.mute", 11)).build())
@@ -3665,8 +3685,9 @@ object SipEngine {
         } catch (_: Throwable) { }
     }
 
-    fun cancelCallNotification() {
-        try { appContext?.getSystemService(NotificationManager::class.java)?.cancel(4711) } catch (_: Exception) { }
+    fun cancelCallNotification(fallbackContext: Context? = null) {
+        val ctx = appContext ?: fallbackContext ?: CallBridge.activity?.applicationContext ?: return
+        try { ctx.getSystemService(NotificationManager::class.java)?.cancel(4711) } catch (_: Exception) { }
     }
 }
 
@@ -6055,7 +6076,7 @@ private fun CallerXApp(activity: MainActivity) {
 
     // search is debounced so typing never drops frames
     var debouncedQuery by remember { mutableStateOf("") }
-    LaunchedEffect(query) { if (query.isBlank()) debouncedQuery = "" else { delay(120); debouncedQuery = query } }
+    LaunchedEffect(query) { if (query.isBlank()) debouncedQuery = "" else { delay(60); debouncedQuery = query } }
 
     LaunchedEffect(activity.resumeTick) {
         dark = prefs.getBoolean("dark", false)
@@ -6488,6 +6509,10 @@ private fun CallerXApp(activity: MainActivity) {
                 bottomBar = { }
             ) { padding ->
                 Column(Modifier.fillMaxSize().padding(padding)) {
+                    /* v1.5.92 — a call that is still running must stay visible after the user
+                       presses back. This strip sits in the layout (not as an overlay: an
+                       AndroidView is drawn above Compose overlays) right above the HTML home. */
+                    if (liveCall) LiveCallBar(activity, dark) { screen = "call" }
                     /* The designer's HTML home stays MOUNTED the whole time: leaving the Calls tab
                        only covers it, so coming back is instant - no WebView re-attach and no
                        white repaint. The tab body is a plain `when` now: the old Crossfade
@@ -7161,9 +7186,80 @@ private fun CallerXApp(activity: MainActivity) {
                 onBackspace = { pinInput = pinInput.dropLast(1) }
             )
         }
+
+            /* v1.5.92 — same "call is running" strip on every screen that is not the call
+               screen and not the WebView home (which has its own copy inside its column). */
+            if (liveCall && screen != "call" && screen != "home") {
+                Box(Modifier.fillMaxWidth().align(Alignment.TopCenter)) {
+                    LiveCallBar(activity, dark) { screen = "call" }
+                }
+            }
             }
       }
 }
+}
+
+/* ---------------------------------------------------------------------------
+   v1.5.92 — "a call is running" strip. Shown on every screen except the call
+   screen, for SIP and cellular calls alike, so pressing back never hides the
+   fact that the line is still busy. One tap goes straight back to the call.
+   --------------------------------------------------------------------------- */
+@Composable
+private fun LiveCallBar(activity: MainActivity, dark: Boolean, onOpen: () -> Unit) {
+    val cell = TelecomCallBridge.currentCall != null
+    val number = if (cell) TelecomCallBridge.remoteNumber else activity.activeNumber
+    val name = if (cell) {
+        try { activity.contactNameForNumber(number) } catch (_: Throwable) { "" }
+    } else activity.activeCallName
+    val stateText = if (cell) TelecomCallBridge.state else activity.callState
+    val started = if (cell) TelecomCallBridge.callStartedAt else activity.callStartedAt
+    val connected = if (cell) TelecomCallBridge.callConnected else activity.callConnected
+    var now by remember { mutableStateOf(System.currentTimeMillis()) }
+    LaunchedEffect(Unit) { while (true) { delay(500); now = System.currentTimeMillis() } }
+    val secs = if (connected && started > 0L) ((now - started) / 1000).coerceAtLeast(0) else -1L
+    val timer = if (secs >= 0) String.format(" %02d:%02d", secs / 60, secs % 60) else ""
+    val incoming = stateText.startsWith("Incoming")
+    val green = Color(0xFF10B981)
+    Surface(
+        color = green.copy(alpha = if (dark) 0.22f else 0.14f),
+        modifier = Modifier.fillMaxWidth().clickable { onOpen() }
+    ) {
+        Row(
+            Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 7.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Box(Modifier.size(8.dp).clip(CircleShape).background(green))
+            Column(Modifier.weight(1f)) {
+                Text(
+                    if (incoming) lx("Incoming call · tap to open", "ইনকামিং কল · খুলতে ট্যাপ করুন")
+                    else lx("Call in progress$timer", "কল চলছে$timer"),
+                    color = MaterialTheme.colorScheme.onSurface,
+                    fontSize = 12.sp, fontWeight = FontWeight.Bold, maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Text(
+                    when {
+                        name.isNotBlank() && number.isNotBlank() && name != number -> "$name · $number"
+                        name.isNotBlank() -> name
+                        number.isNotBlank() -> number
+                        else -> if (cell) lx("Phone call", "ফোন কল") else lx("SIP call", "SIP কল")
+                    },
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis
+                )
+            }
+            Text(
+                lx("Return", "ফিরুন"),
+                color = Color(0xFF047857),
+                fontSize = 11.5.sp, fontWeight = FontWeight.Bold,
+                modifier = Modifier
+                    .clip(RoundedCornerShape(999.dp))
+                    .background(Color.White.copy(alpha = 0.55f))
+                    .padding(horizontal = 10.dp, vertical = 4.dp)
+            )
+        }
+    }
 }
 
 /* ---------------------------------------------------------------------------
@@ -8691,7 +8787,7 @@ private fun CallSheetDialog(
         if (closing) return
         closing = true
         sheetScope.launch {
-            dragOffset.animateTo(slideOutDistancePx, tween(durationMillis = 200))
+            dragOffset.animateTo(slideOutDistancePx, tween(durationMillis = 120))
             onDismiss()
         }
     }
@@ -9243,7 +9339,7 @@ private fun NativeCallScreen(
             else -> Color(0xFF38BDF8).copy(alpha = 0.14f)
         }
     }
-    val mesh2 by animateColorAsState(mesh2Target, tween(600), label = "mesh2")
+    val mesh2 by animateColorAsState(mesh2Target, tween(320), label = "mesh2")
     val orbRingBase = when {
         callPhase == "incoming" -> Color(0xFF10B981).copy(alpha = 0.30f)
         callPhase == "hold" -> Color(0xFFF59E0B).copy(alpha = 0.35f)
@@ -9830,7 +9926,7 @@ private fun NativeCallScreen(
                 }
 
                 /* 7-bar Live Mini Waveform underneath Orb (fixed height slot + GPU scaleY so zero layout jitter) */
-                val waveAlpha by animateFloatAsState(if (!expanded && !incoming) 1f else 0f, tween(200), label = "waveAlpha")
+                val waveAlpha by animateFloatAsState(if (!expanded && !incoming) 1f else 0f, tween(120), label = "waveAlpha")
                 Row(
                     Modifier
                         .padding(top = 8.dp)
@@ -9974,8 +10070,8 @@ private fun NativeCallScreen(
                         /* Expandable Drawer Area */
                         AnimatedVisibility(
                             visible = expanded,
-                            enter = expandVertically(tween(240, easing = FastOutSlowInEasing)) + fadeIn(tween(200)),
-                            exit = shrinkVertically(tween(200, easing = FastOutSlowInEasing)) + fadeOut(tween(160))
+                            enter = expandVertically(tween(130, easing = FastOutSlowInEasing)) + fadeIn(tween(110)),
+                            exit = shrinkVertically(tween(110, easing = FastOutSlowInEasing)) + fadeOut(tween(90))
                         ) {
                             Column(
                                 Modifier
@@ -10621,8 +10717,8 @@ private fun NativeCallScreen(
         /* Floating Live Telemetry Popover */
         AnimatedVisibility(
             visible = telemetryOpen,
-            enter = fadeIn(tween(200)) + expandVertically(tween(220)),
-            exit = fadeOut(tween(160)) + shrinkVertically(tween(180)),
+            enter = fadeIn(tween(110)) + expandVertically(tween(120)),
+            exit = fadeOut(tween(90)) + shrinkVertically(tween(100)),
             modifier = Modifier
                 .statusBarsPadding()
                 .padding(top = 60.dp, start = 18.dp, end = 18.dp)
@@ -10666,8 +10762,8 @@ private fun NativeCallScreen(
         /* Subtle Floating Toast */
         AnimatedVisibility(
             visible = toastMsg.isNotBlank(),
-            enter = fadeIn(tween(200)),
-            exit = fadeOut(tween(200)),
+            enter = fadeIn(tween(110)),
+            exit = fadeOut(tween(110)),
             modifier = Modifier
                 .statusBarsPadding()
                 .padding(top = 92.dp, start = 20.dp, end = 20.dp)
@@ -13888,7 +13984,7 @@ private fun DialKey(
 ) {
     val interaction = remember { MutableInteractionSource() }
     val pressed by interaction.collectIsPressedAsState()
-    val scale by animateFloatAsState(if (pressed) 0.93f else 1f, tween(80), label = "keyScale")
+    val scale by animateFloatAsState(if (pressed) 0.93f else 1f, tween(55), label = "keyScale")
     val latestTap by rememberUpdatedState(onDigitTap)
     val latestLongPress by rememberUpdatedState(onDigitLongPress)
     val activeBg = if (pressed) {
