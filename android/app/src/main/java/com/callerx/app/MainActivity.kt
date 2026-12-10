@@ -2453,24 +2453,13 @@ object SipEngine {
         val ctx = appContext ?: return
         stopIncomingRingtone()
         try {
-            val contactUri = ContactStyleStore.contactRingtoneUri(ctx, incomingCallerNumber)
-            val accountUri = ContactStyleStore.accountRingtoneUri(ctx, incomingAccountKey)
-            val globalUri = ctx.getSharedPreferences("callerx", Context.MODE_PRIVATE).getString("setting:ringtone", "") ?: ""
-            val stored = contactUri.ifBlank { accountUri }.ifBlank { globalUri }
-            val uri = stored.takeIf { it.isNotBlank() }?.let { Uri.parse(it) }
-                ?: RingtoneManager.getDefaultUri(RingtoneManager.TYPE_RINGTONE)
-            val rt = RingtoneManager.getRingtone(ctx, uri) ?: return
-            rt.audioAttributes = AudioAttributes.Builder()
-                .setUsage(AudioAttributes.USAGE_NOTIFICATION_RINGTONE)
-                .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
-                .build()
-            if (Build.VERSION.SDK_INT >= 28) rt.isLooping = true
-            /* Settings → Audio: ringtone volume, and silence while on another call. */
-            val stored2 = ctx.getSharedPreferences("callerx", Context.MODE_PRIVATE)
-            val louder = stored2.getBoolean("setting:ringLouder", false)
-            try { rt.volume = if (louder) 1f else 0.6f } catch (_: Exception) { }
-            val silentDuringCall = stored2.getBoolean("setting:silentDuringCall", false) && callActive
-            if (!silentDuringCall) { rt.play(); incomingRingtone = rt }
+            /* v1.5.91: the ringtone itself (and its volume) comes from one place so a SIP call
+               rings exactly like a SIM call - see CallerXRingtone. */
+            val prefsNow = CallerXRingtone.prefs(ctx)
+            val silentDuringCall = prefsNow.getBoolean("setting:silentDuringCall", false) && callActive
+            if (silentDuringCall) return
+            val uri = CallerXRingtone.uri(ctx, incomingCallerNumber, incomingAccountKey)
+            incomingRingtone = CallerXRingtone.start(ctx, uri)
         } catch (_: Exception) { }
     }
 
@@ -2694,8 +2683,14 @@ object SipEngine {
         val clean = number.trim().replace(" ", "").replace("-", "")
         if (clean.isEmpty()) { a?.errorMessage = "Enter a number for the second call."; return false }
         return try {
-            c.calls.firstOrNull { it.state == Call.State.StreamsRunning }?.let { running ->
-                try { running.pause() } catch (_: Exception) { }
+            /* The running call is parked while the second one dials; every failure path below
+               resumes it, otherwise "Add call" would leave the first call stuck on hold. */
+            val parked = c.calls.firstOrNull { it.state == Call.State.StreamsRunning }
+            parked?.let { running -> try { running.pause() } catch (_: Exception) { } }
+            fun fail(msg: String): Boolean {
+                try { parked?.resume() } catch (_: Exception) { }
+                a?.errorMessage = msg
+                return false
             }
             /* `accountIndex` is the line the user picked in the Add-call panel. Without a choice
                (-1) the second leg goes out on the SAME account as the call that is already up:
@@ -2713,7 +2708,7 @@ object SipEngine {
             } catch (_: Exception) { null } ?: c.defaultAccount
             val domain = accountForSecond?.params?.identityAddress?.domain.orEmpty()
             val target = if (clean.startsWith("sip:") || clean.contains("@")) clean else "sip:$clean@$domain"
-            val address = c.interpretUrl(target) ?: run { a?.errorMessage = "“$number” is not a valid SIP address."; return false }
+            val address = c.interpretUrl(target) ?: return fail("“$number” is not a valid SIP address.")
             val call = try {
                 val params = c.createCallParams(null)
                 if (params != null && accountForSecond != null) {
@@ -2721,13 +2716,17 @@ object SipEngine {
                     c.inviteAddressWithParams(address, params)
                 } else c.inviteAddress(address)
             } catch (_: Throwable) { c.inviteAddress(address) }
-                ?: run { a?.errorMessage = "The second call could not be started."; return false }
+                ?: return fail("The second call could not be started.")
             activeCall = call
             lastCallState = "Calling…"
             a?.callState = lastCallState
             refreshCallMirror()
             true
-        } catch (e: Exception) { a?.errorMessage = "Second call failed: ${e.message}"; false }
+        } catch (e: Exception) {
+            try { c.calls.firstOrNull { it.state == Call.State.Paused }?.resume() } catch (_: Exception) { }
+            a?.errorMessage = "Second call failed: ${e.message}"
+            false
+        }
     }
 
     fun swapCalls(): Boolean {
@@ -3335,7 +3334,11 @@ object SipEngine {
         val clean = target.trim()
         if (clean.isEmpty()) return null
         if (clean.startsWith("sip:") || clean.startsWith("sips:") || clean.contains("@")) return try { c.interpretUrl(clean) } catch (_: Exception) { null }
-        val domain = c.defaultAccount?.params?.identityAddress?.domain.orEmpty()
+        /* Prefer the domain of the account this call actually runs on (a number typed without
+           a domain must not be sent to a different provider's domain). */
+        val domain = activeAccountKey.substringAfter('@', "").ifBlank {
+            c.defaultAccount?.params?.identityAddress?.domain.orEmpty()
+        }
         if (domain.isBlank()) return null
         return try { c.interpretUrl("sip:$clean@$domain") } catch (_: Exception) { null }
     }
@@ -4243,7 +4246,8 @@ class MainActivity : FragmentActivity() {
 
     fun ringtoneLabel(): String {
         val stored = callerxPrefs().getString("setting:ringtone", "") ?: ""
-        if (stored.isBlank()) return "Phone default"
+        /* v1.5.91: the same ringtone rings for SIP and SIM, so say so instead of "Phone default". */
+        if (stored.isBlank()) return lx("Phone default · SIP & SIM", "ফোনের ডিফল্ট · SIP ও SIM")
         return try {
             RingtoneManager.getRingtone(this, Uri.parse(stored))?.getTitle(this) ?: "Custom ringtone"
         } catch (_: Exception) { "Custom ringtone" }
@@ -5142,6 +5146,36 @@ class MainActivity : FragmentActivity() {
          1. plain placeCall()  -> works when CallerX holds the dialer role
          2. ACTION_CALL with a SIM-choosing bundle -> works as the only/best dialer
          3. hand the dialled number to the system dialer (or the SIM chooser) -> always works  */
+    /** SIM slots that can place a call (Add-call panel). Falls back to the first SIM. */
+    fun activeSimSlots(): List<Int> {
+        val slots = try {
+            getSystemService(SubscriptionManager::class.java)?.activeSubscriptionInfoList.orEmpty()
+                .filter { it.simSlotIndex >= 0 }
+                .map { it.simSlotIndex }
+                .distinct()
+                .sorted()
+        } catch (_: Throwable) { emptyList() }
+        return slots.ifEmpty { listOf(0) }
+    }
+
+    /** The SIM the live cellular call is running on ("SIM 2" -> slot 1). */
+    fun currentSimSlot(): Int = try {
+        (TelecomCallBridge.source.substringAfter("SIM ", "").trim().toIntOrNull() ?: 1) - 1
+    } catch (_: Throwable) { 0 }
+
+    /**
+     * v1.5.91 — "Add call" on a cellular call. Telecom keeps the connected call and parks it
+     * on hold by itself while this second number dials, which is what makes Swap / Merge work
+     * afterwards. Nothing of the running call (timer, mute, speaker) is reset here.
+     */
+    fun startSecondCellCall(number: String, simSlot: Int): Boolean {
+        val cleaned = number.filter { it.isDigit() || it == '+' || it == '*' || it == '#' }
+        if (cleaned.isBlank()) { errorMessage = "Enter a number for the second call."; return false }
+        val ok = try { placeCellCall(cleaned, if (simSlot < 0) currentSimSlot() else simSlot) } catch (_: Throwable) { false }
+        if (!ok) errorMessage = "The second call could not be started."
+        return ok
+    }
+
     fun startCellCall(number: String, simSlot: Int) {
         activeCallSource = "SIM ${simSlot + 1}"
         val cleaned = number.filter { it.isDigit() || it == '+' || it == '*' || it == '#' }
@@ -9048,6 +9082,8 @@ private fun NativeCallScreen(
     var addNumber by remember { mutableStateOf("") }
     /* Which SIP account the "Add call" leg goes out on (-1 = the account of the live call). */
     var addLineIndex by remember { mutableStateOf(-1) }
+    /* v1.5.91: SIM slot for a second cellular call (defaults to the SIM of the live call). */
+    var addSimSlot by remember { mutableStateOf(-1) }
     var noteText by remember { mutableStateOf("") }
     var toastMsg by remember { mutableStateOf("") }
     var recSec by remember { mutableStateOf(0L) }
@@ -9634,7 +9670,10 @@ private fun NativeCallScreen(
                                         if (isCell) {
                                             val ok = TelecomCallBridge.mergeCalls()
                                             toastMsg = if (ok) lx("Calls merged", "কল মার্জ হয়েছে") else lx("Merge is not available on this call", "এই কলে মার্জ সম্ভব নয়")
-                                        } else activity.mergeSipCalls()
+                                        } else {
+                                            val ok = activity.mergeSipCalls()
+                                            toastMsg = if (ok) lx("Calls merged", "কল মার্জ হয়েছে") else lx("Merge needs two connected calls", "মার্জের জন্য দুটি সংযুক্ত কল দরকার")
+                                        }
                                     }
                                     .padding(horizontal = 8.dp, vertical = 2.dp)
                             )
@@ -9971,7 +10010,9 @@ private fun NativeCallScreen(
                                                 labelColor = textVar,
                                                 modifier = Modifier.weight(1f)
                                             ) {
-                                                if (!isCell) subPanel = "transfer" else toastMsg = lx("Transfer is for SIP calls", "ট্রান্সফার শুধু SIP কলের জন্য")
+                                                /* v1.5.91: the tile is no longer a dead end on a SIM call -
+                                                   the panel explains what Android does allow. */
+                                                subPanel = if (isCell) "transferSim" else "transfer"
                                             }
                                             SonicControlBtn(
                                                 icon = Icons.Filled.PersonAdd,
@@ -9982,7 +10023,9 @@ private fun NativeCallScreen(
                                                 labelColor = if (sipCalls.size > 1) accent else textVar,
                                                 modifier = Modifier.weight(1f)
                                             ) {
-                                                if (!isCell) subPanel = "addCall" else toastMsg = lx("Add call is for SIP calls", "দ্বিতীয় কল শুধু SIP কলে")
+                                                /* v1.5.91: "Add call" now works on a SIM call too - Android
+                                                   holds the running call and dials the second number. */
+                                                subPanel = if (isCell) "addCallSim" else "addCall"
                                             }
                                             SonicControlBtn(
                                                 icon = Icons.Filled.Dialpad,
@@ -10080,7 +10123,9 @@ private fun NativeCallScreen(
                                                 text = when (subPanel) {
                                                     "keypad" -> lx("In-Call Keypad", "ইন-কল কীপ্যাড")
                                                     "transfer" -> lx("Transfer Call", "কল ট্রান্সফার")
+                                                    "transferSim" -> lx("Transfer Call", "কল ট্রান্সফার")
                                                     "addCall" -> lx("Add Call", "কল যোগ করুন")
+                                                    "addCallSim" -> lx("Add Call", "কল যোগ করুন")
                                                     "audio" -> lx("Audio Output", "অডিও আউটপুট")
                                                     else -> lx("Quick Call Note", "দ্রুত কল নোট")
                                                 },
@@ -10205,12 +10250,92 @@ private fun NativeCallScreen(
                                                             toastMsg = lx("Transferring call…", "কল ট্রান্সফার হচ্ছে…")
                                                             transferNumber = ""
                                                             subPanel = null
+                                                        } else {
+                                                            toastMsg = lx("Transfer did not start — check Live SIP logs", "ট্রান্সফার শুরু হয়নি — লাইভ SIP লগ দেখুন")
                                                         }
                                                     },
                                                     colors = ButtonDefaults.buttonColors(containerColor = accent),
                                                     shape = RoundedCornerShape(14.dp),
                                                     modifier = Modifier.fillMaxWidth().height(42.dp)
                                                 ) { Text(lx("Transfer Now", "ট্রান্সফার করুন"), color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.Bold) }
+                                            }
+                                            "transferSim" -> {
+                                                /* A mobile (SIM) call cannot be handed to another number from
+                                                   an app: Android's telephony API has no transfer call for an
+                                                   InCallService. Say that plainly and offer the two things
+                                                   that DO work - a second call plus merge. */
+                                                Text(
+                                                    lx("Android does not allow an app to transfer a mobile call. Add a second call and merge them instead — everyone ends up in one conversation.",
+                                                       "অ্যান্ড্রয়েডে অ্যাপ থেকে মোবাইল (SIM) কল সরাসরি অন্য নম্বরে ট্রান্সফার করা যায় না। এর বদলে দ্বিতীয় কল যোগ করে মার্জ করুন — সবাই একসাথে কথা বলতে পারবেন।"),
+                                                    color = textVar, fontSize = 11.5.sp, lineHeight = 16.sp
+                                                )
+                                                Spacer(Modifier.height(8.dp))
+                                                Button(
+                                                    onClick = { subPanel = "addCallSim" },
+                                                    colors = ButtonDefaults.buttonColors(containerColor = accent),
+                                                    shape = RoundedCornerShape(14.dp),
+                                                    modifier = Modifier.fillMaxWidth().height(42.dp)
+                                                ) { Text(lx("Add a second call", "দ্বিতীয় কল যোগ করুন"), color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.Bold) }
+                                            }
+                                            "addCallSim" -> {
+                                                /* Second cellular call. Android puts the call that is already
+                                                   connected on hold by itself, then Swap / Merge become
+                                                   available on the call screen. */
+                                                val simSlots = remember(activity.accountsTick, subPanel) { activity.activeSimSlots() }
+                                                val currentSlot = remember(subPanel) { activity.currentSimSlot() }
+                                                if (simSlots.size > 1) {
+                                                    Text(
+                                                        lx("Call out on", "যে সিম দিয়ে কল"),
+                                                        color = textVar, fontSize = 11.sp, fontWeight = FontWeight.SemiBold,
+                                                        modifier = Modifier.padding(bottom = 6.dp)
+                                                    )
+                                                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                                        simSlots.forEach { slot ->
+                                                            val sel = (if (addSimSlot >= 0) addSimSlot else currentSlot) == slot
+                                                            Surface(
+                                                                onClick = { addSimSlot = slot },
+                                                                shape = RoundedCornerShape(50),
+                                                                color = if (sel) accent else surfaceBtn,
+                                                                border = BorderStroke(1.dp, if (sel) accent else outline)
+                                                            ) {
+                                                                Text(
+                                                                    lx("SIM ${slot + 1}", "সিম ${slot + 1}"),
+                                                                    color = if (sel) Color.White else textPrimary,
+                                                                    fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold,
+                                                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
+                                                                )
+                                                            }
+                                                        }
+                                                    }
+                                                    Spacer(Modifier.height(8.dp))
+                                                }
+                                                OutlinedTextField(
+                                                    value = addNumber,
+                                                    onValueChange = { addNumber = it.filter { c -> c.isDigit() || c == '+' || c == '*' || c == '#' } },
+                                                    singleLine = true,
+                                                    placeholder = { Text(lx("Number for the second call…", "দ্বিতীয় কলে যাকে কল করবেন…"), fontSize = 12.5.sp) },
+                                                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Phone),
+                                                    shape = RoundedCornerShape(14.dp),
+                                                    modifier = Modifier.fillMaxWidth()
+                                                )
+                                                Spacer(Modifier.height(8.dp))
+                                                Button(
+                                                    onClick = {
+                                                        val slot = if (addSimSlot >= 0) addSimSlot else currentSlot
+                                                        if (activity.startSecondCellCall(addNumber, slot)) {
+                                                            addNumber = ""
+                                                            addSimSlot = -1
+                                                            subPanel = null
+                                                            toastMsg = lx("Second call dialing — first call is on hold", "দ্বিতীয় কল যাচ্ছে — প্রথম কল হোল্ডে আছে")
+                                                        } else {
+                                                            toastMsg = lx("Could not start the second call", "দ্বিতীয় কল শুরু করা যায়নি")
+                                                        }
+                                                    },
+                                                    enabled = addNumber.isNotBlank(),
+                                                    colors = ButtonDefaults.buttonColors(containerColor = accent),
+                                                    shape = RoundedCornerShape(14.dp),
+                                                    modifier = Modifier.fillMaxWidth().height(42.dp)
+                                                ) { Text(lx("Call 2nd Line", "২য় লাইন কল করুন"), color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.Bold) }
                                             }
                                             "addCall" -> {
                                                 /* The line the second call goes out on: it defaults to the
@@ -10275,6 +10400,8 @@ private fun NativeCallScreen(
                                                             addNumber = ""
                                                             subPanel = null
                                                             toastMsg = lx("2nd line dialing…", "২য় লাইন ডায়াল হচ্ছে…")
+                                                        } else {
+                                                            toastMsg = lx("Could not start the second SIP call", "দ্বিতীয় SIP কল শুরু করা যায়নি")
                                                         }
                                                     },
                                                     enabled = addNumber.isNotBlank(),
@@ -10460,23 +10587,26 @@ private fun NativeCallScreen(
                                    drawer, so during a call there was no visible way to dial another
                                    number - which is exactly why "no option to make a call" showed up.
                                    It is now one of the three buttons that are always on screen. */
-                                if (!incoming && !isCell) {
+                                if (!incoming) {
+                                    /* v1.5.91: shown for cellular calls as well, so a second SIM call can
+                                       be dialled without digging through the drawer. */
+                                    val secondLineUp = sipCalls.size > 1 || (isCell && TelecomCallBridge.callCount > 1)
                                     Box(
                                         Modifier
                                             .size(56.dp)
                                             .clip(CircleShape)
-                                            .background(if (sipCalls.size > 1) accent else surfaceBtn)
-                                            .border(1.dp, if (sipCalls.size > 1) accent else outline, CircleShape)
+                                            .background(if (secondLineUp) accent else surfaceBtn)
+                                            .border(1.dp, if (secondLineUp) accent else outline, CircleShape)
                                             .clickable {
                                                 expanded = true
-                                                subPanel = "addCall"
+                                                subPanel = if (isCell) "addCallSim" else "addCall"
                                             },
                                         contentAlignment = Alignment.Center
                                     ) {
                                         Icon(
                                             Icons.Filled.PersonAdd,
                                             contentDescription = lx("Add call", "কল যোগ করুন"),
-                                            tint = if (sipCalls.size > 1) Color.White else textPrimary,
+                                            tint = if (secondLineUp) Color.White else textPrimary,
                                             modifier = Modifier.size(22.dp)
                                         )
                                     }
