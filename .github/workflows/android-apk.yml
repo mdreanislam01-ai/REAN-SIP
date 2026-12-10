@@ -116,11 +116,27 @@ jobs:
       - name: Publish installable APK download
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: callerx-v1.5.92
-          name: CallerX Android APK v1.5.92
+          tag_name: callerx-v1.5.93
+          name: CallerX Android APK v1.5.93
           target_commitish: ${{ github.sha }}
           body: |
             Installable CallerX Android APK.
+
+            v1.5.93 — outgoing calls on an IP-PBX / trunk (ICC) that answers "Not Acceptable Here":
+            - The automatic dial plan covers far more trunk formats now: as typed (01…), 880…,
+              +880…, 00 880…, the number without the leading 0, and 880 0… — so a panel that only
+              routes one of them is found without the user doing anything. Up to six formats are
+              tried, and the one that rings is remembered per account.
+            - New "Provider dial plan" setting in the SIP account form: pick once (as typed / 0 / 880 /
+              +880 / 00 880 / without the 0 / any custom prefix such as 9 or 001) and CallerX sends
+              exactly that — no more guessing, and it survives re-registration.
+            - 488 / 606 / 415 answers mean the trunk is refusing the media offer, not the digits, so
+              after the last number format CallerX retries once with a G.711-only audio profile
+              (no Opus/G.722/video) — what most cheap SBCs accept — and then restores the normal
+              codecs for the next call.
+            - The failure dialog now says which of the two it was, lists every format tried, names
+              the three things to ask the provider (number format, codec, caller ID) and points at
+              Settings → SIP Account → Provider dial plan and the shareable SIP trace.
 
             v1.5.92 — the call stays visible, and the whole app is faster:
             - Pressing back during a call no longer hides it: a green "Call in progress · 00:42"
