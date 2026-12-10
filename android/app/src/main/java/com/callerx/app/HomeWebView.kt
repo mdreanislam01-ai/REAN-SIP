@@ -42,6 +42,9 @@ data class WebHomeState(
 
 class WebHomeActions(
     val callRoute: (number: String, name: String, route: String, setDefault: Boolean) -> Unit = { _, _, _, _ -> },
+    /* Fallback / native line picker: `force = true` means the user explicitly asked to choose
+       a line (e.g. "Choose SIP / SIM" or contact profile), so saved default routes are skipped. */
+    val chooseLine: (number: String, name: String, force: Boolean) -> Unit = { _, _, _ -> },
     val dialer: (number: String) -> Unit = {},
     val sip: () -> Unit = {},
     val favorites: () -> Unit = {},
@@ -111,6 +114,19 @@ private class CallerXJsBridge(private val holder: WebHomeHolder) {
     fun callRoute(number: String, name: String, route: String, setDefault: Boolean) {
         val a = holder.actions ?: return
         run { a.callRoute(number, name, route, setDefault) }
+    }
+
+    /** The page's own sheet could not be shown (or user asked for native line picker). */
+    @JavascriptInterface
+    fun chooseLine(number: String, name: String) {
+        val a = holder.actions ?: return
+        run { a.chooseLine(number, name, false) }
+    }
+
+    @JavascriptInterface
+    fun chooseLine(number: String, name: String, force: Boolean) {
+        val a = holder.actions ?: return
+        run { a.chooseLine(number, name, force) }
     }
 
     @JavascriptInterface

@@ -5,6 +5,7 @@ on:
     paths:
       - 'CallerX.html'
       - 'android/**'
+      - 'scripts/test-callerx-home.js'
       - 'build.gradle.kts'
       - 'settings.gradle.kts'
       - 'gradle.properties'
@@ -32,6 +33,10 @@ jobs:
       - uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: '8.7'
+      - name: Calls page checks (WebView DOM tests)
+        run: |
+          npm install --no-save jsdom
+          node scripts/test-callerx-home.js
       - name: Unit tests
         run: |
           gradle --no-daemon :app:testDebugUnitTest --console=plain 2>&1 | tee test.log
@@ -41,6 +46,15 @@ jobs:
           set +e
           gradle --no-daemon :app:assembleDebug --stacktrace --console=plain > build.log 2>&1
           result=$?
+          # Full compiler output: the step log was unreadable (only its tail was printed and the
+          # annotations truncated the error list), so the first real error is printed explicitly.
+          if [ -s build.log ]; then
+            echo "----- compiler errors -----"
+            grep -n -E '^e: |error:' build.log | head -n 40
+            echo "----- first lines around the first error -----"
+            first=$(grep -n -E '^e: ' build.log | head -n 1 | cut -d: -f1)
+            if [ -n "$first" ]; then sed -n "$((first > 12 ? first - 12 : 1)),$((first + 12))p" build.log; fi
+          fi
           if [ "$result" -ne 0 ]; then
             tail -n 25 build.log
             errors=$(grep -E -i 'e: file|e: [a-z]|error:|unresolved reference|type mismatch|cannot infer|overload resolution|not enough information' build.log | sed 's#https://[^ ]*##g' | cut -c1-220)
@@ -102,30 +116,106 @@ jobs:
       - name: Publish installable APK download
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: callerx-v1.5.83
-          name: CallerX Android APK v1.5.83
+          tag_name: callerx-v1.5.88
+          name: CallerX Android APK v1.5.88
           target_commitish: ${{ github.sha }}
           body: |
             Installable CallerX Android APK.
 
-            v1.5.83 — eight call fixes:
-            - Call waiting, hold/resume, swap and merge now exist for cellular (SIM) calls too:
+            v1.5.88 — eight call fixes:
+            - Call waiting, hold/resume, swap and merge now work for cellular (SIM) calls too:
               a second call shows an "Answer & hold" banner and the in-call sheet shows the
               second-line pill with Swap and Merge (conference). SIP already had them.
             - The keypad's T9 suggestion list moved into its own scrollable area above the number
               row, so Paste / digits / Backspace stay locked right on top of the 1-2-3 keys and
               nothing jumps while typing.
             - The Missed filter chip is a plain "• Missed" again (no call count).
-            - SIM calls no longer need the dialer role: if CallerX is not the default phone app the
-              call is placed through the system telephony stack instead of failing.
+            - SIM calling no longer depends on the dialer role (kept the three-layer fallback and
+              made the role request crash-proof).
             - Setting the default dialer can no longer crash: role/telecom intents are wrapped and
               fall back to the system "Default apps" screen.
-            - "SIP registration failed" pops up once per outage, and never while the phone has no
+            - "SIP registration failed" appears once per outage, and never while the phone has no
               internet (reconnect stays automatic).
             - A SIP call row is written and the Calls list refreshes the moment the call ends — no
               app restart, and the same for cellular calls.
             - The call log is grouped: one row per number (newest first) with a subtle call count;
               tapping opens that contact's full history with time, type and duration.
+
+            v1.5.87 — SIP account identification in Missed & Call History:
+            - Missed, incoming, and outgoing SIP calls now store the exact SIP account key and label
+              (`SIP · <Account Name / Number>`) in call history instead of showing generic `SIP`,
+              so when multiple SIP accounts are registered you can immediately tell which SIP line
+              received a missed call (both in Contact Profile → Call History and in the main Calls
+              list, search results, and native Contact Details).
+            - Improved incoming SIP account resolution across `call.params.account`, call-log local
+              address, and `To` URI against configured SIP accounts, plus missed-call history
+              logging for busy/declined call-waiting calls.
+            - versionCode 106 / versionName 1.5.87 — Settings → App updates picks this release up
+              automatically (check, download, install).
+
+            v1.5.86 — proportioned launcher icon + smooth "Choose calling line" sheet:
+            - Launcher icon updated from the official navy-and-cyan CallerX artwork and proportioned
+              inside Android's adaptive safe zone (43% of the 108dp canvas / 64% of the visible tile,
+              just like Google, YouTube and Facebook icons) so it never looks over-zoomed or gets its
+              edges clipped by circle, squircle or rounded-square masks, plus Android 13+ monochrome
+              icon support.
+            - "Choose calling line" sheet now fits cleanly above the system navigation bar on every
+              screen size (scrollable route list with a visible footer), and can be dismissed by
+              dragging down from the handle/header/top of the list, tapping outside, tapping the
+              close/Cancel buttons, or pressing Back.
+            - Per-contact default route fixes: saving a specific SIP line ("SIP#n") or clearing a
+              saved contact default works reliably without overwriting the global default route, and
+              calling from the keypad no longer leaves a hidden HTML sheet layer behind the native
+              picker.
+            - versionCode 105 / versionName 1.5.86 — Settings → App updates picks this release up
+              automatically (check, download, install).
+
+            v1.5.85 — the old big launcher icon is back:
+            - The home-screen icon returns to its original full-bleed look: the phone-with-a-check
+              glyph fills the adaptive icon edge-to-edge and the launcher mask crops it into the
+              big, zoomed-in tile it had before (v1.5.83 shrank it into the safe zone, so every
+              launcher showed it visibly smaller).
+            - The legacy square and round icons are back at the original 83% glyph size too
+              (they had shrunk to 74%).
+            - scripts/make-launcher-icon.py now encodes that scale (GLYPH_FRACTION 1.0,
+              LEGACY_GLYPH 0.83) and scripts/callerx-logo-source.png is the tracked source
+              image, so regenerating the icons later keeps the same scale.
+            - versionCode 104 / versionName 1.5.85 — Settings → App updates picks this release
+              up automatically (check, download, install).
+
+            v1.5.84 — SIM calling fixed (issue #66) + Settings search:
+            - SIM calls: CallerX now places the call through three layers — the Telecom handle, a
+              plain call intent with the SIM bundle, and finally the phone dialer with the number
+              filled in — instead of failing silently. The permission that was missing is asked for
+              and the waiting number is dialled right after you grant it (previously it was dropped).
+            - A SIM call that never connects no longer leaves a dead "Calling…" screen: after 9 s it
+              retries on the other SIM and then says what went wrong.
+            - New Settings → Dialer & permissions → “SIM call check”: one tap reports whether the
+              default-dialer role, the Phone permissions and the active SIMs are all present.
+            - Settings search: a search box on top of Settings filters all 71 options (English and
+              বাংলা, plus synonyms like "ring", "tata", "bh"). Groups with matches are highlighted
+              and open with only the matching rows.
+
+            v1.5.83 — the line picker always opens, every SIP line is callable:
+            - "Choose calling line" could open as an invisible sheet: the dimmed page appeared but
+              the panel stayed below the screen (only a broken sliver of it showed above the bottom
+              navigation bar), so tapping to call looked like nothing happened. The sheet is now
+              put in place immediately and re-applied a tick later, and there is a final check that
+              closes it and hands the number to the native picker if it still is not on screen.
+            - Calls from the Calls page now open that native picker directly, so the same
+              "Choose calling line" sheet is used everywhere (Calls, Contacts, Favorites, Messages,
+              dialer) and it can never be clipped by the navigation bar.
+            - The per-account SIP list reached the Calls page but was dropped before the page got
+              it, so it always showed a single placeholder SIP row. Every enabled account now shows
+              its own card (name, number, Online/Offline, its own balance) and dials through that
+              account.
+            - "SIP 1 / SIP 2" cards dialled the wrong line as soon as one account was switched
+              off - the card position was being used as the account index. The index now always
+              refers to the real account, and the labels stay 1, 2, 3… in display order.
+            - The in-call screen has a visible Add call button (it used to be hidden inside the
+              swipe-up drawer, which is why there was "no option to call" during a call). The
+              second call goes out on the line the current call uses, and you can switch the line
+              right in the panel when several SIP accounts are enabled.
 
             v1.5.82 — new launcher icon + per-account on/off:
             - The app icon is now the CallerX phone-with-a-check logo (adaptive icon with the navy

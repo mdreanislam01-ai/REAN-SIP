@@ -127,4 +127,22 @@ class NumberRulesTest {
         assertNull(extractBalanceFromJson("""[{"type":"CREDIT","amount":10.00,"description":"Online recharge via SSLCommerz"}]""", "৳"))
         assertEquals("৳3.45", extractBalanceFromText("Balance: ৳3.45\nPayments\n04/12/2026\nCREDIT\n৳10.00\nOnline recharge via SSLCommerz"))
     }
+
+    @Test
+    fun buildSipLogSourceLabel_identifiesSpecificSipAccountAndPreservesSipFilterCompatibility() {
+        assertEquals("SIP · Brilliant", buildSipLogSourceLabel("Brilliant", "09638123456", "09638123456@sip.brilliant.com.bd"))
+        assertEquals("SIP · Amber IT", buildSipLogSourceLabel("", "Amber IT", "09611123456@amberit.com.bd"))
+        assertEquals("SIP · 09638123456", buildSipLogSourceLabel("", "", "09638123456@sip.brilliant.com.bd"))
+        assertEquals("SIP", buildSipLogSourceLabel("", "", ""))
+
+        val now = 1_733_097_600_000L
+        val calls = listOf(
+            Person("Rahim", "01711111111", "R", ts = now - 1000L, dur = 0L, source = "SIP · Brilliant", callType = 3),
+            Person("Karim", "01822222222", "K", ts = now - 2000L, dur = 60L, source = "SIP · Amber IT", callType = 1)
+        )
+        val stats = computeCallAnalytics(calls, now)
+        assertEquals(2, stats.sipCalls)
+        assertEquals(0, stats.simCalls)
+        assertEquals(1, stats.missedCalls)
+    }
 }
