@@ -116,11 +116,24 @@ jobs:
       - name: Publish installable APK download
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: callerx-v1.5.89
-          name: CallerX Android APK v1.5.89
+          tag_name: callerx-v1.5.90
+          name: CallerX Android APK v1.5.90
           target_commitish: ${{ github.sha }}
           body: |
             Installable CallerX Android APK.
+
+            v1.5.90 — outgoing SIP calls on provider trunks (ICC / IP-PBX panels):
+            - The INVITE is now always bound to the account of the line you dial from, so a
+              second account or a proxy-only account can no longer swallow the call.
+            - Automatic dial plan: if the provider rejects the number format, CallerX retries the
+              same call with the other formats a panel may route (as typed, 880…, 0…, 00…, no +)
+              instead of ending on "call failed". The format that actually rings is remembered
+              per account, so later calls go out on the first attempt.
+            - When the account registers through a proxy/server that differs from its domain, the
+              request URI is also sent to that host.
+            - A rejected attempt no longer leaves a fake "call" row in the history, and the failure
+              now names the provider's reason plus every format tried (details in Settings → Live
+              SIP logs) so the exact dial plan can be fixed with the provider.
 
             v1.5.89 — the in-call speaker button switches in one tap:
             - Tapping the round speaker button during a call now turns the loudspeaker on, and
