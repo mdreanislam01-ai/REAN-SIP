@@ -116,11 +116,26 @@ jobs:
       - name: Publish installable APK download
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: callerx-v1.5.94
-          name: CallerX Android APK v1.5.94
+          tag_name: callerx-v1.5.95
+          name: CallerX Android APK v1.5.95
           target_commitish: ${{ github.sha }}
           body: |
             Installable CallerX Android APK.
+
+            v1.5.95 — SIP calls repair their own audio (no more "one side cannot hear"):
+            - A watchdog now watches the live RTP in both directions during a SIP call. If one
+              direction dries up (they cannot hear you, or you cannot hear them) it repairs the
+              call step by step while you are still on it: re-apply the audio route and make sure
+              the microphone is open, then rebuild the audio stream, then re-negotiate the media
+              session (reINVITE) so the RTP binds to the current network again.
+            - Wi-Fi ↔ mobile-data handover in the middle of a call now re-binds the media instead of
+              leaving one direction dead until the call is redialled.
+            - Audio focus is taken back when another app grabs it (a video, a game, a notification),
+              which used to leave the call silent.
+            - New switch: Settings → Audio → "Auto-repair call audio" (on by default). The manual
+              "Restart call audio" button in the in-call audio sheet is still there.
+            - Everything is written to Settings → Live SIP logs (domain "audio"), so a report can be
+              shared with the provider if a network keeps dropping RTP.
 
             v1.5.94 — outgoing calls default to +880 so a SIP trunk/panel just works:
             - The automatic dial plan now sends the Bangladeshi E.164 form FIRST (+880171… / +8801…),

@@ -872,12 +872,17 @@ object SipEngine {
             transportOverride.clear()
             transportTries.clear()
             transportLastSwitch.clear()
-            if (callActive) refreshPending = true else scheduleRefresh(800)
+            if (callActive) {
+                refreshPending = true
+                /* v1.5.95: a handover used to leave one audio direction dead. Re-bind the media
+                   to the new network instead of waiting for the next redial. */
+                refreshCallMedia("the network changed")
+            } else scheduleRefresh(800)
         }
         override fun onCapabilitiesChanged(network: Network, caps: android.net.NetworkCapabilities) {
             /* Handover between Wi-Fi and mobile data (same network object, new capabilities).
                Never touch SIP while a call is running; otherwise re-register quietly. */
-            if (!callActive) scheduleRefresh(1500)
+            if (!callActive) scheduleRefresh(1500) else refreshCallMedia("the network capabilities changed")
             if (!caps.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_INTERNET)) {
                 lastRegistrationMessage = "Waiting for internet…"
             }
@@ -895,7 +900,13 @@ object SipEngine {
         } catch (_: Throwable) { true }
     }
 
-    private val audioFocusListener = AudioManager.OnAudioFocusChangeListener { }
+    /* Another app grabbing the audio focus (a video, a game, a notification sound) used to leave
+       the call silent for good. While a call is live the focus is asked for again. */
+    private val audioFocusListener = AudioManager.OnAudioFocusChangeListener { change ->
+        if (change == AudioManager.AUDIOFOCUS_LOSS || change == AudioManager.AUDIOFOCUS_LOSS_TRANSIENT) {
+            if (callActive) mainHandler.postDelayed({ if (callActive) try { acquireAudioFocus() } catch (_: Exception) { } }, 1500L)
+        }
+    }
 
     @Synchronized
     fun ensureStarted(context: Context) {
@@ -3047,6 +3058,120 @@ object SipEngine {
     private var lastJitterMsMirror = -1
     private var lastLossPctMirror = -1f
 
+    /* ---------- Call-audio self-repair (v1.5.95) ----------
+       A SIP call over mobile data can lose ONE direction: the phone still sends while nothing
+       arrives (NAT binding lost after a Wi-Fi/mobile handover, an audio track wedged by the
+       ROM, the provider answering from an address we can no longer reach). liblinphone reports
+       the live RTP bandwidth per direction, so a dead direction is visible within seconds.
+       The watchdog then does what a technician would: re-apply the route, rebuild the audio
+       stream (pause/resume) and finally ask for a fresh media session (reINVITE). */
+    private var audioDeadUpload = 0
+    private var audioDeadDownload = 0
+    private var audioRepairStage = 0
+    private var audioRepairAt = 0L
+    private var lastMediaRefreshAt = 0L
+
+    fun autoAudioRepairEnabled(): Boolean = try {
+        appContext?.getSharedPreferences("callerx", Context.MODE_PRIVATE)
+            ?.getBoolean("setting:autoAudioRepair", true) ?: true
+    } catch (_: Exception) { true }
+
+    private fun resetAudioWatchdog() {
+        audioDeadUpload = 0
+        audioDeadDownload = 0
+        audioRepairStage = 0
+        audioRepairAt = 0L
+    }
+
+    private fun noteAudioRepair(message: String, toast: Boolean) {
+        try { SipLogBuffer.append("WARN", "audio", message) } catch (_: Throwable) { }
+        if (!toast) return
+        val ctx = appContext ?: return
+        mainHandler.post {
+            try {
+                android.widget.Toast.makeText(ctx, lx("Restoring call audio…", "কল অডিও ঠিক করা হচ্ছে…"), android.widget.Toast.LENGTH_SHORT).show()
+            } catch (_: Throwable) { }
+        }
+    }
+
+    private fun checkCallAudioHealth(call: Call) {
+        if (!autoAudioRepairEnabled()) return
+        val started = callStartedAt.takeIf { it > 0L } ?: return
+        /* Give the stream a few seconds before judging it. */
+        if (System.currentTimeMillis() - started < 8000L) return
+        val stats = try { call.audioStats } catch (_: Exception) { null } ?: return
+        val up = try { stats.uploadBandwidth } catch (_: Exception) { -1f }
+        val down = try { stats.downloadBandwidth } catch (_: Exception) { -1f }
+        if (up < 0f && down < 0f) return
+        audioDeadUpload = if (up <= 0.01f) audioDeadUpload + 1 else 0
+        audioDeadDownload = if (down <= 0.01f) audioDeadDownload + 1 else 0
+        if (audioDeadUpload == 0 && audioDeadDownload == 0) { audioRepairStage = 0; return }
+        /* "One-way" means one direction flows while the other is dead. Both silent is just
+           silence (nobody talking), so it is only treated as a fault after a long time. */
+        val micMuted = try { core?.isMicEnabled == false } catch (_: Exception) { false } || muteWanted
+        val upDead = audioDeadUpload >= 5 && down > 0.01f && !micMuted
+        val downDead = audioDeadDownload >= 5 && up > 0.01f
+        val bothDead = audioDeadUpload >= 8 && audioDeadDownload >= 8 && !micMuted
+        if (!upDead && !downDead && !bothDead) return
+        val now = System.currentTimeMillis()
+        if (now - audioRepairAt < 20_000L) return
+        audioRepairAt = now
+        val direction = when {
+            bothDead -> "both directions are silent"
+            upDead -> "they cannot hear you"
+            else -> "you cannot hear them"
+        }
+        when (audioRepairStage) {
+            0 -> {
+                audioRepairStage = 1
+                resetCounters()
+                try { reapplyAudioRoute() } catch (_: Throwable) { }
+                try { if (!muteWanted) core?.isMicEnabled = true } catch (_: Throwable) { }
+                noteAudioRepair("audio stalled ($direction, up=$up down=$down) → re-applied the audio route and microphone", toast = true)
+            }
+            1 -> {
+                audioRepairStage = 2
+                resetCounters()
+                restartCallAudio()
+                noteAudioRepair("audio still stalled ($direction) → rebuilt the call audio stream", toast = false)
+            }
+            else -> {
+                audioRepairStage = 3
+                resetCounters()
+                val ok = updateCallParams(call) { true }
+                if (!ok) restartCallAudio()
+                noteAudioRepair("audio still stalled ($direction) → re-negotiated the media session (reINVITE)", toast = false)
+            }
+        }
+    }
+
+    /** Resets only the dead counters, so the next stage waits another ~6 s. */
+    private fun resetCounters() {
+        audioDeadUpload = 0
+        audioDeadDownload = 0
+    }
+
+    /**
+     * Wi-Fi ↔ mobile-data handover in the middle of a call: the media has to be re-bound to the
+     * new local address, otherwise one direction stays dead until the call is redialled.
+     */
+    private fun refreshCallMedia(reason: String) {
+        if (!callActive) return
+        val now = System.currentTimeMillis()
+        if (now - lastMediaRefreshAt < 15_000L) return
+        lastMediaRefreshAt = now
+        resetAudioWatchdog()
+        mainHandler.postDelayed({
+            try { reapplyAudioRoute() } catch (_: Throwable) { }
+            val call = liveCall() ?: return@postDelayed
+            try {
+                if (updateCallParams(call) { true }) {
+                    SipLogBuffer.append("INFO", "audio", "media re-negotiated after $reason")
+                }
+            } catch (_: Throwable) { }
+        }, 1200L)
+    }
+
     private val inCallSampler = object : Runnable {
         override fun run() {
             if (!callActive) {
@@ -3057,7 +3182,12 @@ object SipEngine {
                 val call = liveCall()
                 if (call != null) {
                     qualityMirror = try { call.currentQuality } catch (_: Exception) { -1f }
-                    if (call.state == Call.State.StreamsRunning) sampleStats(call)
+                    if (call.state == Call.State.StreamsRunning) {
+                        sampleStats(call)
+                        /* v1.5.95: a direction that stops flowing is repaired while the call
+                           is still up, instead of the user having to redial. */
+                        try { checkCallAudioHealth(call) } catch (_: Exception) { }
+                    }
                 } else {
                     qualityMirror = -1f
                 }
@@ -12889,6 +13019,14 @@ private fun SettingsScreen(
                         prefs.edit().putBoolean("setting:silentDuringCall", !prefs.getBoolean("setting:silentDuringCall", false)).apply()
                         activity.resumeTick++
                     })
+                    /* v1.5.95 — automatic one-way-audio repair. */
+                    SettingRow(Icons.Filled.AutoFixHigh, Palette[1], lx("Auto-repair call audio", "কল অডিও স্বয়ংক্রিয় মেরামত"),
+                        if (prefs.getBoolean("setting:autoAudioRepair", true)) lx("On · fixes one-way audio while the call is up", "চালু · কল চলাকালীন একমুখী অডিও নিজেই ঠিক করে")
+                        else lx("Off · only the manual restart in the call screen", "বন্ধ · শুধু কল স্ক্রিনের ম্যানুয়াল রিস্টার্ট"),
+                        onClick = {
+                            prefs.edit().putBoolean("setting:autoAudioRepair", !prefs.getBoolean("setting:autoAudioRepair", true)).apply()
+                            activity.resumeTick++
+                        })
                     SettingRow(Icons.Filled.Bedtime, Palette[5], lx("Quiet hours", "কোয়ায়েট আওয়ার"), if (prefs.getBoolean("setting:quietOn", false)) {
                         "${lx("On", "চালু")} · ${prefs.getInt("setting:quietStart", 22)}:00 – ${prefs.getInt("setting:quietEnd", 7)}:00"
                     } else lx("Off · calls always ring", "বন্ধ · সবসময় রিং হবে"), onClick = { showQuietHours = true })
@@ -13099,6 +13237,7 @@ internal val SettingsIndex: List<SettingsEntry> = listOf(
     SettingsEntry("audio", "Incoming vibration", "কল আসার ভাইব্রেশন", "vibrate vibration buzz haptic"),
     SettingsEntry("audio", "Keypad tones", "কীপ্যাড টোন", "dtmf tone beep keypad sound dial"),
     SettingsEntry("audio", "Louder ringtone", "উচ্চ শব্দে রিংটোন", "volume loud ring boost"),
+    SettingsEntry("audio", "Auto-repair call audio", "কল অডিও স্বয়ংক্রিয় মেরামত", "audio one way hear mute network repair auto"),
     SettingsEntry("audio", "Silent during active call", "কলের মাঝে নীরব", "silent quiet during call"),
     SettingsEntry("audio", "Quiet hours", "কোয়ায়েট আওয়ার", "quiet hours dnd do not disturb night sleep silent"),
     SettingsEntry("audio", "Allow Favorites during Quiet Hours", "কোয়ায়েট আওয়ারে প্রিয় কন্টাক্ট", "favorite star exception quiet hours"),
