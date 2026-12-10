@@ -288,6 +288,15 @@ class CallerXInCallService : InCallService() {
                     a.callStartedAt = 0L
                 }
                 ProximityScreenController.update(this, inActiveCall = false, speakerOn = false)
+                try {
+                    CallBridge.activity?.let { a ->
+                        /* The last cellular call is gone: clear the mirror so the "call is
+                           running" strip and the forced call screen stop immediately. A SIP
+                           call that is still up keeps its own state. */
+                        if (!SipEngine.callActive) a.callState = "Call ended"
+                    }
+                    SipEngine.cancelCallNotification(this)
+                } catch (_: Throwable) { }
                 /* The row for a finished cellular call must show up without a restart. */
                 CallBridge.activity?.let { a -> a.scheduleDataRefresh(300) }
             }
@@ -429,6 +438,19 @@ class CallerXInCallService : InCallService() {
                 Call.STATE_DISCONNECTED -> "Call ended"
                 else -> "Connecting…"
             }
+            /* v1.5.92: mirror the cellular call into the Activity fields the ongoing-call
+               notification reads, then post it - a SIM call now has the same notification as a
+               SIP call, with the number on it, so tapping it returns to the call screen. */
+            try {
+                CallBridge.activity?.let { a ->
+                    a.activeNumber = TelecomCallBridge.remoteNumber
+                    a.callState = TelecomCallBridge.state
+                    a.activeCallSource = TelecomCallBridge.source
+                }
+                if (st != Call.STATE_DISCONNECTED && st != Call.STATE_NEW && st != Call.STATE_SELECT_PHONE_ACCOUNT) {
+                    SipEngine.showCallNotification(this)
+                }
+            } catch (_: Throwable) { }
             syncProximity(call)
         } catch (_: Throwable) { }
     }
