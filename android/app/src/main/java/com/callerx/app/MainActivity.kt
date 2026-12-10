@@ -2525,6 +2525,16 @@ object SipEngine {
         } catch (_: Exception) { }
     }
 
+    /** Host part of a SIP address ("sip:user@host:port;transport=udp" -> "host"). */
+    private fun sipHostOf(addr: org.linphone.core.Address?): String {
+        val raw = try { addr?.asStringUriOnly().orEmpty() } catch (_: Throwable) { "" }
+        if (raw.isBlank()) return ""
+        var rest = raw.removePrefix("sip:").removePrefix("sips:")
+        rest = rest.substringBefore(';').substringBefore('?')
+        rest = rest.substringAfterLast('@')
+        return if (rest.contains(':')) rest.substringBeforeLast(':') else rest
+    }
+
     /** Readable message when every format was rejected: it names the reason and what to change. */
     private fun outgoingDialHelp(number: String, reason: String): String {
         val tried = dialCandidates.joinToString(", ").ifBlank { number }
@@ -2576,9 +2586,9 @@ object SipEngine {
                    its INVITE there: a request URI pointing at the bare domain can be dropped by
                    the panel while incoming calls (which arrive via the proxy) keep working. */
                 try {
-                    val serverHost = account?.params?.serverAddress?.host
-                    val identityDomain = account?.params?.identityAddress?.domain.orEmpty()
-                    if (!serverHost.isNullOrBlank() && serverHost != identityDomain && plan.isNotEmpty()) {
+                    val serverHost = sipHostOf(account?.params?.serverAddress)
+                    val identityDomain = try { account?.params?.identityAddress?.domain.orEmpty() } catch (_: Throwable) { "" }
+                    if (serverHost.isNotBlank() && serverHost != identityDomain && plan.isNotEmpty()) {
                         plan = (plan.take(2) + plan.map { "sip:$it@$serverHost" }).distinct()
                     }
                 } catch (_: Throwable) { }
