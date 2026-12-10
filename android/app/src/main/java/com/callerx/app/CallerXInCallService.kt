@@ -126,11 +126,11 @@ object TelecomCallBridge {
 
     internal fun syncCalls() {
         callCount = calls.size
-        heldExists = calls.any { telecomCallState(it) == Call.STATE_HOLD }
+        heldExists = calls.any { telecomCallState(it) == Call.STATE_HOLDING }
         val ringing = calls.count { telecomCallState(it) == Call.STATE_RINGING }
         val busy = calls.any { c ->
             val st = telecomCallState(c)
-            st == Call.STATE_ACTIVE || st == Call.STATE_HOLD
+            st == Call.STATE_ACTIVE || st == Call.STATE_HOLDING
         }
         waitingIncoming = ringing > 0 && busy
     }
@@ -139,7 +139,7 @@ object TelecomCallBridge {
     fun activeCall(): Call? = calls.firstOrNull { telecomCallState(it) == Call.STATE_ACTIVE }
 
     /** The call parked on hold (call 1 while call 2 is answered). */
-    fun heldCall(): Call? = calls.firstOrNull { telecomCallState(it) == Call.STATE_HOLD }
+    fun heldCall(): Call? = calls.firstOrNull { telecomCallState(it) == Call.STATE_HOLDING }
 
     /** A second incoming call while another one is connected (call waiting). */
     fun waitingCall(): Call? = calls.firstOrNull { telecomCallState(it) == Call.STATE_RINGING }
@@ -147,7 +147,7 @@ object TelecomCallBridge {
     /** True when a second line exists, so the sheet offers Swap / Merge. */
     fun hasSecondLine(): Boolean = calls.count {
         val st = telecomCallState(it)
-        st == Call.STATE_ACTIVE || st == Call.STATE_HOLD
+        st == Call.STATE_ACTIVE || st == Call.STATE_HOLDING
     } > 1
 
     /** Swap: park the connected call, resume the held one. */
@@ -168,7 +168,7 @@ object TelecomCallBridge {
         return try {
             val active = activeCall() ?: return false
             val other = calls.firstOrNull {
-                it !== active && (telecomCallState(it) == Call.STATE_HOLD || telecomCallState(it) == Call.STATE_ACTIVE)
+                it !== active && (telecomCallState(it) == Call.STATE_HOLDING || telecomCallState(it) == Call.STATE_ACTIVE)
             } ?: return false
             active.conference(other)
             try { state = "Conference" } catch (_: Throwable) { }
@@ -192,7 +192,7 @@ object TelecomCallBridge {
     fun declineWaiting(): Boolean {
         return try {
             val ringing = waitingCall() ?: return false
-            ringing.reject(false)
+            ringing.disconnect()   /* rejecting a ringing call == disconnecting it */
             waitingIncoming = false
             syncCalls()
             true
@@ -224,7 +224,7 @@ class CallerXInCallService : InCallService() {
             /* A second call must not reset the timer of the one already connected. */
             val firstCall = TelecomCallBridge.calls.count {
                 val st = telecomCallState(it)
-                st == Call.STATE_ACTIVE || st == Call.STATE_HOLD || st == Call.STATE_DIALING || st == Call.STATE_CONNECTING
+                st == Call.STATE_ACTIVE || st == Call.STATE_HOLDING || st == Call.STATE_DIALING || st == Call.STATE_CONNECTING
             } <= 1
             TelecomCallBridge.currentCall = call
             if (firstCall) {
@@ -265,7 +265,7 @@ class CallerXInCallService : InCallService() {
             TelecomCallBridge.untrack(call)
             val remaining = TelecomCallBridge.calls.firstOrNull {
                 val st = telecomCallState(it)
-                st == Call.STATE_ACTIVE || st == Call.STATE_HOLD || st == Call.STATE_DIALING ||
+                st == Call.STATE_ACTIVE || st == Call.STATE_HOLDING || st == Call.STATE_DIALING ||
                     st == Call.STATE_CONNECTING || st == Call.STATE_RINGING
             }
             if (remaining != null) {
@@ -307,7 +307,7 @@ class CallerXInCallService : InCallService() {
                call that is already connected — it only turns on the waiting banner. */
             val connected = TelecomCallBridge.calls.firstOrNull {
                 val st = telecomCallState(it)
-                (st == Call.STATE_ACTIVE || st == Call.STATE_HOLD) && it !== call
+                (st == Call.STATE_ACTIVE || st == Call.STATE_HOLDING) && it !== call
             }
             if (stNow == Call.STATE_RINGING && connected != null) {
                 TelecomCallBridge.waitingIncoming = true
