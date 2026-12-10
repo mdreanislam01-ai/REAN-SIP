@@ -102,11 +102,30 @@ jobs:
       - name: Publish installable APK download
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: callerx-v1.5.82
-          name: CallerX Android APK v1.5.82
+          tag_name: callerx-v1.5.83
+          name: CallerX Android APK v1.5.83
           target_commitish: ${{ github.sha }}
           body: |
             Installable CallerX Android APK.
+
+            v1.5.83 — eight call fixes:
+            - Call waiting, hold/resume, swap and merge now exist for cellular (SIM) calls too:
+              a second call shows an "Answer & hold" banner and the in-call sheet shows the
+              second-line pill with Swap and Merge (conference). SIP already had them.
+            - The keypad's T9 suggestion list moved into its own scrollable area above the number
+              row, so Paste / digits / Backspace stay locked right on top of the 1-2-3 keys and
+              nothing jumps while typing.
+            - The Missed filter chip is a plain "• Missed" again (no call count).
+            - SIM calls no longer need the dialer role: if CallerX is not the default phone app the
+              call is placed through the system telephony stack instead of failing.
+            - Setting the default dialer can no longer crash: role/telecom intents are wrapped and
+              fall back to the system "Default apps" screen.
+            - "SIP registration failed" pops up once per outage, and never while the phone has no
+              internet (reconnect stays automatic).
+            - A SIP call row is written and the Calls list refreshes the moment the call ends — no
+              app restart, and the same for cellular calls.
+            - The call log is grouped: one row per number (newest first) with a subtle call count;
+              tapping opens that contact's full history with time, type and duration.
 
             v1.5.82 — new launcher icon + per-account on/off:
             - The app icon is now the CallerX phone-with-a-check logo (adaptive icon with the navy

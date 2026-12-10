@@ -346,7 +346,7 @@
                 </button>
                 <button type="button" data-filter="missed" class="filter-chip flex items-center gap-1.5 px-3.5 py-1.5 rounded-full text-[12.5px] font-medium whitespace-nowrap transition-all bg-white dark:bg-[#151E32] text-slate-600 dark:text-slate-300 border border-slate-200 dark:border-slate-700/80 hover:bg-slate-50 dark:hover:bg-slate-800">
                     <span class="w-1.5 h-1.5 rounded-full bg-rose-500"></span>
-                    <span>Missed · 12</span>
+                    <span>Missed</span>
                 </button>
                 <button type="button" data-filter="received" class="filter-chip flex items-center gap-1.5 px-3.5 py-1.5 rounded-full text-[12.5px] font-medium whitespace-nowrap transition-all bg-white dark:bg-[#151E32] text-slate-600 dark:text-slate-300 border border-slate-200 dark:border-slate-700/80 hover:bg-slate-50 dark:hover:bg-slate-800">
                     <span class="w-1.5 h-1.5 rounded-full bg-emerald-500"></span>
@@ -1075,6 +1075,32 @@
         /* =========================================================
            RENDER CALL LOG LIST WITH SWIPE-TO-CALL & SWIPE-TO-DELETE
            ========================================================= */
+        /* One row per phone number (issue: grouped call log). The log array itself is
+           untouched, so the contact sheet still shows every individual call. */
+        function cxLogDigits(v) { return String(v == null ? '' : v).replace(/[^0-9]/g, ''); }
+        function cxLogKey(log) {
+            const c = getContactById(log.contactId);
+            let d = cxLogDigits((c && c.number) || (log && log.number) || '');
+            /* 880171… / +880171… / 0171… must land on the same row. */
+            if (d.length > 11 && d.indexOf('880') === 0) d = '0' + d.slice(3);
+            else if (d.length > 11 && d.indexOf('88') === 0) d = '0' + d.slice(2);
+            return d || String((log && log.contactId) || '');
+        }
+        function cxGroupLogsByNumber(list) {
+            const out = [], seen = {};
+            list.forEach(log => {
+                const key = cxLogKey(log);
+                if (seen[key] === undefined) {
+                    seen[key] = out.length;
+                    out.push({ key: key, log: log, contact: getContactById(log.contactId), count: 1 });
+                } else {
+                    out[seen[key]].count += 1;
+                }
+            });
+            return out;
+        }
+        window.cxGroupLogsByNumber = cxGroupLogsByNumber;
+
         function renderCallLogs() {
             const container = document.getElementById('call-log-container');
             const emptyState = document.getElementById('empty-state');
@@ -1097,8 +1123,10 @@
             const groups = (window.CX_GROUPS && window.CX_GROUPS.length) ? window.CX_GROUPS : ['TODAY', 'YESTERDAY'];
             let html = '';
 
+            const grouped = cxGroupLogsByNumber(filtered);
+
             groups.forEach(groupName => {
-                const items = filtered.filter(i => i.group === groupName);
+                const items = grouped.filter(g => (g.log.group || '') === groupName);
                 if (items.length === 0) return;
 
                 html += `
@@ -1107,11 +1135,12 @@
                             ${groupName}
                         </div>
                         <div class="divide-y divide-slate-100/90 dark:divide-slate-800/60">
-                            ${items.map(log => {
-                                const contact = getContactById(log.contactId);
+                            ${items.map(item => {
+                                const log = item.log;
+                                const contact = item.contact;
                                 const typeLabel = log.direction === 'outgoing' ? 'Outgoing' : (log.direction === 'missed' ? 'Missed' : 'Incoming');
                                 return `
-                                    <div class="swipe-row-wrapper" data-log-id="${log.id}" data-contact-id="${contact.id}">
+                                    <div class="swipe-row-wrapper" data-log-id="${log.id}" data-contact-id="${contact.id}" data-log-key="${item.key}">
                                         <!-- Swipe Background Actions -->
                                         <div class="absolute inset-0 flex items-center justify-between">
                                             <div class="swipe-bg-call flex items-center gap-2 pl-5 w-1/2 h-full">
@@ -1134,6 +1163,7 @@
                                                 <div class="min-w-0 flex-1 cursor-pointer" onclick="openContactProfile('${contact.id}')">
                                                     <div class="flex items-center gap-1.5">
                                                         <span class="text-[14.5px] font-semibold text-slate-900 dark:text-slate-100 truncate">${contact.name}</span>
+                                                        ${item.count > 1 ? `<span class="px-1.5 py-0.5 rounded-full text-[9.5px] font-bold bg-slate-100 dark:bg-slate-800 text-slate-500 dark:text-slate-400 flex-shrink-0 tabular-nums">${item.count}</span>` : ''}
                                                         ${contact.defaultRoute ? `<span class="px-1.5 py-0.5 rounded text-[9.5px] font-bold bg-blue-50 dark:bg-blue-500/20 text-[#2563EB] dark:text-blue-300 flex-shrink-0">${contact.defaultRoute}</span>` : ''}
                                                     </div>
                                                     <div class="flex items-center gap-1.5 mt-0.5 text-[12.5px] ${log.direction === 'missed' ? 'text-rose-500 dark:text-rose-400 font-medium' : 'text-slate-500 dark:text-slate-400'}">
@@ -1254,16 +1284,31 @@
             });
         }
 
+        /* A grouped row stands for every call with that number, so deleting the row
+           removes them all; Undo puts every one of them back in place. */
+        function cxRemoveLogGroup(logId) {
+            const index = callLogs.findIndex(l => String(l.id) === String(logId));
+            if (index === -1) return null;
+            const key = cxLogKey(callLogs[index]);
+            const removed = [];
+            for (let i = callLogs.length - 1; i >= 0; i--) {
+                if (cxLogKey(callLogs[i]) === key) removed.unshift({ item: callLogs[i], index: i });
+            }
+            /* from the end downwards, so the earlier indexes stay valid */
+            removed.slice().reverse().forEach(r => callLogs.splice(r.index, 1));
+            return { items: removed, key: key };
+        }
+        window.cxRemoveLogGroup = cxRemoveLogGroup;
+
         function deleteCallLog(logId) {
-            const index = callLogs.findIndex(l => l.id === logId);
-            if (index === -1) return;
-            const removed = callLogs.splice(index, 1)[0];
-            lastDeletedLog = { item: removed, index };
+            const batch = cxRemoveLogGroup(logId);
+            if (!batch) return;
+            lastDeletedLog = batch;
             renderCallLogs();
 
             showToast('Call log deleted', () => {
                 if (lastDeletedLog) {
-                    callLogs.splice(lastDeletedLog.index, 0, lastDeletedLog.item);
+                    lastDeletedLog.items.forEach(r => callLogs.splice(r.index, 0, r.item));
                     lastDeletedLog = null;
                     renderCallLogs();
                 }
@@ -1537,8 +1582,8 @@
                                 <div class="flex items-center gap-2.5">
                                     ${getDirectionIcon(h.direction)}
                                     <div>
-                                        <div class="text-[13px] font-semibold text-slate-800 dark:text-slate-100 tabular-nums">${h.group === 'TODAY' ? 'Today' : 'Yesterday'}, ${h.time}</div>
-                                        <div class="text-[11px] text-slate-500 dark:text-slate-400">${getRouteLabel(h.route)}</div>
+                                        <div class="text-[13px] font-semibold text-slate-800 dark:text-slate-100 tabular-nums">${h.group === 'TODAY' ? 'Today' : (h.group === 'YESTERDAY' ? 'Yesterday' : (h.group || ''))}, ${h.time}</div>
+                                        <div class="text-[11px] text-slate-500 dark:text-slate-400">${h.direction === 'missed' ? 'Missed' : (h.direction === 'outgoing' ? 'Outgoing' : 'Incoming')} · ${getRouteLabel(h.route)}</div>
                                     </div>
                                 </div>
                                 <span class="text-[12px] font-semibold tabular-nums ${h.direction === 'missed' ? 'text-rose-500' : 'text-slate-600 dark:text-slate-300'}">
@@ -1838,10 +1883,8 @@
             if (dialpadDisplay.value.length < 16) dialpadDisplay.value += btn.dataset.digit;
         }));
         document.getElementById('dialpad-backspace').addEventListener('click', () => dialpadDisplay.value = dialpadDisplay.value.slice(0, -1));
-        document.getElementById('dialpad-paste-btn').addEventListener('click', () => {
-            dialpadDisplay.value = '01711223344';
-            showToast('Number pasted');
-        });
+        /* No demo number here: the real clipboard handler is attached below. */
+
 
         function openDialpadWithNumber(num = '') {
             dialpadDisplay.value = num;
@@ -2026,26 +2069,26 @@
         });
 
         /* swipe-left / menu delete: remove here at once, tell the phone after the Undo window */
-        var pendingDelete = null;
+        var pendingDelete = [];
         window.deleteCallLog = function (logId) {
-            var index = -1;
-            for (var i = 0; i < callLogs.length; i++) { if (String(callLogs[i].id) === String(logId)) { index = i; break; } }
-            if (index < 0) return;
-            var removed = callLogs.splice(index, 1)[0];
-            lastDeletedLog = { item: removed, index: index };
+            var batch = cxRemoveLogGroup(logId);
+            if (!batch) return;
+            lastDeletedLog = batch;
             renderCallLogs();
-            pendingDelete = removed;
+            pendingDelete = batch.items.slice();
             var commit = function () {
-                if (!pendingDelete) return;
-                try { NB.deleteCall(String(pendingDelete.number || ''), Number(pendingDelete.ts || 0)); } catch (e) { }
-                pendingDelete = null;
+                if (!pendingDelete.length) return;
+                pendingDelete.forEach(function (r) {
+                    try { NB.deleteCall(String(r.item.number || ''), Number(r.item.ts || 0)); } catch (e) { }
+                });
+                pendingDelete = [];
             };
             var timer = setTimeout(commit, 4300);
             showToast('Call log deleted', function () {
                 clearTimeout(timer);
-                if (pendingDelete) {
-                    callLogs.splice(index, 0, pendingDelete);
-                    pendingDelete = null;
+                if (pendingDelete.length) {
+                    pendingDelete.forEach(function (r) { callLogs.splice(r.index, 0, r.item); });
+                    pendingDelete = [];
                     lastDeletedLog = null;
                     renderCallLogs();
                 }
@@ -2328,7 +2371,7 @@
 '@keyframes cxKeyFade{from{opacity:0;}to{opacity:1;}}\n' +
 '#cx-key-handle{width:42px;height:5px;border-radius:99px;background:#D6DEE7;margin:0 auto 12px;}\n' +
 'html.dark #cx-key-handle{background:#3A4351;}\n' +
-'.cx-key-head{display:grid;grid-template-columns:66px 1fr 46px;align-items:center;gap:4px;}\n' +
+'.cx-key-head{display:grid;grid-template-columns:66px 1fr 46px;align-items:center;gap:4px;padding-top:2px;}\n' +
 '#cx-key-paste{background:transparent;border:0;padding:6px 2px;text-align:left;font-size:14px;font-weight:600;' +
 'color:var(--cx-accent,#2563EB);}\n' +
 '#cx-key-input{width:100%;min-width:0;border:0;outline:none;background:transparent;text-align:center;' +
@@ -2339,8 +2382,9 @@
 '#cx-key-back{background:transparent;border:0;height:44px;border-radius:99px;color:#4A5563;' +
 'display:flex;align-items:center;justify-content:center;}\n' +
 'html.dark #cx-key-back{color:#C7D0DA;}\n' +
-'#cx-key-sug{display:none;max-height:128px;overflow-y:auto;margin:2px 0 10px;border-top:1px solid #EEF1F5;}\n' +
-'html.dark #cx-key-sug{border-top-color:#232B3A;}\n' +
+'#cx-key-sug{display:none;max-height:138px;overflow-y:auto;-webkit-overflow-scrolling:touch;margin:0 0 10px;' +
+'border-bottom:1px solid #EEF1F5;}\n' +
+'html.dark #cx-key-sug{border-bottom-color:#232B3A;}\n' +
 '.cx-sug-row{width:100%;display:flex;align-items:center;gap:10px;padding:8px 2px;background:transparent;' +
 'border:0;text-align:left;}\n' +
 '.cx-sug-row + .cx-sug-row{border-top:1px solid #F3F5F8;}\n' +
@@ -2384,6 +2428,9 @@
                 '<div id="cx-key-scrim"></div>' +
                 '<div id="cx-key-sheet" role="dialog" aria-label="Keypad">' +
                     '<div id="cx-key-handle"></div>' +
+                    /* Suggestions live ABOVE the number row: the sheet grows upward, so the
+                       Paste/digits/Backspace row stays locked on top of the 1-2-3 row. */
+                    '<div id="cx-key-sug"></div>' +
                     '<div class="cx-key-head">' +
                         '<button type="button" id="cx-key-paste">Paste</button>' +
                         '<input id="cx-key-input" type="tel" inputmode="tel" autocomplete="off" ' +
@@ -2395,7 +2442,6 @@
                             '<path d="M17 9l-5 6M12 9l5 6"/></svg>' +
                         '</button>' +
                     '</div>' +
-                    '<div id="cx-key-sug"></div>' +
                     '<div id="cx-key-grid"></div>' +
                     '<div id="cx-key-foot">' +
                         '<button type="button" id="cx-key-hide" aria-label="Hide keypad">' +
