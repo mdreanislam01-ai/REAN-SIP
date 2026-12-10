@@ -8849,7 +8849,7 @@ private fun CallRouteTile(
 }
 
 /* ---------- Call screen (Sonic Glass In-Call UI) ---------- */
-@OptIn(ExperimentalLayoutApi::class)
+@OptIn(ExperimentalLayoutApi::class, ExperimentalFoundationApi::class)
 @Composable
 private fun NativeCallScreen(
     activity: MainActivity,
@@ -10240,25 +10240,40 @@ private fun NativeCallScreen(
                                     )
                                 }
 
-                                /* Speaker 60dp round button */
+                                /* Speaker 60dp round button — ONE tap switches the loudspeaker
+                                   on/off immediately. The list of outputs (earpiece, Bluetooth,
+                                   wired, USB-C) is still there: it opens on a long press and from
+                                   the "Output" tile inside the swipe-up drawer. */
                                 Box(
                                     Modifier
                                         .size(56.dp)
                                         .clip(CircleShape)
                                         .background(if (activity.speaker || activity.headsetConnected()) accent else surfaceBtn)
                                         .border(1.dp, if (activity.speaker || activity.headsetConnected()) accent else outline, CircleShape)
-                                        .clickable {
-                                            /* Like Google Phone / Truecaller: the audio button opens the
-                                               list of outputs this phone reports (speaker, earpiece,
-                                               Bluetooth, wired, USB-C) and lets the user pick one. */
-                                            expanded = true
-                                            subPanel = "audio"
-                                        },
+                                        .combinedClickable(
+                                            onLongClickLabel = lx("Audio output", "অডিও আউটপুট"),
+                                            onLongClick = {
+                                                /* Hold = pick another output (Bluetooth, wired, USB-C). */
+                                                expanded = true
+                                                subPanel = "audio"
+                                            },
+                                            onClick = {
+                                                val next = !activity.speaker
+                                                activity.setSpeakerOn(next)
+                                                /* Read it back: headset-only mode can refuse the speaker. */
+                                                toastMsg = if (activity.speaker) lx("Speaker on", "স্পিকার চালু")
+                                                else lx("Speaker off", "স্পিকার বন্ধ")
+                                            }
+                                        ),
                                     contentAlignment = Alignment.Center
                                 ) {
                                     Icon(
-                                        if (activity.headsetConnected()) Icons.Filled.Headset else Icons.Filled.VolumeUp,
-                                        contentDescription = if (activity.headsetConnected()) lx("Headset", "হেডসেট") else lx("Speaker", "স্পিকার"),
+                                        if (activity.speaker) Icons.Filled.VolumeUp
+                                        else if (activity.headsetConnected()) Icons.Filled.Headset
+                                        else Icons.Filled.VolumeUp,
+                                        contentDescription = if (activity.speaker) lx("Speaker on", "স্পিকার চালু")
+                                        else if (activity.headsetConnected()) lx("Headset", "হেডসেট")
+                                        else lx("Speaker off", "স্পিকার বন্ধ"),
                                         tint = if (activity.speaker || activity.headsetConnected()) Color.White else textPrimary,
                                         modifier = Modifier.size(22.dp)
                                     )
