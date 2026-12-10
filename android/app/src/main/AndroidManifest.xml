@@ -163,6 +163,9 @@
             android:permission="android.permission.BIND_INCALL_SERVICE"
             android:exported="true">
             <meta-data android:name="android.telecom.IN_CALL_SERVICE_UI" android:value="true" />
+            <!-- v1.5.91: this service rings the incoming cellular call itself, with the exact
+                 ringtone a SIP call uses, so SIP and SIM always ring the same. -->
+            <meta-data android:name="android.telecom.IN_CALL_SERVICE_RINGING" android:value="true" />
             <intent-filter>
                 <action android:name="android.telecom.InCallService" />
             </intent-filter>

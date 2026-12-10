@@ -116,11 +116,31 @@ jobs:
       - name: Publish installable APK download
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: callerx-v1.5.90
-          name: CallerX Android APK v1.5.90
+          tag_name: callerx-v1.5.91
+          name: CallerX Android APK v1.5.91
           target_commitish: ${{ github.sha }}
           body: |
             Installable CallerX Android APK.
+
+            v1.5.91 — Add call / transfer / conference, and one ringtone for SIP + SIM:
+            - "Add call" now works during a cellular (SIM) call too: the number you type dials on
+              the SIM you pick, Android puts the running call on hold by itself, and the second-line
+              pill with Swap and Merge is right there — Merge puts all three of you in one call
+              (conference). The tile is no longer blocked with "Add call is for SIP calls".
+            - The same Add call button is now on the call screen for SIM calls as well, not only
+              inside the swipe-up drawer.
+            - SIP: Add call still opens the second SIP line (on the same account as the live call),
+              and Merge now reports clearly when it cannot merge instead of doing nothing.
+            - Transfer: on a SIP call nothing changed (Blind / Attended REFER works). On a SIM call
+              the tile now explains that Android gives an app no way to hand a mobile call to
+              another number, and offers "Add a second call" + Merge instead of a dead toast.
+              The transfer panel also says so when the provider refuses the transfer.
+            - One ringtone for both kinds of call: the incoming SIM call is now rung by CallerX with
+              exactly the same ringtone as a SIP call (contact ringtone → account ringtone →
+              Settings → Ringtone → the phone's own default ringtone), with the same volume,
+              looping and vibration. A fresh install therefore rings identically for SIP and SIM,
+              and picking a ringtone in Settings changes both. Ringer mode (silent / vibrate) and
+              "Silent during active call" are respected.
 
             v1.5.90 — outgoing SIP calls on provider trunks (ICC / IP-PBX panels):
             - The INVITE is now always bound to the account of the line you dial from, so a

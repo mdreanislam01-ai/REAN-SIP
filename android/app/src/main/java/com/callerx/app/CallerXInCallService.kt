@@ -5,6 +5,7 @@ import android.content.Intent
 import android.media.AudioAttributes
 import android.media.AudioDeviceInfo
 import android.media.AudioManager
+import android.media.Ringtone
 import android.os.Build
 import android.os.PowerManager
 import android.os.VibrationEffect
@@ -263,6 +264,7 @@ class CallerXInCallService : InCallService() {
         try { call.unregisterCallback(callback) } catch (_: Throwable) { }
         try {
             TelecomCallBridge.untrack(call)
+            refreshRinging()
             val remaining = TelecomCallBridge.calls.firstOrNull {
                 val st = telecomCallState(it)
                 st == Call.STATE_ACTIVE || st == Call.STATE_HOLDING || st == Call.STATE_DIALING ||
@@ -293,6 +295,77 @@ class CallerXInCallService : InCallService() {
         super.onCallRemoved(call)
     }
 
+    /* ---- v1.5.91: identical ringing for SIM and SIP -----------------------------------
+       The service now declares android.telecom.IN_CALL_SERVICE_RINGING, so Android no longer
+       rings on its own and this code rings with exactly the ringtone a SIP call uses
+       (CallerXRingtone: contact -> account -> Settings -> Ringtone -> phone default).
+       Ringer mode is respected, and the "silent during active call" setting is honoured so a
+       waiting call never blasts the ringtone into a running conversation. */
+    private var ringTone: Ringtone? = null
+    private var ringingVibrator: Vibrator? = null
+    private var ringingFor: String = ""
+    private var ringingActive = false
+
+    private fun refreshRinging() {
+        try {
+            val ringCall = TelecomCallBridge.calls.firstOrNull { compatCallState(it) == Call.STATE_RINGING }
+            val busy = TelecomCallBridge.calls.any { other ->
+                if (other === ringCall) false else {
+                    val st = telecomCallState(other)
+                    st == Call.STATE_ACTIVE || st == Call.STATE_HOLDING || st == Call.STATE_DIALING
+                }
+            }
+            if (ringCall == null || busy) { stopRinging(); return }
+            val number = try { ringCall.details?.handle?.schemeSpecificPart.orEmpty() } catch (_: Throwable) { "" }
+            val silent = try { CallerXRingtone.prefs(this).getBoolean("setting:silentDuringCall", false) } catch (_: Throwable) { false }
+            if (silent && TelecomCallBridge.calls.size > 1) { stopRinging(); return }
+            if (ringingActive && ringingFor == number) return
+            stopRinging()
+            ringingFor = number
+            ringingActive = true
+            val audioManager = getSystemService(AudioManager::class.java)
+            val ringerMode = try { audioManager?.ringerMode ?: AudioManager.RINGER_MODE_NORMAL } catch (_: Throwable) { AudioManager.RINGER_MODE_NORMAL }
+            /* Normal = tone + vibration, vibrate mode = vibration only, silent = nothing. */
+            if (ringerMode == AudioManager.RINGER_MODE_NORMAL) {
+                ringTone = CallerXRingtone.start(this, CallerXRingtone.uri(this, number, ""))
+            }
+            if (ringerMode != AudioManager.RINGER_MODE_SILENT) startRingingVibration()
+        } catch (_: Throwable) { }
+    }
+
+    private fun startRingingVibration() {
+        try {
+            val vibrator: Vibrator? = if (Build.VERSION.SDK_INT >= 31) {
+                getSystemService(VibratorManager::class.java)?.defaultVibrator
+            } else {
+                @Suppress("DEPRECATION")
+                getSystemService(Context.VIBRATOR_SERVICE) as? Vibrator
+            }
+            if (vibrator == null || !vibrator.hasVibrator()) return
+            val pattern = CallerXRingtone.vibrationPattern(this)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                vibrator.vibrate(VibrationEffect.createWaveform(pattern, 0), CallerXRingtone.vibrationAttributes())
+            } else {
+                @Suppress("DEPRECATION") vibrator.vibrate(pattern, 0)
+            }
+            ringingVibrator = vibrator
+        } catch (_: Throwable) { }
+    }
+
+    private fun stopRinging() {
+        CallerXRingtone.stop(ringTone)
+        ringTone = null
+        ringingFor = ""
+        ringingActive = false
+        try { ringingVibrator?.cancel() } catch (_: Throwable) { }
+        ringingVibrator = null
+    }
+
+    override fun onDestroy() {
+        stopRinging()
+        super.onDestroy()
+    }
+
     private fun syncProximity(call: Call?) {
         val st = call?.let { compatCallState(it) }
         val active = st == Call.STATE_DIALING || st == Call.STATE_CONNECTING || st == Call.STATE_ACTIVE
@@ -302,6 +375,7 @@ class CallerXInCallService : InCallService() {
     private fun updateCallUi(call: Call) {
         try {
             TelecomCallBridge.syncCalls()
+            refreshRinging()
             val stNow = compatCallState(call)
             /* Call waiting: the second (ringing) call must not overwrite the details of the
                call that is already connected — it only turns on the waiting banner. */
