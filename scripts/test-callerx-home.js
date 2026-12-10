@@ -228,10 +228,18 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
     );
     await sleep(80);
     const listText = win.document.getElementById('call-log-container').textContent;
-    check('main call log displays exact SIP account for missed calls', () => {
+    /* One row per number now: the row shows the newest call (and its exact account),
+       the older calls of the same number stay in the contact's Call History below. */
+    check('main call log displays exact SIP account for the newest missed call', () => {
       expect(listText.includes('Missed · SIP · Brilliant'), `missing Brilliant in call log: ${listText}`);
-      expect(listText.includes('Missed · SIP · Amber IT'), `missing Amber IT in call log: ${listText}`);
       expect(listText.includes('SIP 2 · Brilliant'), `defaultRoute badge did not format SIP#1: ${listText}`);
+    });
+    check('call log is grouped per number with a subtle call count', () => {
+      const rows = win.document.querySelectorAll('#call-log-container .swipe-row-wrapper');
+      expect(rows.length === 1, `expected 1 grouped row for one number, got ${rows.length}`);
+      const rowText = rows[0].textContent.replace(/\s+/g, ' ').trim();
+      expect(/\b2\b/.test(rowText), `call count badge missing: ${rowText}`);
+      expect(rows[0].getAttribute('data-log-key') === '01799999999', 'grouped row lost its number key');
     });
     win.openContactProfile('01799999999');
     await sleep(80);
@@ -239,6 +247,37 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
     check('contact profile Call History displays exact SIP account instead of generic SIP', () => {
       expect(profileText.includes('SIP · Brilliant'), `missing SIP · Brilliant in profile: ${profileText}`);
       expect(profileText.includes('SIP · Amber IT'), `missing SIP · Amber IT in profile: ${profileText}`);
+      /* every individual call keeps its own type + time in the history */
+      expect(profileText.includes('Outgoing') || profileText.includes('Incoming') || profileText.includes('Missed'),
+        `history lost the call type: ${profileText}`);
+      expect(profileText.includes('2:55 PM') && profileText.includes('2:54 PM'),
+        `history lost a call timestamp: ${profileText}`);
+      expect(errors.length === 0, errors.join('; '));
+    });
+    win.close();
+  }
+
+  /* ---------- 8. keypad: the number row is locked right above the 1-2-3 row ---------- */
+  {
+    const { win, errors } = boot({
+      ready() {}, balance() {}, copy() {}, sms() {}, dialer() {}, sip() {}, favorites() {},
+      analytics() {}, theme() {}, openApp() {}, block() {}, deleteCall() {}, deleteHistory() {},
+      pasteNumber() { return ''; }, callRoute() {}, chooseLine() {}
+    });
+    await sleep(250);
+    const doc = win.document;
+    const sug = doc.getElementById('cx-key-sug');
+    const head = doc.querySelector('.cx-key-head');
+    const grid = doc.getElementById('cx-key-grid');
+    check('keypad keeps the number row directly above the digit keys', () => {
+      expect(!!(sug && head && grid), 'keypad structure missing');
+      expect(head.nextElementSibling === grid, 'the number row is not the last thing before the keys');
+      expect((sug.compareDocumentPosition(head) & 4) === 4, 'the suggestion list is not above the number row');
+    });
+    doc.querySelector('.cx-key[data-digit="0"]').click();
+    doc.querySelector('.cx-key[data-digit="1"]').click();
+    check('keypad shows T9 suggestions in their own scrollable box', () => {
+      expect(sug.style.display === 'block' || sug.innerHTML !== '', 'suggestions did not render for a typed number');
       expect(errors.length === 0, errors.join('; '));
     });
     win.close();
