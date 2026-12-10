@@ -2549,20 +2549,37 @@ object SipEngine {
         }
         val out = mutableListOf<String>()
         fun push(v: String) { val x = v.trim(); if (x.isNotBlank() && !out.contains(x)) out.add(x) }
+        /* The format that actually rang last time always wins - that is "whatever the provider
+           accepts", learned from a real call instead of guessed. */
         val remembered = rememberedDialFormat(accountKey)
         if (remembered.isNotBlank()) push(remembered)
+        /* v1.5.94 - the DEFAULT is E.164 with the country code (+880…) because that is what
+           almost every SIP trunk / IP-PBX accepts; the other formats stay in the list as the
+           fallback, so a provider that wants something else still connects. A number that is
+           already international (880… or +…) is handled on its own. */
+        val bdLooking = hasCountryCode ||
+            (digits.length in 10..12 && (digits.startsWith("01") || digits.startsWith("09") || digits.startsWith("1")))
         if (hasCountryCode) {
-            push("0" + national)                       /* 880171… -> 0171… */
-            push(digits)                               /* exactly as typed */
-            push("+" + digits)                         /* E.164 */
-            push("00" + digits)                        /* 00 international prefix */
-        } else {
-            push(digits)                               /* exactly as typed (usually 01…) */
-            push("880" + national)                     /* 880171… : country code, no trunk 0 */
-            push("+880" + national)                    /* +880171… : E.164 */
+            push("+" + digits)                         /* +880171… : E.164 (default) */
+            push(digits)                               /* 880171… : country code, no + */
+            push("00" + digits)                        /* 00880171… : 00 international prefix */
+            push("0" + national)                       /* 0171… : national trunk format */
+        } else if (bdLooking) {
+            push("+880" + national)                    /* +880171… : E.164 (default) */
+            push("880" + national)                     /* 880171… : country code, no + */
             push("00880" + national)                   /* 00880171… : 00 + country code */
+            push(digits)                               /* 0171… : exactly as typed */
             push(national)                             /* 171… : no trunk prefix at all */
             push("880" + digits)                       /* 8800171… : country code + trunk 0 */
+        } else {
+            /* Not a Bangladeshi number: as typed first, then the usual international forms.
+               A short code (PBX extension, service number) is never given a country prefix. */
+            push(digits)
+            if (digits.length >= 7) {
+                push("+" + digits)
+                push("00" + digits)
+                push(national)
+            }
         }
         if (raw.startsWith("+") && !out.contains(digits)) out.add(digits)
         return out.take(8)
@@ -5634,7 +5651,7 @@ class MainActivity : FragmentActivity() {
     }
 
     fun outFormatLabel(template: String): String = when (template) {
-        "" -> lx("Automatic — every format is tried", "স্বয়ংক্রিয় — সব ফরম্যাট চেষ্টা হয়")
+        "" -> lx("Automatic — +880 first, then the rest", "স্বয়ংক্রিয় — আগে +৮৮০, পরে বাকিগুলো")
         "{n}" -> lx("Exactly as typed", "যেভাবে লিখেছেন")
         "{nn}" -> lx("Number without the leading 0", "শুরুতে ০ ছাড়া নম্বর")
         "0{nn}" -> lx("0 + number", "০ + নম্বর")
@@ -11889,7 +11906,7 @@ private fun SipFormScreen(activity: MainActivity, editIndex: Int, onBack: () -> 
                     if (showDialPlan) {
                         Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                             listOf(
-                                "" to lx("Automatic — try every format (recommended)", "স্বয়ংক্রিয় — সব ফরম্যাট চেষ্টা (প্রস্তাবিত)"),
+                                "" to lx("Automatic — +880 first, then the others (default)", "স্বয়ংক্রিয় — আগে +৮৮০, পরে বাকিগুলো (ডিফল্ট)"),
                                 "{n}" to lx("Exactly as typed", "যেভাবে লিখেছেন"),
                                 "{nn}" to lx("Number without the leading 0", "শুরুতে ০ ছাড়া নম্বর"),
                                 "0{nn}" to lx("0 + number", "০ + নম্বর"),

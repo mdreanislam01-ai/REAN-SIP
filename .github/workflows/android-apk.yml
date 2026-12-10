@@ -116,11 +116,24 @@ jobs:
       - name: Publish installable APK download
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: callerx-v1.5.93
-          name: CallerX Android APK v1.5.93
+          tag_name: callerx-v1.5.94
+          name: CallerX Android APK v1.5.94
           target_commitish: ${{ github.sha }}
           body: |
             Installable CallerX Android APK.
+
+            v1.5.94 — outgoing calls default to +880 so a SIP trunk/panel just works:
+            - The automatic dial plan now sends the Bangladeshi E.164 form FIRST (+880171… / +8801…),
+              which is what almost every SIP trunk and IP-PBX accepts, then falls back to 880…,
+              00 880…, the number exactly as typed, the number without the leading 0, and 880 0…
+              — so a provider that wants any of those still connects.
+            - A format that actually rang is still remembered per account and tried first, so after
+              the first successful call the provider's own accepted format wins automatically.
+            - Numbers that are already international (880… / +…) keep their own order, and short
+              PBX extensions are dialled exactly as typed (no country prefix is added).
+            - "Provider dial plan" in the SIP account form is unchanged and still lets anyone pick a
+              fixed format (as typed / 0 / 880 / +880 / 00 880 / without 0 / custom prefix) for a
+              provider that needs something specific.
 
             v1.5.93 — outgoing calls on an IP-PBX / trunk (ICC) that answers "Not Acceptable Here":
             - The automatic dial plan covers far more trunk formats now: as typed (01…), 880…,
