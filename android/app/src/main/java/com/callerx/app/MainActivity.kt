@@ -406,6 +406,23 @@ internal fun finishSipLog(
     } catch (_: Exception) { }
 }
 
+/* Drops the "in progress" row of an attempt that never connected (dial-plan retry), so a
+   rejected INVITE never shows up as a call in the history. */
+internal fun removeSipLogRow(context: Context, ts: Long) {
+    if (ts <= 0L) return
+    try {
+        val prefs = context.getSharedPreferences("callerx", Context.MODE_PRIVATE)
+        val arr = JSONArray(prefs.getString("sip_log", "[]") ?: "[]")
+        val kept = JSONArray()
+        for (i in 0 until arr.length()) {
+            val o = arr.optJSONObject(i) ?: continue
+            if (o.optLong("ts", 0L) == ts) continue
+            kept.put(o)
+        }
+        prefs.edit().putString("sip_log", kept.toString()).apply()
+    } catch (_: Exception) { }
+}
+
 /** Human label of a SIP account from its `user@domain` key (used by call notices). */
 internal fun sipAccountLabel(context: Context, accountKey: String): String {
     if (accountKey.isBlank()) return ""
@@ -688,6 +705,21 @@ object SipEngine {
     private var activeSipNumber = ""
     /* Timestamp of the call-log row created when the call started (0 = none yet). */
     private var activeSipLogTs = 0L
+    /* ---------- Outgoing dial plan ----------
+       An IP-PBX / SIP trunk can accept registrations and incoming calls while rejecting every
+       outgoing INVITE, because the panel only routes the number in ITS format (+880…, 880…,
+       0…). The engine now tries the formats below in order, sticks with the first one that
+       rings, and remembers it per account so later calls go out on the first try. */
+    private var dialCandidates: List<String> = emptyList()
+    private var dialIndex = 0
+    private var dialOriginalNumber = ""
+    private var dialName = ""
+    private var dialAccountIndex = -1
+    private var dialVideo = false
+    private var dialUsedUri = ""
+    /* The attempt that is being replaced by the next dial-plan format (its late teardown
+       events must not kill the call that replaced it). */
+    private var dialRetryFrom: Call? = null
     /* Mute is applied to the native audio stream only once it exists; remember the wish. */
     private var muteWanted = false
     /* Record file prepared before the call was created (the only reliable way in liblinphone). */
@@ -1121,6 +1153,11 @@ object SipEngine {
                                    touching the communication device while liblinphone is still
                                    negotiating used to race the audio HAL and could kill the app. */
                             }
+                            Call.State.OutgoingRinging, Call.State.OutgoingEarlyMedia -> {
+                                /* The provider accepted this number format — remember it so the
+                                   next call to this account goes out on the first try. */
+                                rememberDialFormat(dialUsedUri)
+                            }
                             Call.State.Connected -> {
                                 val now = System.currentTimeMillis()
                                 callConnected = true
@@ -1167,11 +1204,45 @@ object SipEngine {
                                 maybeAutoRecord()
                             }
                             Call.State.End, Call.State.Released, Call.State.Error -> {
+                                /* This call was already replaced by the next dial-plan attempt:
+                                   its late End/Released must not clear the new call's mirror. */
+                                if (call === dialRetryFrom) return@post
                                 stopIncomingVibration()
                                 if (a != null && a.callWaiting && call.remoteAddress?.username.orEmpty() == a.waitingNumber) a.callWaiting = false
                                 cancelForwardTimer()
                                 val startedTs = callStartedAt.takeIf { it > 0L } ?: callStartedAtMirror.takeIf { it > 0L } ?: a?.callStartedAt ?: 0L
                                 val wasConnected = callConnected || (a?.callConnected == true)
+                                /* ---------- outgoing dial plan retry ----------
+                                   The provider rejected this number format (typical when a trunk
+                                   only routes 880…/0…/00…). Nothing was logged for this attempt:
+                                   drop its row and immediately try the next format instead of
+                                   ending with a dead "call failed" screen. */
+                                var retryDialUri: String? = null
+                                if (state == Call.State.Error && !sipCallIncoming && !wasConnected) {
+                                    val why = message.ifBlank { "rejected by the provider" }
+                                    if (dialIndex < dialCandidates.lastIndex) {
+                                        dialIndex += 1
+                                        retryDialUri = dialCandidates.getOrNull(dialIndex)
+                                        dialRetryFrom = call
+                                        sipCallLogged = true
+                                        val stale = activeSipLogTs
+                                        activeSipLogTs = 0L
+                                        appContext?.let { removeSipLogRow(it, stale) }
+                                        try {
+                                            SipLogBuffer.append("WARN", "dial", "INVITE “$dialUsedUri” failed ($why) → retrying as “$retryDialUri”")
+                                        } catch (_: Throwable) { }
+                                        /* Tell the user the redial is on purpose, not a stuck screen. */
+                                        appContext?.let { ctx ->
+                                            val msg = "Retrying as $retryDialUri — the provider rejected $dialUsedUri ($why)"
+                                            mainHandler.post { try { android.widget.Toast.makeText(ctx, msg, android.widget.Toast.LENGTH_SHORT).show() } catch (_: Throwable) { } }
+                                        }
+                                    } else {
+                                        try {
+                                            SipLogBuffer.append("ERROR", "dial", "outgoing call to $dialOriginalNumber failed: $why (formats tried: ${dialCandidates.joinToString(", ")})")
+                                        } catch (_: Throwable) { }
+                                        if (a != null) a.errorMessage = outgoingDialHelp(dialOriginalNumber, why)
+                                    }
+                                }
                                 /* Logged from the engine, not from the Activity: on MIUI/HyperOS the
                                    Activity is often destroyed while a SIP call runs in the
                                    foreground service, and then the last number never reached the
@@ -1233,6 +1304,18 @@ object SipEngine {
                                 stopCodecWatch()
                                 scheduleReleaseCallLocks()
                                 releaseAudioFocus()
+                                /* Start the next dial-plan attempt once this one is fully torn down. */
+                                if (retryDialUri != null) {
+                                    val nextUri = retryDialUri
+                                    val retryNumber = dialOriginalNumber
+                                    val retryName = dialName
+                                    val retryAccount = dialAccountIndex
+                                    val retryVideo = dialVideo
+                                    mainHandler.postDelayed({
+                                        try { call.terminate() } catch (_: Throwable) { }
+                                        startSipCall(retryNumber, retryName, retryAccount, retryVideo, nextUri.orEmpty())
+                                    }, 500L)
+                                }
                             }
                             else -> { }
                         }
@@ -2397,7 +2480,62 @@ object SipEngine {
     }
 
     /* ---------- SIP calls ---------- */
-    fun startSipCall(number: String, name: String, accountIndex: Int = -1, video: Boolean = false): Boolean {
+
+    /* ---- outgoing dial plan -------------------------------------------------------------
+       Registration and incoming calls can work while outgoing INVITEs are rejected, because a
+       panel/trunk only routes the number in the format it expects (880…, 0…, 00…, no +).
+       These helpers build that list, remember the format that actually rang, and let the call
+       state handler retry automatically instead of leaving the user with "call failed". */
+    private fun sipPrefs(): android.content.SharedPreferences? =
+        try { appContext?.getSharedPreferences("callerx", Context.MODE_PRIVATE) } catch (_: Exception) { null }
+
+    private fun dialFormatKey(accountKey: String) = "sip:dialfmt:" + accountKey.trim().lowercase(java.util.Locale.US)
+
+    private fun rememberedDialFormat(accountKey: String): String = try {
+        if (accountKey.isBlank()) "" else sipPrefs()?.getString(dialFormatKey(accountKey), "").orEmpty()
+    } catch (_: Exception) { "" }
+
+    /** Formats the provider may route, most likely first. A full SIP address is left alone. */
+    fun dialFormats(number: String, accountKey: String): List<String> {
+        val raw = number.trim()
+        if (raw.startsWith("sip:", ignoreCase = true) || raw.contains("@")) return listOf(raw)
+        val digits = raw.filter { it.isDigit() }
+        if (digits.isBlank()) return listOf(raw)
+        val basic = mutableListOf<String>()
+        fun push(v: String) { if (v.isNotBlank() && !basic.contains(v)) basic.add(v) }
+        push(digits)                                                     /* exactly as typed */
+        if (digits.startsWith("00") && digits.length > 6) push(digits.removePrefix("00"))
+        if (digits.startsWith("880") && digits.length > 11) push("0" + digits.removePrefix("88"))
+        if (digits.startsWith("0") && digits.length in 10..12) push("88" + digits)   /* 0171… → 880171… */
+        if (!digits.startsWith("0") && digits.length in 9..10) push("880" + digits)  /* 171… → 880171… */
+        val out = mutableListOf<String>()
+        val remembered = rememberedDialFormat(accountKey)
+        if (remembered.isNotBlank() && (basic.contains(remembered) || remembered == digits)) out.add(remembered)
+        basic.forEach { if (!out.contains(it)) out.add(it) }
+        if (raw.startsWith("+") && !out.contains(digits)) out.add(digits)
+        return out.take(4)
+    }
+
+    /** Stores the format that actually reached the provider, so the next call uses it first. */
+    private fun rememberDialFormat(uri: String) {
+        try {
+            if (uri.isBlank() || activeAccountKey.isBlank()) return
+            if (uri.startsWith("sip:", ignoreCase = true) || uri.contains("@")) return
+            sipPrefs()?.edit()?.putString(dialFormatKey(activeAccountKey), uri)?.apply()
+        } catch (_: Exception) { }
+    }
+
+    /** Readable message when every format was rejected: it names the reason and what to change. */
+    private fun outgoingDialHelp(number: String, reason: String): String {
+        val tried = dialCandidates.joinToString(", ").ifBlank { number }
+        return "The SIP provider rejected the outgoing call to $number ($reason). " +
+            "CallerX tried these number formats: $tried. " +
+            "Incoming calls work, so the account is online — this is the provider's dial plan. " +
+            "Ask your provider (ICC) which format they route, or how many digits/prefix they expect, " +
+            "and dial the number exactly that way. Full details: Settings → Live SIP logs."
+    }
+
+    fun startSipCall(number: String, name: String, accountIndex: Int = -1, video: Boolean = false, uriNumber: String = ""): Boolean {
         val a = CallBridge.activity
         callStartedAtMirror = 0L
         a?.activeCallSource = "SIP VOIP · HD AUDIO"
@@ -2425,8 +2563,35 @@ object SipEngine {
             activeSipNumber = clean
             preRecordPath = ""
             recordAutoStart = false
-            val domain = (chosen ?: c.defaultAccount)?.params?.identityAddress?.domain.orEmpty()
-            val target = if (clean.startsWith("sip:") || clean.contains("@")) clean else "sip:$clean@$domain"
+            val account = chosen ?: c.defaultAccount
+            /* A fresh call builds the dial plan; a retry passes the next format in uriNumber. */
+            if (uriNumber.isBlank()) {
+                dialRetryFrom = null
+                dialOriginalNumber = clean
+                dialName = name
+                dialAccountIndex = accountIndex
+                dialVideo = video
+                var plan = dialFormats(clean, activeAccountKey)
+                /* An account that registers through a proxy / different server must also SEND
+                   its INVITE there: a request URI pointing at the bare domain can be dropped by
+                   the panel while incoming calls (which arrive via the proxy) keep working. */
+                try {
+                    val serverHost = account?.params?.serverAddress?.host
+                    val identityDomain = account?.params?.identityAddress?.domain.orEmpty()
+                    if (!serverHost.isNullOrBlank() && serverHost != identityDomain && plan.isNotEmpty()) {
+                        plan = (plan.take(2) + plan.map { "sip:$it@$serverHost" }).distinct()
+                    }
+                } catch (_: Throwable) { }
+                dialCandidates = plan.take(4)
+                dialIndex = 0
+            }
+            val attempt = uriNumber.ifBlank { dialCandidates.getOrNull(dialIndex) ?: clean }
+            dialUsedUri = attempt
+            val domain = account?.params?.identityAddress?.domain.orEmpty()
+            val target = if (attempt.startsWith("sip:") || attempt.contains("@")) attempt else "sip:$attempt@$domain"
+            try {
+                SipLogBuffer.append("INFO", "dial", "outgoing INVITE → $target (format ${dialIndex + 1}/${dialCandidates.size.coerceAtLeast(1)})")
+            } catch (_: Throwable) { }
             val address = c.interpretUrl(target)
             if (address == null) { a?.errorMessage = "“$number” is not a valid SIP address. Dial the number your SIP provider expects (with or without +/00 prefix)."; return false }
             if (TelecomCallBridge.currentCall == null) TelecomCallBridge.state = ""
@@ -2461,7 +2626,9 @@ object SipEngine {
                         params.isVideoEnabled = false
                     }
                 } catch (_: Throwable) { }
-                if (chosen != null) try { params.account = chosen } catch (_: Throwable) { }
+                /* The INVITE must leave on this account even when no index was passed —
+                   otherwise a second account (or a proxy-only account) can swallow the call. */
+                try { account?.let { params.account = it } } catch (_: Throwable) { }
                 if (encryptMedia) try { params.setMediaEncryption(MediaEncryption.SRTP) } catch (_: Throwable) { }
                 prepareRecordingForNewCall(clean, name, params)
                 if (lowBw) try { params.setLowBandwidthEnabled(true) } catch (_: Throwable) { }
