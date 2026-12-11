@@ -2445,15 +2445,19 @@ object SipEngine {
     }
 
     /** The transport the account is configured to use right now. */
-    private fun configuredTransport(): String = try {
-        val ctx = appContext ?: return "udp"
-        if (tlsForced(ctx)) return "tls"
-        if (forceTcpEnabled(ctx)) return "tcp"
-        val key = activeAccountKey
-        val acc = loadSipAccounts(ctx).firstOrNull { accountKeyOf(it.user, it.domain) == key }
-        val base = acc?.transport.orEmpty().lowercase().ifBlank { "udp" }
-        transportOverride[key].orEmpty().ifBlank { base }
-    } catch (_: Exception) { "udp" }
+    private fun configuredTransport(): String {
+        return try {
+            val ctx = appContext ?: return "udp"
+            if (tlsForced(ctx)) return "tls"
+            if (forceTcpEnabled(ctx)) return "tcp"
+            val key = activeAccountKey
+            val acc = loadSipAccounts(ctx).firstOrNull { accountKeyOf(it.user, it.domain) == key }
+            val base = acc?.transport.orEmpty().lowercase().ifBlank { "udp" }
+            transportOverride[key].orEmpty().ifBlank { base }
+        } catch (_: Exception) {
+            "udp"
+        }
+    }
 
     /**
      * Rescue order for a call that gets no answer: the two transports the account is NOT using
@@ -2868,11 +2872,15 @@ object SipEngine {
     } catch (_: Exception) { "" }
 
     /** True when the phone's active internet path is Wi-Fi (the operator memory is mobile-only). */
-    private fun onWifiNow(ctx: Context): Boolean = try {
-        val cm = ctx.getSystemService(ConnectivityManager::class.java) ?: return false
-        val caps = cm.getNetworkCapabilities(cm.activeNetwork) ?: return false
-        caps.hasTransport(android.net.NetworkCapabilities.TRANSPORT_WIFI)
-    } catch (_: Exception) { false }
+    private fun onWifiNow(ctx: Context): Boolean {
+        return try {
+            val cm = ctx.getSystemService(ConnectivityManager::class.java) ?: return false
+            val caps = cm.getNetworkCapabilities(cm.activeNetwork) ?: return false
+            caps.hasTransport(android.net.NetworkCapabilities.TRANSPORT_WIFI)
+        } catch (_: Exception) {
+            false
+        }
+    }
 
     private fun rememberedTransportForOperator(ctx: Context): String = try {
         val key = operatorKey(ctx)
@@ -2895,12 +2903,16 @@ object SipEngine {
     }
 
     /** "TCP · 47003" style label of the transport remembered for the current operator. */
-    fun transportMemoryLabel(): String = try {
-        val ctx = appContext ?: return ""
-        val key = operatorKey(ctx)
-        val tr = rememberedTransportForOperator(ctx)
-        if (tr.isBlank()) "" else "${tr.uppercase()} · ${key.ifBlank { "this network" }}"
-    } catch (_: Exception) { "" }
+    fun transportMemoryLabel(): String {
+        return try {
+            val ctx = appContext ?: return ""
+            val key = operatorKey(ctx)
+            val tr = rememberedTransportForOperator(ctx)
+            if (tr.isBlank()) "" else "${tr.uppercase()} · ${key.ifBlank { "this network" }}"
+        } catch (_: Exception) {
+            ""
+        }
+    }
 
     fun forgetTransportMemory() {
         val ctx = appContext ?: return
