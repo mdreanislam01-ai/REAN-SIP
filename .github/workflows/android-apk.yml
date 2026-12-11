@@ -116,11 +116,23 @@ jobs:
       - name: Publish installable APK download
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: callerx-v1.5.96
-          name: CallerX Android APK v1.5.96
+          tag_name: callerx-v1.5.97
+          name: CallerX Android APK v1.5.97
           target_commitish: ${{ github.sha }}
           body: |
             Installable CallerX Android APK.
+
+            v1.5.97 — every transport is tried, and a failed call leaves a readable trace:
+            - The no-reply rescue now starts from the transport the account is actually using:
+              on UDP it tries TCP → TLS, on TCP (like a SIM that was switched to TCP) it tries
+              UDP first → TLS, on TLS it tries UDP → TCP. Each rung also gets one G.711-only
+              variant. Before this, an account already forced to TCP never tried UDP again.
+            - A real SIP trace (REGISTER/INVITE and every answer) is captured for 60 s around
+              every outgoing call, so a failed call can be diagnosed and sent to the provider
+              without opening the log screen first. View/share: Settings → Live SIP logs
+              (the "SIP" filter shows exactly these lines).
+            - Nothing else changed; the v1.5.95 audio self-repair and v1.5.96 transport rescue
+              are included.
 
             v1.5.96 — a call that gets no reply is rescued instead of sitting on "Calling…":
             - Some mobile-data packs (reported with Banglalink/Ryze) let the SIP account register

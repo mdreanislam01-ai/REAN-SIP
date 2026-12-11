@@ -733,10 +733,14 @@ object SipEngine {
        another SIM works in the same phone. When no SIP reply at all arrives, CallerX now
        redials the same number over TCP, then TLS, then TCP with a minimal G.711 offer, and
        remembers the transport that worked for that operator so the next call starts there. */
-    private val transportRescueStages = listOf("tcp", "tls", "tcp+g711")
+    private var dialRescueStages: List<String> = listOf("tcp", "tls", "tcp+g711")
     private var dialTransportStage = 0
     private var dialRescuedTransport = ""
     private var dialWatchdog: Runnable? = null
+    /* v1.5.97: a SIP trace is captured around every outgoing call, so a failed call can be
+       diagnosed (and sent to the provider) without the user opening the log screen first. */
+    private var verbosePinned = false
+    private var traceOffRunnable: Runnable? = null
     /* Mute is applied to the native audio stream only once it exists; remember the wish. */
     private var muteWanted = false
     /* Record file prepared before the call was created (the only reliable way in liblinphone). */
@@ -1258,7 +1262,7 @@ object SipEngine {
                                     val why = message.ifBlank { "rejected by the provider" }
                                     /* No reply at all: no number format would change that, so
                                        skip straight to the transport rescue (v1.5.96). */
-                                    val noReply = looksLikeNoResponse(why) && dialTransportStage < transportRescueStages.size
+                                    val noReply = looksLikeNoResponse(why) && dialTransportStage < dialRescueStages.size
                                     var retryStage: String? = null
                                     if (noReply) {
                                         retryStage = nextTransportStage()
@@ -2418,9 +2422,51 @@ object SipEngine {
     }
 
     fun setVerboseLogging(enabled: Boolean) {
+        verbosePinned = enabled
         try {
             Factory.instance().loggingService.setLogLevel(if (enabled) LogLevel.Message else LogLevel.Warning)
         } catch (_: Throwable) { }
+    }
+
+    /**
+     * Captures a real SIP trace (REGISTER/INVITE and every answer) for the next 60 s. The log
+     * screen pins verbose mode itself, so this never switches it off under the user.
+     */
+    private fun startDialTrace() {
+        try { Factory.instance().loggingService.setLogLevel(LogLevel.Message) } catch (_: Throwable) { }
+        try { traceOffRunnable?.let { mainHandler.removeCallbacks(it) } } catch (_: Exception) { }
+        val off = Runnable {
+            if (!verbosePinned) {
+                try { Factory.instance().loggingService.setLogLevel(LogLevel.Warning) } catch (_: Throwable) { }
+            }
+        }
+        traceOffRunnable = off
+        mainHandler.postDelayed(off, 60_000L)
+    }
+
+    /** The transport the account is configured to use right now. */
+    private fun configuredTransport(): String {
+        return try {
+            val ctx = appContext ?: return "udp"
+            if (tlsForced(ctx)) return "tls"
+            if (forceTcpEnabled(ctx)) return "tcp"
+            val key = activeAccountKey
+            val acc = loadSipAccounts(ctx).firstOrNull { accountKeyOf(it.user, it.domain) == key }
+            val base = acc?.transport.orEmpty().lowercase().ifBlank { "udp" }
+            transportOverride[key].orEmpty().ifBlank { base }
+        } catch (_: Exception) {
+            "udp"
+        }
+    }
+
+    /**
+     * Rescue order for a call that gets no answer: the two transports the account is NOT using
+     * (that is what the user has not tried yet), then the first of them with a G.711-only offer.
+     */
+    private fun buildRescueStages(): List<String> {
+        val current = configuredTransport()
+        val others = listOf("udp", "tcp", "tls").filter { it != current }
+        return listOf(others[0], others[1], others[0] + "+g711")
     }
 
     /* ---------- BLF (Busy Lamp Field / SIP Presence) ---------- */
@@ -2713,8 +2759,8 @@ object SipEngine {
     /* ---------- v1.5.96 · transport rescue for carriers that eat the INVITE ---------- */
 
     private fun nextTransportStage(): String? {
-        if (dialTransportStage >= transportRescueStages.size) return null
-        val stage = transportRescueStages[dialTransportStage]
+        if (dialTransportStage >= dialRescueStages.size) return null
+        val stage = dialRescueStages[dialTransportStage]
         dialTransportStage += 1
         return stage
     }
@@ -2826,11 +2872,15 @@ object SipEngine {
     } catch (_: Exception) { "" }
 
     /** True when the phone's active internet path is Wi-Fi (the operator memory is mobile-only). */
-    private fun onWifiNow(ctx: Context): Boolean = try {
-        val cm = ctx.getSystemService(ConnectivityManager::class.java) ?: return false
-        val caps = cm.getNetworkCapabilities(cm.activeNetwork) ?: return false
-        caps.hasTransport(android.net.NetworkCapabilities.TRANSPORT_WIFI)
-    } catch (_: Exception) { false }
+    private fun onWifiNow(ctx: Context): Boolean {
+        return try {
+            val cm = ctx.getSystemService(ConnectivityManager::class.java) ?: return false
+            val caps = cm.getNetworkCapabilities(cm.activeNetwork) ?: return false
+            caps.hasTransport(android.net.NetworkCapabilities.TRANSPORT_WIFI)
+        } catch (_: Exception) {
+            false
+        }
+    }
 
     private fun rememberedTransportForOperator(ctx: Context): String = try {
         val key = operatorKey(ctx)
@@ -2853,12 +2903,16 @@ object SipEngine {
     }
 
     /** "TCP · 47003" style label of the transport remembered for the current operator. */
-    fun transportMemoryLabel(): String = try {
-        val ctx = appContext ?: return ""
-        val key = operatorKey(ctx)
-        val tr = rememberedTransportForOperator(ctx)
-        if (tr.isBlank()) "" else "${tr.uppercase()} · ${key.ifBlank { "this network" }}"
-    } catch (_: Exception) { "" }
+    fun transportMemoryLabel(): String {
+        return try {
+            val ctx = appContext ?: return ""
+            val key = operatorKey(ctx)
+            val tr = rememberedTransportForOperator(ctx)
+            if (tr.isBlank()) "" else "${tr.uppercase()} · ${key.ifBlank { "this network" }}"
+        } catch (_: Exception) {
+            ""
+        }
+    }
 
     fun forgetTransportMemory() {
         val ctx = appContext ?: return
@@ -2937,6 +2991,8 @@ object SipEngine {
                 dialCompatTried = false
                 dialTransportStage = 0
                 dialRescuedTransport = ""
+                dialRescueStages = buildRescueStages()
+                startDialTrace()
                 if (dialMediaCompat) { applyDialCodecProfile(false); dialMediaCompat = false }
                 dialOriginalNumber = clean
                 dialName = name
