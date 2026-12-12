@@ -1156,6 +1156,12 @@
         }
         window.cxGroupLogsByNumber = cxGroupLogsByNumber;
 
+        window.__cxRowLimit = 80;
+        window.__cxMoreRows = function () {
+            window.__cxRowLimit = (window.__cxRowLimit || 80) + 80;
+            renderCallLogs();
+        };
+
         function renderCallLogs() {
             const container = document.getElementById('call-log-container');
             const emptyState = document.getElementById('empty-state');
@@ -1178,7 +1184,12 @@
             const groups = (window.CX_GROUPS && window.CX_GROUPS.length) ? window.CX_GROUPS : ['TODAY', 'YESTERDAY'];
             let html = '';
 
-            const grouped = cxGroupLogsByNumber(filtered);
+            /* v1.5.98 — a call history of several hundred entries used to be painted in one go,
+               which made tapping a row (and scrolling) take seconds on a phone WebView. Only a
+               page of rows is rendered now; "Show more" adds the next page. */
+            const groupedAll = cxGroupLogsByNumber(filtered);
+            if (!window.__cxRowLimit) window.__cxRowLimit = 80;
+            const grouped = groupedAll.slice(0, window.__cxRowLimit);
 
             groups.forEach(groupName => {
                 const items = grouped.filter(g => (g.log.group || '') === groupName);
@@ -1257,6 +1268,16 @@
                     </div>
                 `;
             });
+
+            const hidden = groupedAll.length - grouped.length;
+            if (hidden > 0) {
+                html += `<div class="px-4 py-3 fade-in">
+                    <button type="button" onclick="window.__cxMoreRows()"
+                        class="w-full py-2.5 rounded-xl bg-slate-100 dark:bg-[#151E32] text-[#2563EB] dark:text-blue-300 text-[13px] font-semibold active:scale-[0.99] transition-transform">
+                        Show ${Math.min(80, hidden)} more${hidden > 80 ? ` of ${hidden}` : ''}
+                    </button>
+                </div>`;
+            }
 
             container.innerHTML = html;
             attachSwipeHandlers();

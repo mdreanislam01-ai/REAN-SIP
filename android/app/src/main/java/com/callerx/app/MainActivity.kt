@@ -1186,11 +1186,18 @@ object SipEngine {
                                    negotiating used to race the audio HAL and could kill the app. */
                             }
                             Call.State.OutgoingRinging, Call.State.OutgoingEarlyMedia -> {
-                                /* The provider accepted this number format — remember it so the
-                                   next call to this account goes out on the first try. */
-                                rememberDialFormat(dialUsedUri)
+                                if (handleSelfCallBounce(call)) {
+                                    /* dropped + retried: nothing else to do for this event */
+                                } else {
+                                    /* The provider accepted this number format — remember it so
+                                       the next call to this account goes out on the first try. */
+                                    rememberDialFormat(dialUsedUri)
+                                }
                             }
                             Call.State.Connected -> {
+                                /* A provider that cannot route the number may still answer with
+                                   our own extension as the remote party — drop and retry. */
+                                if (handleSelfCallBounce(call)) return@post
                                 val now = System.currentTimeMillis()
                                 callConnected = true
                                 if (callStartedAt == 0L) callStartedAt = now
@@ -2654,7 +2661,12 @@ object SipEngine {
         /* An explicit dial plan from the SIP account form wins over everything else. */
         val template = outgoingFormatTemplate(accountKey)
         if (template.isNotBlank()) {
+            /* v1.5.98 — a '+' is legal in a tel: URI but NOT in the user part of a sip: URI.
+               Bangladeshi panels (and most cheap SBCs) cannot route sip:+88017…@host and drop
+               the call onto the account's own number instead, which is exactly the "my call
+               rings my own extension" bug. The digits are kept, only the '+' is dropped. */
             val forced = template.replace("{nn}", national).replace("{n}", digits)
+                .trim().removePrefix("+").trim()
             if (forced.isNotBlank() && forced != template) return listOf(forced)
         }
         val out = mutableListOf<String>()
@@ -2669,29 +2681,28 @@ object SipEngine {
            already international (880… or +…) is handled on its own. */
         val bdLooking = hasCountryCode ||
             (digits.length in 10..12 && (digits.startsWith("01") || digits.startsWith("09") || digits.startsWith("1")))
+        /* v1.5.98 — the user part may NEVER start with '+': sip:+880…@host is what made every
+           provider send the call back to the account's own number. E.164 digits (880…) are what
+           the panels actually route; the '+' is only a display detail now. */
         if (hasCountryCode) {
-            push("+" + digits)                         /* +880171… : E.164 (default) */
-            push(digits)                               /* 880171… : country code, no + */
-            push("00" + digits)                        /* 00880171… : 00 international prefix */
+            push("880" + national)                     /* 880171… : country code (default) */
             push("0" + national)                       /* 0171… : national trunk format */
+            push(national)                             /* 171… : no trunk prefix */
+            push("00880" + national)                   /* 00880171… : 00 international prefix */
         } else if (bdLooking) {
-            push("+880" + national)                    /* +880171… : E.164 (default) */
-            push("880" + national)                     /* 880171… : country code, no + */
-            push("00880" + national)                   /* 00880171… : 00 + country code */
+            push("880" + national)                     /* 880171… : country code (default) */
             push(digits)                               /* 0171… : exactly as typed */
             push(national)                             /* 171… : no trunk prefix at all */
-            push("880" + digits)                       /* 8800171… : country code + trunk 0 */
+            push("00880" + national)                   /* 00880171… : 00 + country code */
         } else {
             /* Not a Bangladeshi number: as typed first, then the usual international forms.
                A short code (PBX extension, service number) is never given a country prefix. */
             push(digits)
             if (digits.length >= 7) {
-                push("+" + digits)
                 push("00" + digits)
                 push(national)
             }
         }
-        if (raw.startsWith("+") && !out.contains(digits)) out.add(digits)
         return out.take(8)
     }
 
@@ -2728,6 +2739,61 @@ object SipEngine {
             if (uri.startsWith("sip:", ignoreCase = true) || uri.contains("@")) return
             sipPrefs()?.edit()?.putString(dialFormatKey(activeAccountKey), uri)?.apply()
         } catch (_: Exception) { }
+    }
+
+    /**
+     * v1.5.98 — "the call rings my own extension" guard.
+     * A provider that cannot route the Request-URI falls back to the account it was sent from,
+     * so the phone ends up calling itself. When the remote party of an OUTGOING call turns out
+     * to be our own SIP username while we dialled a different number, the attempt is useless:
+     * it is dropped and the next number format is tried automatically.
+     */
+    private fun isBouncedToSelf(call: Call): Boolean {
+        if (sipCallIncoming) return false
+        val remote = try { call.remoteAddress?.username.orEmpty() } catch (_: Exception) { "" }
+        val remoteDigits = remote.filter { it.isDigit() }
+        if (remoteDigits.isBlank()) return false
+        val ownDigits = activeAccountKey.substringBefore("@").filter { it.isDigit() }
+        if (ownDigits.isBlank() || remoteDigits != ownDigits) return false
+        val wanted = dialOriginalNumber.filter { it.isDigit() }
+        if (wanted.isBlank()) return true
+        /* Calling our own number on purpose (testing, second device) is allowed. */
+        val wantedNational = wanted.removePrefix("880").removePrefix("0")
+        return wantedNational != remoteDigits && wanted != remoteDigits
+    }
+
+    /** Returns true when the attempt was dropped and a retry (or an error) took over. */
+    private fun handleSelfCallBounce(call: Call): Boolean {
+        if (!isBouncedToSelf(call)) return false
+        try {
+            SipLogBuffer.append("ERROR", "dial", "the provider sent the call back to our own number (${activeAccountKey.substringBefore("@")}) instead of ${dialOriginalNumber} — the outgoing number format was not routable; trying the next format")
+        } catch (_: Throwable) { }
+        var retryUri: String? = null
+        if (dialIndex < dialCandidates.lastIndex) {
+            dialIndex += 1
+            retryUri = dialCandidates.getOrNull(dialIndex)
+        }
+        dialRetryFrom = call
+        sipCallLogged = true
+        val stale = activeSipLogTs
+        activeSipLogTs = 0L
+        appContext?.let { removeSipLogRow(it, stale) }
+        try { call.terminate() } catch (_: Throwable) { }
+        if (retryUri == null) {
+            CallBridge.activity?.errorMessage = "The provider routed this call back to your own number instead of $dialOriginalNumber. " +
+                "Its outbound dial plan does not accept the format CallerX tried. Open Settings → SIP Account → your account → " +
+                "Provider dial plan and pick another format (880 + number, 0 + number or “exactly as typed”), then call again."
+            return true
+        }
+        val nextUri = retryUri
+        val retryNumber = dialOriginalNumber
+        val retryName = dialName
+        val retryAccount = dialAccountIndex
+        val retryVideo = dialVideo
+        mainHandler.postDelayed({
+            try { startSipCall(retryNumber, retryName, retryAccount, retryVideo, nextUri) } catch (_: Throwable) { }
+        }, 600L)
+        return true
     }
 
     /** Host part of a SIP address ("sip:user@host:port;transport=udp" -> "host"). */
@@ -3012,10 +3078,18 @@ object SipEngine {
                 dialCandidates = plan.take(6)
                 dialIndex = 0
             }
-            val attempt = uriNumber.ifBlank { dialCandidates.getOrNull(dialIndex) ?: clean }
+            val attemptRaw = uriNumber.ifBlank { dialCandidates.getOrNull(dialIndex) ?: clean }
+            /* v1.5.98 — sip:+880…@host cannot be routed by the panels the users are on and the
+               call lands on the account's own number. A bare number is sent without a '+'.
+               (A full sip:/sips: address typed by the user is passed through untouched.) */
+            val attempt = if (attemptRaw.startsWith("sip:", ignoreCase = true) || attemptRaw.contains("@")) {
+                attemptRaw
+            } else {
+                attemptRaw.trim().removePrefix("+").trim()
+            }
             dialUsedUri = attempt
             val domain = account?.params?.identityAddress?.domain.orEmpty()
-            val target = if (attempt.startsWith("sip:") || attempt.contains("@")) attempt else "sip:$attempt@$domain"
+            val target = if (attempt.startsWith("sip:", ignoreCase = true) || attempt.contains("@")) attempt else "sip:$attempt@$domain"
             try {
                 SipLogBuffer.append("INFO", "dial", "outgoing INVITE → $target (format ${dialIndex + 1}/${dialCandidates.size.coerceAtLeast(1)})")
             } catch (_: Throwable) { }
@@ -6080,7 +6154,7 @@ class MainActivity : FragmentActivity() {
         "{nn}" -> lx("Number without the leading 0", "শুরুতে ০ ছাড়া নম্বর")
         "0{nn}" -> lx("0 + number", "০ + নম্বর")
         "880{nn}" -> lx("880 + number", "৮৮০ + নম্বর")
-        "+880{nn}" -> lx("+880 + number", "+৮৮০ + নম্বর")
+        "+880{nn}" -> lx("880 + number (E.164, + is dropped)", "৮৮০ + নম্বর (E.164, + বাদ যায়)")
         "00880{nn}" -> lx("00 880 + number", "০০ ৮৮০ + নম্বর")
         else -> template
     }
@@ -7157,8 +7231,14 @@ private fun CallerXApp(activity: MainActivity) {
                                 }
                             arr.toString()
                         }
+                        /* v1.5.98 — `resumeTick` used to be a key here, so every unrelated tick
+                           (blocking a number, deleting one row, coming back to the app) rebuilt the
+                           whole page state and re-serialised every call/contact into JSON. That is
+                           what made the Calls page and a row tap feel like a 3-second freeze. The
+                           data objects below are Compose state themselves, so they still refresh
+                           the page when they really change. */
                         val webState = remember(
-                            recentCalls, contacts, photoByNumber, dark, pureWhite, statusW, balTextW, accentHex, simOps, blockedSnapshot, sipLinesJson, activity.resumeTick
+                            recentCalls, contacts, photoByNumber, dark, pureWhite, statusW, balTextW, accentHex, simOps, blockedSnapshot, sipLinesJson
                         ) {
                             buildWebHomeState(
                                 white = pureWhite && !dark,
@@ -12269,7 +12349,12 @@ private fun SipFormScreen(activity: MainActivity, editIndex: Int, onBack: () -> 
     var showPass by remember { mutableStateOf(false) }
     var showProxy by remember { mutableStateOf(false) }
     /* v1.5.93 — "provider dial plan": the exact way this trunk wants outgoing numbers. */
-    var dialPlan by remember { mutableStateOf(activity.outFormatFor(existing?.user ?: "", existing?.domain ?: "")) }
+    var dialPlan by remember {
+        mutableStateOf(
+            activity.outFormatFor(existing?.user ?: "", existing?.domain ?: "")
+                .let { if (it == "+880{nn}") "880{nn}" else it }
+        )
+    }
     var showDialPlan by remember { mutableStateOf(false) }
     var customPlan by remember { mutableStateOf("") }
 
