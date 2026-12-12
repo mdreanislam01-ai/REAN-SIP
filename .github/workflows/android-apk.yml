@@ -116,11 +116,27 @@ jobs:
       - name: Publish installable APK download
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: callerx-v1.5.97
-          name: CallerX Android APK v1.5.97
+          tag_name: callerx-v1.5.98
+          name: CallerX Android APK v1.5.98
           target_commitish: ${{ github.sha }}
           body: |
             Installable CallerX Android APK.
+
+            v1.5.98 — outgoing calls reach the number you dialled (no more "my own number rings"):
+            - The dial plan no longer puts a '+' in the SIP user part. sip:+880171…@host is not
+              routable for the panels in use, so they dropped the call onto the account's own
+              number instead — the exact "I called a local number and my own phone rang" report.
+              Order is now 880… → 0… (as typed) → national → 00880…, and a '+' is stripped from
+              the number, the per-account dial plan and the final Request-URI alike.
+            - New guard: if a provider still sends the call back to our own SIP number, the call
+              is dropped automatically and the next number format is tried; if none works, a clear
+              message explains which setting to change instead of leaving you on a call to yourself.
+            - The "Provider dial plan" list no longer offers a '+' format; an already-saved
+              "+880 + number" is migrated to "880 + number" automatically.
+            - Calls page is much faster: only a page of call-log rows is rendered ("Show more"
+              loads the next 80), off-screen rows skip layout/paint, and the whole page state is no
+              longer rebuilt on every unrelated UI tick — that was the ~3 second freeze on a tap.
+            - v1.5.95 audio self-repair, v1.5.96 transport rescue and v1.5.97 trace capture included.
 
             v1.5.97 — every transport is tried, and a failed call leaves a readable trace:
             - The no-reply rescue now starts from the transport the account is actually using:
