@@ -1186,13 +1186,11 @@ object SipEngine {
                                    negotiating used to race the audio HAL and could kill the app. */
                             }
                             Call.State.OutgoingRinging, Call.State.OutgoingEarlyMedia -> {
-                                if (handleSelfCallBounce(call)) {
-                                    /* dropped + retried: nothing else to do for this event */
-                                } else {
-                                    /* The provider accepted this number format — remember it so
-                                       the next call to this account goes out on the first try. */
-                                    rememberDialFormat(dialUsedUri)
-                                }
+                                /* v1.5.99 — nothing is remembered and nothing is rewritten:
+                                   the first attempt is always exactly the number the user typed,
+                                   like every other SIP client. A bounced call is caught by
+                                   handleSelfCallBounce() above. */
+                                handleSelfCallBounce(call)
                             }
                             Call.State.Connected -> {
                                 /* A provider that cannot route the number may still answer with
@@ -2646,64 +2644,61 @@ object SipEngine {
         if (accountKey.isBlank()) "" else sipPrefs()?.getString(outgoingFormatKey(accountKey), "").orEmpty()
     } catch (_: Exception) { "" }
 
+    /**
+     * v1.5.99 — dial EXACTLY what the user typed, the way Linphone / Zoiper / any other SIP
+     * client does.
+     *
+     * Every previous version rewrote the number before dialling (v1.5.94 made +880… first), and
+     * that rewrite is what produced "wrong number" from the provider on a number every other SIP
+     * app could reach — and, on some panels, a call that landed on the account's own extension.
+     * A SIP client only has to put the digits into the Request-URI:
+     *
+     *     sip:<what the user typed>@<the account's domain>
+     *
+     * and let the provider route it. The alternative formats are kept ONLY as an automatic retry
+     * for a provider that explicitly answers "not found / invalid number" (404, 484, 485, 604),
+     * never as the first attempt.
+     */
     fun dialFormats(number: String, accountKey: String): List<String> {
         val raw = number.trim()
         if (raw.startsWith("sip:", ignoreCase = true) || raw.contains("@")) return listOf(raw)
-        val digits = raw.filter { it.isDigit() }
-        if (digits.isBlank()) return listOf(raw)
-        /* 8801712345678 -> national 1712345678; 01712345678 -> 1712345678 */
+        /* Only spaces, dashes, brackets and dots are removed; everything else stays as typed.
+           A leading '+' the user typed is kept exactly like Linphone keeps it. */
+        val typed = buildString {
+            for (ch in raw) {
+                if (ch == '+' && isEmpty()) append('+')
+                else if (ch.isDigit()) append(ch)
+            }
+        }
+        if (typed.isBlank()) return listOf(raw)
+        val digits = typed.filter { it.isDigit() }
+        val out = mutableListOf<String>()
+        fun push(v: String) { val x = v.trim(); if (x.isNotBlank() && !out.contains(x)) out.add(x) }
+
+        /* 1 — exactly what was dialled. Nothing else is ever tried before this. */
+        push(typed)
+
+        /* 2 — fallbacks, used only when the provider rejected the number above. */
         val hasCountryCode = digits.startsWith("880") && digits.length >= 12
         val national = when {
             hasCountryCode -> digits.removePrefix("880")
             digits.startsWith("0") -> digits.substring(1)
             else -> digits
         }
-        /* An explicit dial plan from the SIP account form wins over everything else. */
-        val template = outgoingFormatTemplate(accountKey)
-        if (template.isNotBlank()) {
-            /* v1.5.98 — a '+' is legal in a tel: URI but NOT in the user part of a sip: URI.
-               Bangladeshi panels (and most cheap SBCs) cannot route sip:+88017…@host and drop
-               the call onto the account's own number instead, which is exactly the "my call
-               rings my own extension" bug. The digits are kept, only the '+' is dropped. */
-            val forced = template.replace("{nn}", national).replace("{n}", digits)
-                .trim().removePrefix("+").trim()
-            if (forced.isNotBlank() && forced != template) return listOf(forced)
+        if (typed.startsWith("+")) {
+            push(digits)                              /* 880171… : the same number without '+' */
+            push("00" + digits)                       /* 00880171… */
         }
-        val out = mutableListOf<String>()
-        fun push(v: String) { val x = v.trim(); if (x.isNotBlank() && !out.contains(x)) out.add(x) }
-        /* The format that actually rang last time always wins - that is "whatever the provider
-           accepts", learned from a real call instead of guessed. */
-        val remembered = rememberedDialFormat(accountKey)
-        if (remembered.isNotBlank()) push(remembered)
-        /* v1.5.94 - the DEFAULT is E.164 with the country code (+880…) because that is what
-           almost every SIP trunk / IP-PBX accepts; the other formats stay in the list as the
-           fallback, so a provider that wants something else still connects. A number that is
-           already international (880… or +…) is handled on its own. */
-        val bdLooking = hasCountryCode ||
-            (digits.length in 10..12 && (digits.startsWith("01") || digits.startsWith("09") || digits.startsWith("1")))
-        /* v1.5.98 — the user part may NEVER start with '+': sip:+880…@host is what made every
-           provider send the call back to the account's own number. E.164 digits (880…) are what
-           the panels actually route; the '+' is only a display detail now. */
         if (hasCountryCode) {
-            push("880" + national)                     /* 880171… : country code (default) */
-            push("0" + national)                       /* 0171… : national trunk format */
-            push(national)                             /* 171… : no trunk prefix */
-            push("00880" + national)                   /* 00880171… : 00 international prefix */
-        } else if (bdLooking) {
-            push("880" + national)                     /* 880171… : country code (default) */
-            push(digits)                               /* 0171… : exactly as typed */
-            push(national)                             /* 171… : no trunk prefix at all */
-            push("00880" + national)                   /* 00880171… : 00 + country code */
-        } else {
-            /* Not a Bangladeshi number: as typed first, then the usual international forms.
-               A short code (PBX extension, service number) is never given a country prefix. */
-            push(digits)
-            if (digits.length >= 7) {
-                push("00" + digits)
-                push(national)
-            }
+            push("0" + national)                      /* 0171… : national trunk format */
+            push(national)                            /* 171… : no trunk prefix */
+        } else if (digits.length >= 10) {
+            push("880" + national)                    /* 880171… : with the country code */
+            push(national)                            /* 171… : without the trunk 0 */
+        } else if (digits.startsWith("0")) {
+            push(digits.substring(1))                 /* extension without the trunk 0 */
         }
-        return out.take(8)
+        return out.take(5)
     }
 
     /**
@@ -2728,7 +2723,12 @@ object SipEngine {
     /** Forgets the remembered winning format (used when the dial plan is changed). */
     fun clearRememberedDialFormat(accountKey: String) {
         try {
-            if (accountKey.isNotBlank()) sipPrefs()?.edit()?.remove(dialFormatKey(accountKey))?.apply()
+            if (accountKey.isNotBlank()) {
+                sipPrefs()?.edit()
+                    ?.remove(dialFormatKey(accountKey))
+                    ?.remove(outgoingFormatKey(accountKey))
+                    ?.apply()
+            }
         } catch (_: Exception) { }
     }
 
@@ -2781,8 +2781,9 @@ object SipEngine {
         try { call.terminate() } catch (_: Throwable) { }
         if (retryUri == null) {
             CallBridge.activity?.errorMessage = "The provider routed this call back to your own number instead of $dialOriginalNumber. " +
-                "Its outbound dial plan does not accept the format CallerX tried. Open Settings → SIP Account → your account → " +
-                "Provider dial plan and pick another format (880 + number, 0 + number or “exactly as typed”), then call again."
+                "CallerX dialled exactly what you typed and then tried the usual variants; the provider still does not " +
+                "route that destination. Ask it which digits it accepts for this number (and whether outbound calls to " +
+                "that network are allowed on your package). Trace: Settings → Live SIP logs → SIP."
             return true
         }
         val nextUri = retryUri
@@ -3001,25 +3002,17 @@ object SipEngine {
                 "packs do exactly that while Wi-Fi and other SIMs work. CallerX already retried this " +
                 "call over TCP, TLS and TCP with G.711 audio. What to do: (1) go back to Wi-Fi or " +
                 "another SIM for this call, (2) or open Settings → SIP network and turn on “Start with " +
-                "TCP” for this SIM — with that the account registers over TCP from the beginning, " +
-                "(3) if TCP does not help either, ask the provider whether the SIM's data APN blocks " +
-                "VoIP and use the Wi-Fi/other-SIM data. Details: Settings → Live SIP logs (domain dial)."
+                "TCP” for this SIM, (3) if TCP does not help either, ask the provider whether the SIM's " +
+                "data APN blocks VoIP. Details: Settings → Live SIP logs (domain dial)."
         }
-        val base = "The SIP provider rejected the outgoing call to $number ($reason). " +
-            "CallerX tried these number formats: $tried."
-        return if (media) {
-            base + " It also retried once with G.711-only audio and was still refused, so this is not " +
-                "just the number: a 488/606 answer from a trunk usually means the media (codec/SDP) or the " +
-                "caller ID is not allowed. Ask ICC for three things: (1) the exact outbound number format, " +
-                "(2) which codec the trunk expects (G.711 a-law is the usual one), and (3) which CLI/" +
-                "caller ID your line must send. Then set the format once in Settings → SIP Account → " +
-                "<your account> → Provider dial plan. Full SIP trace: Settings → Live SIP logs."
-        } else {
-            base + " Incoming calls work, so the account is online — this is the provider's dial plan. " +
-                "Open Settings → SIP Account → <your account> → Provider dial plan and pick the exact " +
-                "format ICC routes (or ask them), and the next call goes out that way only. " +
-                "Full details: Settings → Live SIP logs."
-        }
+        return "The provider rejected the call to $number ($reason). CallerX dialled exactly the " +
+            "number you typed and then tried: $tried — the same digits the other SIP apps send. " +
+            (if (media) "It also retried once with G.711-only audio, so this is the media offer, not " +
+                "the number: ask the provider which codec/CLI it expects. "
+             else "If every one of those was refused, the provider wants a different number than the " +
+                "one in your phone book — ask it (1) the exact digits it routes to this destination, " +
+                "(2) whether the caller ID line must be enabled, and dial the number in that form. ") +
+            "Full SIP trace: Settings → Live SIP logs → SIP."
     }
 
     fun startSipCall(number: String, name: String, accountIndex: Int = -1, video: Boolean = false, uriNumber: String = "", rescue: Boolean = false): Boolean {
@@ -3064,29 +3057,19 @@ object SipEngine {
                 dialName = name
                 dialAccountIndex = accountIndex
                 dialVideo = video
-                var plan = dialFormats(clean, activeAccountKey)
-                /* An account that registers through a proxy / different server must also SEND
-                   its INVITE there: a request URI pointing at the bare domain can be dropped by
-                   the panel while incoming calls (which arrive via the proxy) keep working. */
-                try {
-                    val serverHost = sipHostOf(account?.params?.serverAddress)
-                    val identityDomain = try { account?.params?.identityAddress?.domain.orEmpty() } catch (_: Throwable) { "" }
-                    if (serverHost.isNotBlank() && serverHost != identityDomain && plan.isNotEmpty()) {
-                        plan = (plan.take(2) + plan.map { "sip:$it@$serverHost" }).distinct()
-                    }
-                } catch (_: Throwable) { }
+                /* v1.5.99 — the plan is "as typed" first (see dialFormats). The INVITE goes to
+                   <digits>@<account domain> and liblinphone routes it through the account/proxy,
+                   exactly like Linphone does; the old number@serverHost variants sent the request
+                   to a host the panel treated differently and are gone. */
+                val plan = dialFormats(clean, activeAccountKey)
                 dialCandidates = plan.take(6)
                 dialIndex = 0
             }
             val attemptRaw = uriNumber.ifBlank { dialCandidates.getOrNull(dialIndex) ?: clean }
-            /* v1.5.98 — sip:+880…@host cannot be routed by the panels the users are on and the
-               call lands on the account's own number. A bare number is sent without a '+'.
-               (A full sip:/sips: address typed by the user is passed through untouched.) */
-            val attempt = if (attemptRaw.startsWith("sip:", ignoreCase = true) || attemptRaw.contains("@")) {
-                attemptRaw
-            } else {
-                attemptRaw.trim().removePrefix("+").trim()
-            }
+            /* v1.5.99 — the number goes out exactly as it was typed (a '+' included), the same
+               request every other SIP client makes; the retry ladder and the "bounced back to my
+               own number" guard handle a provider that does not accept it. */
+            val attempt = attemptRaw.trim()
             dialUsedUri = attempt
             val domain = account?.params?.identityAddress?.domain.orEmpty()
             val target = if (attempt.startsWith("sip:", ignoreCase = true) || attempt.contains("@")) attempt else "sip:$attempt@$domain"
@@ -6133,6 +6116,14 @@ class MainActivity : FragmentActivity() {
     /* ---------- Per-account provider dial plan (v1.5.93) ---------- */
     fun outFormatFor(user: String, domain: String): String =
         SipEngine.outgoingFormatTemplate("${user.trim()}@${domain.trim()}")
+
+    /** v1.5.99 — there is no per-account number format any more; saving an account clears any
+        plan stored by an older version so nothing can rewrite the dialled number again. */
+    fun forgetDialPlan(user: String, domain: String) {
+        val u = user.trim(); val d = domain.trim()
+        if (u.isBlank() || d.isBlank()) return
+        try { SipEngine.clearRememberedDialFormat("$u@$d") } catch (_: Exception) { }
+    }
 
     /** Stores the chosen outgoing number template; "" = automatic (try every format). */
     fun setOutFormatFor(user: String, domain: String, template: String) {
@@ -12348,15 +12339,9 @@ private fun SipFormScreen(activity: MainActivity, editIndex: Int, onBack: () -> 
     var isDefault by remember { mutableStateOf(existing?.isDefault ?: activity.accountsList().isEmpty()) }
     var showPass by remember { mutableStateOf(false) }
     var showProxy by remember { mutableStateOf(false) }
-    /* v1.5.93 — "provider dial plan": the exact way this trunk wants outgoing numbers. */
-    var dialPlan by remember {
-        mutableStateOf(
-            activity.outFormatFor(existing?.user ?: "", existing?.domain ?: "")
-                .let { if (it == "+880{nn}") "880{nn}" else it }
-        )
-    }
-    var showDialPlan by remember { mutableStateOf(false) }
-    var customPlan by remember { mutableStateOf("") }
+    /* v1.5.99 — there is no "provider dial plan" setting any more: every outgoing number is
+       dialled exactly as typed (what Linphone/Zoiper do). Old saved plans are ignored and
+       cleared when the account is saved. */
 
     var portalUrl by remember { mutableStateOf(existingPortal.portalUrl) }
     var portalUser by remember { mutableStateOf(existingPortal.portalUser) }
@@ -12415,63 +12400,17 @@ private fun SipFormScreen(activity: MainActivity, editIndex: Int, onBack: () -> 
                         OutlinedTextField(displayName, { displayName = it }, Modifier.fillMaxWidth(), label = { Text("Display name (optional)", fontSize = 12.sp) }, singleLine = true, shape = RoundedCornerShape(14.dp))
                     }
 
-                    /* v1.5.93 — most "outgoing call rejected" cases on an IP-PBX / trunk are the
-                       number format the panel expects. This makes that format a one-time setting
-                       instead of a guess on every call. */
+                    /* v1.5.99 — no number format to choose. The dialler sends exactly what the
+                       user typed, like every other SIP client. */
                     HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(verticalAlignment = Alignment.Top, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         Icon(Icons.Filled.Call, null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(18.dp))
                         Column(Modifier.weight(1f)) {
-                            Text(lx("Provider dial plan (outgoing numbers)", "প্রোভাইডারের ডায়াল প্ল্যান (আউটগোয়িং নম্বর)"), fontSize = 13.5.sp, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.onSurface)
-                            Text(activity.outFormatLabel(dialPlan), fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        }
-                        TextButton(onClick = { showDialPlan = !showDialPlan }) {
-                            Text(lx(if (showDialPlan) "Close" else "Change", if (showDialPlan) "বন্ধ" else "বদলান"), fontSize = 12.sp)
-                        }
-                    }
-                    if (showDialPlan) {
-                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                            listOf(
-                                "" to lx("Automatic — +880 first, then the others (default)", "স্বয়ংক্রিয় — আগে +৮৮০, পরে বাকিগুলো (ডিফল্ট)"),
-                                "{n}" to lx("Exactly as typed", "যেভাবে লিখেছেন"),
-                                "{nn}" to lx("Number without the leading 0", "শুরুতে ০ ছাড়া নম্বর"),
-                                "0{nn}" to lx("0 + number", "০ + নম্বর"),
-                                "880{nn}" to lx("880 + number", "৮৮০ + নম্বর"),
-                                "+880{nn}" to lx("+880 + number", "+৮৮০ + নম্বর"),
-                                "00880{nn}" to lx("00 880 + number", "০০ ৮৮০ + নম্বর")
-                            ).forEach { (value, label) ->
-                                val selected = dialPlan == value
-                                Row(
-                                    Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp))
-                                        .background(if (selected) MaterialTheme.colorScheme.primary.copy(alpha = 0.12f) else Color.Transparent)
-                                        .clickable { dialPlan = value; showDialPlan = false }
-                                        .padding(horizontal = 10.dp, vertical = 8.dp),
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    Icon(if (selected) Icons.Filled.CheckCircle else Icons.Filled.RadioButtonUnchecked, null,
-                                        tint = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
-                                        modifier = Modifier.size(16.dp))
-                                    Spacer(Modifier.width(8.dp))
-                                    Text(label, fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurface)
-                                }
-                            }
-                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                OutlinedTextField(
-                                    customPlan,
-                                    { customPlan = it.filter { c -> c.isDigit() || c == '+' || c == '{' || c == '}' || c == 'n' || c == '-' } },
-                                    Modifier.weight(1f),
-                                    label = { Text(lx("Custom prefix (e.g. 9 or 001)", "কাস্টম প্রিফিক্স (যেমন 9 বা 001)"), fontSize = 11.5.sp) },
-                                    singleLine = true, shape = RoundedCornerShape(12.dp)
-                                )
-                                TextButton(onClick = {
-                                    val p = customPlan.trim()
-                                    if (p.isNotBlank()) { dialPlan = if (p.contains('{')) p else p + "{nn}"; showDialPlan = false; customPlan = "" }
-                                }) { Text(lx("Use", "ব্যবহার"), fontSize = 12.sp) }
-                            }
+                            Text(lx("Outgoing numbers", "আউটগোয়িং নম্বর"), fontSize = 13.5.sp, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.onSurface)
                             Text(
-                                lx("Ask your provider (e.g. ICC) which format they route. With a format chosen here CallerX sends exactly that and stops guessing.",
-                                   "আপনার প্রোভাইডারকে (যেমন ICC) জিজ্ঞেস করুন তারা কোন ফরম্যাটে কল রাউট করে। এখানে একটি ফরম্যাট বাছলে CallerX ঠিক সেটাই পাঠাবে, আর অনুমান করবে না।"),
-                                fontSize = 10.5.sp, color = MaterialTheme.colorScheme.onSurfaceVariant
+                                lx("Dialled exactly as you type it — no automatic +880/00 prefix, just like Linphone or any other SIP app. If your provider rejects a number, CallerX retries the usual variants by itself.",
+                                   "যেভাবে লিখবেন ঠিক সেভাবেই যাবে — নিজে থেকে +৮৮০/০০ বসাবে না, Linphone বা অন্য SIP অ্যাপের মতো। প্রোভাইডার নম্বরটা না নিলে CallerX নিজেই সাধারণ বিকল্পগুলো চেষ্টা করে।"),
+                                fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, lineHeight = 15.sp
                             )
                         }
                     }
@@ -12542,7 +12481,7 @@ private fun SipFormScreen(activity: MainActivity, editIndex: Int, onBack: () -> 
                             currencyHint = currencyHint.trim()
                         )
                         /* Remember the dial plan for this account (keyed by user@domain). */
-                        activity.setOutFormatFor(user, cleanDom, dialPlan)
+                        activity.forgetDialPlan(user, cleanDom)
                         onSave(acc, editIndex, pCfg)
                     }, enabled = ready, modifier = Modifier.fillMaxWidth().height(50.dp), shape = RoundedCornerShape(16.dp)) {
                         Icon(Icons.Filled.CheckCircle, null, modifier = Modifier.size(17.dp)); Spacer(Modifier.width(8.dp)); Text(lx("Save & Connect SIP", "সেভ ও কানেক্ট করুন"), fontWeight = FontWeight.SemiBold)
