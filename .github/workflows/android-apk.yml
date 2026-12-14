@@ -116,11 +116,26 @@ jobs:
       - name: Publish installable APK download
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: callerx-v1.5.98
-          name: CallerX Android APK v1.5.98
+          tag_name: callerx-v1.5.99
+          name: CallerX Android APK v1.5.99
           target_commitish: ${{ github.sha }}
           body: |
             Installable CallerX Android APK.
+
+            v1.5.99 — the app now dials exactly what you type, like Linphone or any other SIP client:
+            - The automatic number rewriting is gone. No +880, no 00, no remembered format, no
+              per-account dial plan: the INVITE carries the digits exactly as entered
+              (sip:<as typed>@<your account domain>), which is what every other SIP app sends —
+              that rewriting is what made providers answer "wrong number" and, on some panels,
+              drop the call onto the account's own extension.
+            - If the provider explicitly rejects the number (404/484/485/604, "invalid number"),
+              CallerX retries the usual variants by itself (with/without +, with/without 880,
+              with/without the leading 0). A silent network still goes to the transport rescue.
+            - The "Provider dial plan" option is removed from the account form; a plan saved by an
+              older version is ignored and cleared when the account is saved.
+            - A call that comes back to your own SIP number is still caught and retried.
+            - Everything else (audio self-repair, transport rescue, SIP trace, faster call log)
+              is unchanged.
 
             v1.5.98 — outgoing calls reach the number you dialled (no more "my own number rings"):
             - The dial plan no longer puts a '+' in the SIP user part. sip:+880171…@host is not
