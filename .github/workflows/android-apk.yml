@@ -116,11 +116,26 @@ jobs:
       - name: Publish installable APK download
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: callerx-v1.5.99
-          name: CallerX Android APK v1.5.99
+          tag_name: callerx-v1.5.100
+          name: CallerX Android APK v1.5.100
           target_commitish: ${{ github.sha }}
           body: |
             Installable CallerX Android APK.
+
+            v1.5.100 — calls can no longer be blocked by the app itself:
+            - The "the provider sent the call back to my own number" guard no longer ends the call.
+              In v1.5.98/99 it terminated the attempt, so on an account where that happened for
+              every destination the app suddenly could not place ANY call while other SIP apps
+              still worked. Now it only logs it and shows one notice; the call keeps running.
+            - An account that is set to TCP (or TLS) gets one automatic UDP attempt when a call is
+              rejected, not only when it times out: UDP is what Linphone and the panels use by
+              default, and a panel can accept REGISTER over TCP but refuse to route calls on it.
+            - A transport remembered by the v1.5.96/97 rescue is no longer applied automatically;
+              only your own "Start with TCP" switch changes the transport now.
+            - The failure text now includes the exact Request-URI that was sent, so the next
+              report can be diagnosed without guessing.
+            - Dialling is still exactly what you type (v1.5.99), audio self-repair, transport
+              rescue, SIP trace and the faster call log are unchanged.
 
             v1.5.99 — the app now dials exactly what you type, like Linphone or any other SIP client:
             - The automatic number rewriting is gone. No +880, no 00, no remembered format, no

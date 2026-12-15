@@ -737,6 +737,10 @@ object SipEngine {
     private var dialTransportStage = 0
     private var dialRescuedTransport = ""
     private var dialWatchdog: Runnable? = null
+    /* v1.6.0 — one "this call went to your own number" notice per dial. */
+    private var selfBounceNoticed = false
+    /* v1.6.0 — the exact Request-URI of the last attempt, shown in the failure text. */
+    private var lastInviteTarget = ""
     /* v1.5.97: a SIP trace is captured around every outgoing call, so a failed call can be
        diagnosed (and sent to the provider) without the user opening the log screen first. */
     private var verbosePinned = false
@@ -1193,9 +1197,9 @@ object SipEngine {
                                 handleSelfCallBounce(call)
                             }
                             Call.State.Connected -> {
-                                /* A provider that cannot route the number may still answer with
-                                   our own extension as the remote party — drop and retry. */
-                                if (handleSelfCallBounce(call)) return@post
+                                /* v1.6.0 — the call is never dropped here: it is reported once
+                                   and left running (see handleSelfCallBounce). */
+                                handleSelfCallBounce(call)
                                 val now = System.currentTimeMillis()
                                 callConnected = true
                                 if (callStartedAt == 0L) callStartedAt = now
@@ -1267,7 +1271,15 @@ object SipEngine {
                                     val why = message.ifBlank { "rejected by the provider" }
                                     /* No reply at all: no number format would change that, so
                                        skip straight to the transport rescue (v1.5.96). */
-                                    val noReply = looksLikeNoResponse(why) && dialTransportStage < dialRescueStages.size
+                                    /* v1.6.0 — an account on TCP/TLS that gets a rejection (not
+                                       only a timeout) also gets one UDP attempt: UDP is what
+                                       Linphone and the panels use by default, and a panel can
+                                       accept REGISTER over TCP while refusing to route calls on
+                                       it. That was one way "no account can place a call" happened. */
+                                    val wrongTransport = dialTransportStage == 0 &&
+                                        configuredTransport().let { it == "tcp" || it == "tls" }
+                                    val noReply = (looksLikeNoResponse(why) || wrongTransport) &&
+                                        dialTransportStage < dialRescueStages.size
                                     var retryStage: String? = null
                                     if (noReply) {
                                         retryStage = nextTransportStage()
@@ -2174,10 +2186,6 @@ object SipEngine {
                     a.transport.equals("tls", ignoreCase = true) -> "tls"
                     negotiated != null -> negotiated
                     forceTcpEnabled(context) -> "tcp"
-                    /* v1.5.96: an operator that dropped INVITEs until the call went out on
-                       TCP/TLS is remembered, so the next call starts there instead of waiting
-                       for another 18 s timeout. */
-                    rememberedTransportForOperator(context).isNotBlank() -> rememberedTransportForOperator(context)
                     else -> a.transport.lowercase().ifBlank { "udp" }
                 }
                 val port = a.port.trim().ifBlank { if (transport == "tls") "5061" else "5060" }
@@ -2762,38 +2770,26 @@ object SipEngine {
         return wantedNational != remoteDigits && wanted != remoteDigits
     }
 
-    /** Returns true when the attempt was dropped and a retry (or an error) took over. */
+    /**
+     * v1.6.0 — REPORT ONLY. v1.5.98/99 terminated such a call and, when the provider did this for
+     * every destination, the app suddenly could not place any call at all ("no account can call")
+     * while other SIP apps still worked. A call is never dropped by this guard any more: it is
+     * logged, shown once per call and left alone, so the user can still talk.
+     */
     private fun handleSelfCallBounce(call: Call): Boolean {
         if (!isBouncedToSelf(call)) return false
+        if (selfBounceNoticed) return true
+        selfBounceNoticed = true
         try {
-            SipLogBuffer.append("ERROR", "dial", "the provider sent the call back to our own number (${activeAccountKey.substringBefore("@")}) instead of ${dialOriginalNumber} — the outgoing number format was not routable; trying the next format")
+            SipLogBuffer.append("WARN", "dial", "the provider answered the call to ${dialOriginalNumber} with our own extension (${activeAccountKey.substringBefore("@")}) — the destination was not routed. The call is left running; see Settings → Live SIP logs → SIP")
         } catch (_: Throwable) { }
-        var retryUri: String? = null
-        if (dialIndex < dialCandidates.lastIndex) {
-            dialIndex += 1
-            retryUri = dialCandidates.getOrNull(dialIndex)
+        appContext?.let { ctx ->
+            mainHandler.post {
+                try {
+                    android.widget.Toast.makeText(ctx, lx("The provider connected this call to your own number, not to ${dialOriginalNumber}", "প্রোভাইডার কলটি ${dialOriginalNumber}-এ না পাঠিয়ে আপনার নিজের নম্বরে যুক্ত করেছে"), android.widget.Toast.LENGTH_LONG).show()
+                } catch (_: Throwable) { }
+            }
         }
-        dialRetryFrom = call
-        sipCallLogged = true
-        val stale = activeSipLogTs
-        activeSipLogTs = 0L
-        appContext?.let { removeSipLogRow(it, stale) }
-        try { call.terminate() } catch (_: Throwable) { }
-        if (retryUri == null) {
-            CallBridge.activity?.errorMessage = "The provider routed this call back to your own number instead of $dialOriginalNumber. " +
-                "CallerX dialled exactly what you typed and then tried the usual variants; the provider still does not " +
-                "route that destination. Ask it which digits it accepts for this number (and whether outbound calls to " +
-                "that network are allowed on your package). Trace: Settings → Live SIP logs → SIP."
-            return true
-        }
-        val nextUri = retryUri
-        val retryNumber = dialOriginalNumber
-        val retryName = dialName
-        val retryAccount = dialAccountIndex
-        val retryVideo = dialVideo
-        mainHandler.postDelayed({
-            try { startSipCall(retryNumber, retryName, retryAccount, retryVideo, nextUri) } catch (_: Throwable) { }
-        }, 600L)
         return true
     }
 
@@ -3005,7 +3001,8 @@ object SipEngine {
                 "TCP” for this SIM, (3) if TCP does not help either, ask the provider whether the SIM's " +
                 "data APN blocks VoIP. Details: Settings → Live SIP logs (domain dial)."
         }
-        return "The provider rejected the call to $number ($reason). CallerX dialled exactly the " +
+        val sent = if (lastInviteTarget.isBlank()) "" else " Sent: $lastInviteTarget."
+        return "The provider rejected the call to $number ($reason).$sent CallerX dialled exactly the " +
             "number you typed and then tried: $tried — the same digits the other SIP apps send. " +
             (if (media) "It also retried once with G.711-only audio, so this is the media offer, not " +
                 "the number: ask the provider which codec/CLI it expects. "
@@ -3050,6 +3047,7 @@ object SipEngine {
                 dialCompatTried = false
                 dialTransportStage = 0
                 dialRescuedTransport = ""
+                selfBounceNoticed = false
                 dialRescueStages = buildRescueStages()
                 startDialTrace()
                 if (dialMediaCompat) { applyDialCodecProfile(false); dialMediaCompat = false }
@@ -3073,6 +3071,7 @@ object SipEngine {
             dialUsedUri = attempt
             val domain = account?.params?.identityAddress?.domain.orEmpty()
             val target = if (attempt.startsWith("sip:", ignoreCase = true) || attempt.contains("@")) attempt else "sip:$attempt@$domain"
+            lastInviteTarget = target
             try {
                 SipLogBuffer.append("INFO", "dial", "outgoing INVITE → $target (format ${dialIndex + 1}/${dialCandidates.size.coerceAtLeast(1)})")
             } catch (_: Throwable) { }
