@@ -116,11 +116,26 @@ jobs:
       - name: Publish installable APK download
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: callerx-v1.5.100
-          name: CallerX Android APK v1.5.100
+          tag_name: callerx-v1.5.101
+          name: CallerX Android APK v1.5.101
           target_commitish: ${{ github.sha }}
           body: |
             Installable CallerX Android APK.
+
+            v1.5.101 — "no call goes out at all" fixed at the source:
+            - The SIP trace showed the account registered fine (200 OK over UDP) but NO INVITE was
+              ever sent, so the refusal was local, not the provider. A call object left behind by
+              an earlier failed/rescued attempt makes liblinphone refuse to create the next INVITE
+              until the app is force-stopped — every leftover call is now released before dialling.
+            - If the parameterised invite is refused, the app retries with the plain
+              inviteAddress() that Linphone's basic dial uses, and logs exactly which step failed
+              ("INVITE created → sip:…" or "the SIP stack refused to create the INVITE").
+            - Numbers typed or copied in Bengali/Arabic digits (০১৭…, ٠١٢…) are converted to ASCII
+              before dialling — such a number used to end as "not a valid SIP address".
+            - New: Settings → SIP network → “Rebuild the SIP engine” rebuilds the core and
+              re-registers every account, the escape hatch when nothing else helps.
+            - Everything else (as-typed dialling, audio self-repair, transport rescue, SIP trace,
+              fast call log) is unchanged.
 
             v1.5.100 — calls can no longer be blocked by the app itself:
             - The "the provider sent the call back to my own number" guard no longer ends the call.
