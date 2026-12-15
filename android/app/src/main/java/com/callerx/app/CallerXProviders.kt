@@ -156,6 +156,33 @@ object SipProviderCatalog {
         }
     }
 
+    /**
+     * v1.5.104 — each provider gets its own permanent brand colour, used by the logo tile in the
+     * setup wizard and the account cards. The wizard also looks for a real logo file
+     * (`res/drawable/logo_<id>`) first: drop one in and it replaces the tile automatically,
+     * nothing else has to change.
+     */
+    private val brandColors: Map<String, String> = mapOf(
+        "sarker" to "#0E7FC0", "amarip" to "#16A34A", "bditzone" to "#1D4ED8", "neo" to "#16A34A",
+        "icc" to "#0EA5E9", "amberit" to "#F97316", "bdcom" to "#7C3AED", "metronet" to "#0F766E",
+        "link3" to "#2563EB", "bracnet" to "#DC2626", "agni" to "#EA580C", "adn" to "#0891B2",
+        "fusion" to "#9333EA", "nextonline" to "#059669", "race" to "#B91C1C", "btcl" to "#1E40AF",
+        "ipcallbd" to "#0284C7", "skytelecom" to "#334155", "iconsys" to "#DB2777",
+        "digicon" to "#4F46E5", "weblink" to "#0D9488", "premium" to "#C2410C", "reddata" to "#DC2626",
+        "connectbd" to "#0369A1", "telebangla" to "#15803D", "royalgreen" to "#15803D",
+        "isn" to "#1D4ED8", "bdox" to "#BE123C", "alotalk" to "#7C3AED", "iptspbd" to "#64748B",
+        "twilio" to "#F22F46", "telnyx" to "#00C2A8", "plivo" to "#1F8A70", "callcentric" to "#E11D48",
+        "voipms" to "#16A34A", "exotel" to "#22C55E", "sipgate_de" to "#F59E0B", "easybell" to "#2563EB",
+        "zadarma" to "#0EA5E9", "voipfone" to "#0284C7", "aa" to "#E4002B", "maxo" to "#0EA5E9",
+        "crazytel" to "#F59E0B", "ovh_be" to "#123F6D", "3cx" to "#F59E0B", "sipnet" to "#3B82F6",
+        "other" to "#64748B"
+    )
+
+    fun brandColorHex(id: String): String = brandColors[id] ?: "#546E7A"
+
+    /** The balance portal CallerX should pre-fill for a provider (empty when unknown). */
+    fun portalFor(p: SipProvider?): String = p?.portal.orEmpty()
+
     /** Two characters for the round badge in front of a provider name. */
     fun monogram(name: String): String {
         val words = name.replace("(", " ").replace(")", " ").split(" ").filter { it.isNotBlank() }

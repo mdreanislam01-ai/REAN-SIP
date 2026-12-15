@@ -116,11 +116,27 @@ jobs:
       - name: Publish installable APK download
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: callerx-v1.5.103
-          name: CallerX Android APK v1.5.103
+          tag_name: callerx-v1.5.104
+          name: CallerX Android APK v1.5.104
           target_commitish: ${{ github.sha }}
           body: |
             Installable CallerX Android APK.
+
+            v1.5.104 — setup screens fixed, provider logos, balance website in the wizard:
+            - Nothing is cut off any more: every page now pins its main button at the bottom and
+              puts the body in a weighted scroll area, the list pages use a weighted LazyColumn
+              (the v1.5.103 list overflowed its column), and the top bar is inset below the status
+              bar so "Welcome"/"Account setup" no longer collide with the clock.
+            - Motion: pages slide+fade in, the splash logo springs in, the status of each transport
+              animates, the ready tick pops. All with the app's own theme colours.
+            - Every provider now has its own logo tile (brand colour + initials). A real logo file
+              dropped in as res/drawable/logo_<providerId> replaces the tile automatically.
+            - New in the wizard: a "Balance website" card. The provider's own portal is filled in
+              automatically, and for any company (or a manual account) the page, its login, a
+              direct balance API and the currency can all be set right there. The balance chip in
+              the app then works exactly as before.
+            - Provider list rows are bigger, show the operator code + server, and the country list
+              is collapsible with a "show more" for Bangladesh.
 
             v1.5.103 — CallerX account setup with a provider list (CallerX branding throughout):
             - New setup flow: splash → terms & data disclosure → login → provider list → provider →
