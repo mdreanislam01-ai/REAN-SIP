@@ -699,7 +699,7 @@ private fun ProvidersStep(onPick: (SipProvider) -> Unit) {
                             )
                         }
                         AnimatedVisibility(visible = open) {
-                            Column(Modifier.padding(horizontal = 12.dp, bottom = 8.dp)) {
+                            Column(Modifier.padding(horizontal = 12.dp).padding(bottom = 8.dp)) {
                                 val visible = if (country == "Bangladesh" && !showAllBd) list.take(4) else list
                                 Card(
                                     shape = RoundedCornerShape(16.dp),
@@ -834,12 +834,13 @@ private fun ProviderStep(
                 Text(note, fontSize = 11.5.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, textAlign = TextAlign.Center)
                 Spacer(Modifier.height(6.dp))
             }
-            if (!provider?.host.isNullOrBlank()) {
+            val pv = provider
+            if (pv != null && pv.host.isNotBlank()) {
                 Surface(shape = RoundedCornerShape(20.dp), color = MaterialTheme.colorScheme.surface) {
                     Row(Modifier.padding(horizontal = 12.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
                         Icon(Icons.Filled.Dns, null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(14.dp))
                         Spacer(Modifier.width(6.dp))
-                        Text("${provider.host}:${provider.port}", fontSize = 11.5.sp, color = MaterialTheme.colorScheme.onSurface)
+                        Text("${pv.host}:${pv.port}", fontSize = 11.5.sp, color = MaterialTheme.colorScheme.onSurface)
                     }
                 }
             }
