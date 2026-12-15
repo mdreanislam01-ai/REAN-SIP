@@ -540,6 +540,65 @@ private fun loadSipAccounts(context: Context): List<SipAccount> {
     } catch (_: Exception) { emptyList() }
 }
 
+/**
+ * v1.5.102 — makes the account details survive whatever the user pastes into the form, so a
+ * SIP account works first time like it does in Zoiper: "sip:0171…@server.com:5061;transport=tls"
+ * in one box, a portal URL as the server, an auth name with the domain attached, etc.
+ * Nothing here changes how a number is dialled — only how the account itself is stored.
+ */
+internal fun normalizeSipAccount(input: SipAccount): SipAccount {
+    var user = input.user.trim()
+    var domain = input.domain.trim()
+    var port = input.port.trim()
+    var proxy = input.proxy.trim()
+
+    /* A full URI pasted into the server box. */
+    for (prefix in listOf("sips:", "sip:", "https://", "http://")) {
+        if (domain.startsWith(prefix, ignoreCase = true)) domain = domain.substring(prefix.length)
+    }
+    if (domain.contains(";")) domain = domain.substringBefore(";")
+    domain = domain.trimEnd('/')
+    while (domain.endsWith("/")) domain = domain.dropLast(1)
+
+    /* user@domain typed into the username box. */
+    if (user.contains("@")) {
+        val host = user.substringAfter("@").trim()
+        user = user.substringBefore("@").trim()
+        if (domain.isBlank()) domain = host
+    }
+    user = user.removePrefix("sip:").removePrefix("sips:").trim()
+
+    /* host:port typed into the server box. */
+    if (domain.contains(":") && !domain.startsWith("[")) {
+        val tail = domain.substringAfterLast(":")
+        if (tail.toIntOrNull() != null) {
+            port = tail
+            domain = domain.substringBeforeLast(":")
+        }
+    }
+    domain = domain.trim()
+
+    val transport = input.transport.trim().uppercase().let { if (it.isBlank()) "AUTO" else it }
+    if (port.isBlank()) port = if (transport == "TLS") "5061" else "5060"
+
+    /* An outbound proxy pasted as a bare host gets a scheme, so liblinphone can parse it. */
+    if (proxy.isNotBlank()) {
+        proxy = proxy.trim()
+        if (!proxy.startsWith("sip:", true) && !proxy.startsWith("sips:", true)) proxy = "sip:$proxy"
+    }
+
+    return input.copy(
+        name = input.name.trim().ifBlank { user.ifBlank { domain } },
+        user = user,
+        pass = input.pass.trim(),
+        domain = domain.lowercase(java.util.Locale.US),
+        port = port,
+        transport = transport,
+        proxy = proxy,
+        displayName = input.displayName.trim()
+    )
+}
+
 private fun saveSipAccounts(context: Context, list: List<SipAccount>) {
     val arr = JSONArray()
     list.forEach { a ->
@@ -725,6 +784,10 @@ object SipEngine {
     /* The attempt that is being replaced by the next dial-plan format (its late teardown
        events must not kill the call that replaced it). */
     private var dialRetryFrom: Call? = null
+    /* How many times the current dial already waited for leftover call objects to be released. */
+    private var dialCleanRetries = 0
+    /* True once the engine was rebuilt automatically for the current dial (max. once). */
+    private var dialCoreRebuilt = false
 
     /* ---------- v1.5.96 · carrier rescue ----------
        Some mobile-data packs let the account REGISTER but silently drop the INVITE: the call
@@ -2159,6 +2222,62 @@ object SipEngine {
         }, 350L)
     }
 
+    /**
+     * v1.5.102 — automatic account setup, the way Zoiper does it: the user types
+     * user / password / server and CallerX finds the transport that actually registers
+     * (UDP → TCP → TLS), stores it on the account and never asks again. No setting, no
+     * "try TCP" advice.
+     */
+    fun startAccountAutoTune(key: String) {
+        val ctx = appContext ?: return
+        if (key.isBlank()) return
+        if (callActive) { mainHandler.postDelayed({ startAccountAutoTune(key) }, 4000L); return }
+        try { SipLogBuffer.append("INFO", "account", "auto-detecting the working transport for $key") } catch (_: Throwable) { }
+        tuneTransport(key, listOf("udp", "tcp", "tls"), 0)
+    }
+
+    private fun tuneTransport(key: String, order: List<String>, index: Int) {
+        val ctx = appContext ?: return
+        if (callActive) { mainHandler.postDelayed({ tuneTransport(key, order, index) }, 4000L); return }
+        if (index >= order.size) {
+            try { SipLogBuffer.append("WARN", "account", "no transport of UDP/TCP/TLS registered $key — check the username, password and server") } catch (_: Throwable) { }
+            return
+        }
+        val transport = order[index]
+        transportOverride[key] = transport
+        try { applyAccounts(ctx) } catch (_: Exception) { }
+        fun poll(elapsed: Long) {
+            val state = accountRegStates[key]
+            if (state == "ok") {
+                persistAccountTransport(key, transport)
+                try { SipLogBuffer.append("INFO", "account", "$key registered over ${transport.uppercase()} — the account is now set to it automatically") } catch (_: Throwable) { }
+                return
+            }
+            if (elapsed >= 7_000L) { tuneTransport(key, order, index + 1); return }
+            mainHandler.postDelayed({ poll(elapsed + 700L) }, 700L)
+        }
+        mainHandler.postDelayed({ poll(0L) }, 1_200L)
+    }
+
+    /** Stores the transport that worked on the account itself (shown in Settings afterwards). */
+    private fun persistAccountTransport(key: String, transport: String) {
+        val ctx = appContext ?: return
+        try {
+            val list = loadSipAccounts(ctx).toMutableList()
+            var changed = false
+            for (i in list.indices) {
+                if (accountKeyOf(list[i].user, list[i].domain) == key && !list[i].transport.equals(transport, ignoreCase = true)) {
+                    list[i] = list[i].copy(transport = transport.uppercase())
+                    changed = true
+                }
+            }
+            if (changed) {
+                saveSipAccounts(ctx, list)
+                CallBridge.activity?.accountsTick?.let { CallBridge.activity?.accountsTick = it + 1 }
+            }
+        } catch (_: Exception) { }
+    }
+
     /** Applies the STUN/ICE settings immediately and re-registers every account. */
     fun applyNetworkSettings() {
         val ctx = appContext ?: return
@@ -2218,7 +2337,10 @@ object SipEngine {
                     a.transport.equals("tls", ignoreCase = true) -> "tls"
                     negotiated != null -> negotiated
                     forceTcpEnabled(context) -> "tcp"
-                    else -> a.transport.lowercase().ifBlank { "udp" }
+                    /* v1.5.102 — "Auto" accounts start on UDP (what every Bangladeshi panel
+                       speaks) and the automatic tuner (startAccountAutoTune) moves the account to
+                       TCP/TLS by itself when UDP cannot register. No setting for the user. */
+                    else -> a.transport.lowercase().ifBlank { "udp" }.let { if (it == "auto") "udp" else it }
                 }
                 val port = a.port.trim().ifBlank { if (transport == "tls") "5061" else "5060" }
                 val serverStr = when {
@@ -2231,6 +2353,27 @@ object SipEngine {
                 val server = Factory.instance().createAddress(serverStr) ?: continue
                 params.setIdentityAddress(identity)
                 params.setServerAddress(server)
+                /* v1.5.102 — THE fix for "REGISTER works but the call never leaves the phone".
+                   `setServerAddress()` only stores the proxy used for REGISTER; a liblinphone
+                   INVITE is routed by AccountParams::routes and, when those are EMPTY, belle-sip
+                   sends it straight to the domain written in the Request-URI (verified in
+                   liblinphone 5.4 `make_routes_for_account()`). Linphone and Zoiper always send
+                   the INVITE through the account's own proxy/server, so this is what CallerX does
+                   now: the proxy address becomes the route for INVITE / ACK / BYE / OPTIONS.
+                   Nothing about the dialled number changes — only where the packet is sent. */
+                try {
+                    params.setOutboundProxyEnabled(true)
+                    /* The call must leave on the same transport that just registered. */
+                    try {
+                        when (transport) {
+                            "tcp" -> params.setTransport(org.linphone.core.TransportType.Tcp)
+                            "tls" -> params.setTransport(org.linphone.core.TransportType.Tls)
+                            else -> params.setTransport(org.linphone.core.TransportType.Udp)
+                        }
+                    } catch (_: Throwable) { }
+                } catch (t: Throwable) {
+                    recordNonFatal("outbound proxy route", t)
+                }
                 /* Every ENABLED account must stay registered, otherwise it can never receive
                    an incoming call (multi-account: all lines online at the same time). */
                 params.setRegisterEnabled(a.enabled)
@@ -2882,6 +3025,28 @@ object SipEngine {
                     val call = liveCall() ?: return
                     val st = try { call.state } catch (_: Exception) { return }
                     if (st != Call.State.OutgoingInit && st != Call.State.OutgoingProgress) return
+                    /* v1.5.102 — a silent drop on the first number form is usually an SBC that
+                       ignores a leading '+' (or wants the national form). Try the next form of
+                       the SAME number before blaming the transport — that is what makes the
+                       dialler behave like Zoiper, which simply sends what it is given and lets
+                       the provider match it. */
+                    if (dialIndex < dialCandidates.lastIndex) {
+                        dialIndex += 1
+                        val nextForm = dialCandidates.getOrNull(dialIndex) ?: return
+                        try {
+                            SipLogBuffer.append("WARN", "dial", "no SIP reply to the INVITE to ${dialUsedUri} for 18 s → trying the same number as “$nextForm”")
+                        } catch (_: Throwable) { }
+                        dialRetryFrom = call
+                        sipCallLogged = true
+                        val stale = activeSipLogTs
+                        activeSipLogTs = 0L
+                        appContext?.let { removeSipLogRow(it, stale) }
+                        try { call.terminate() } catch (_: Throwable) { }
+                        mainHandler.postDelayed({
+                            try { startSipCall(dialOriginalNumber, dialName, dialAccountIndex, dialVideo, nextForm) } catch (_: Throwable) { }
+                        }, 400L)
+                        return
+                    }
                     val stage = nextTransportStage() ?: return
                     try {
                         SipLogBuffer.append("WARN", "dial", "no SIP reply to the INVITE to ${dialUsedUri} for 18 s → trying $stage")
@@ -2945,6 +3110,17 @@ object SipEngine {
             } catch (_: Throwable) { }
         }
         mainHandler.postDelayed({ rebuildAccountsThenRedial(0) }, 400L)
+    }
+
+    /* Waits for the freshly rebuilt engine to register, then dials the same URI again. */
+    private fun dialAfterEngineRebuild(attempt: Int) {
+        val registered = try { isRegistered || accountRegStates.values.any { it == "ok" } } catch (_: Exception) { isRegistered }
+        if (!registered && attempt < 10) {
+            mainHandler.postDelayed({ dialAfterEngineRebuild(attempt + 1) }, 900L)
+            return
+        }
+        val uri = dialUsedUri
+        startSipCall(dialOriginalNumber, dialName, dialAccountIndex, dialVideo, uri, rescue = true)
     }
 
     /** Rebuilding the accounts restarts the core, so it waits until the dead call is gone. */
@@ -3032,12 +3208,31 @@ object SipEngine {
         } catch (_: Throwable) { }
     }
 
+    /**
+     * v1.5.102 — the last few SIP lines of THIS call, so the user (and the screenshot) shows what
+     * the provider actually answered: "INVITE sent, 403 Forbidden", "no reply at all", etc.
+     * Read from the same buffer the Live SIP logs screen shows.
+     */
+    fun sipTraceHint(): String {
+        return try {
+            val rows = SipLogBuffer.entries.take(120).filter { e ->
+                val m = e.message
+                m.contains("INVITE", true) || m.contains("SIP/2.0", true) ||
+                    m.contains("CSeq", true) || m.contains("calling [", true) ||
+                    m.contains("Maximum amount of simultaneous calls", true) ||
+                    m.contains("sound", true) && m.contains("locked", true)
+            }.map { it.message.replace(Regex("\\s+"), " ").trim() }
+            if (rows.isEmpty()) "the SIP stack wrote no INVITE line at all"
+            else rows.take(3).joinToString(" | ").take(300)
+        } catch (_: Throwable) { "unavailable" }
+    }
+
     /** Readable message when every attempt was rejected: it names the reason and what to change. */
     private fun outgoingDialHelp(number: String, reason: String): String {
         val tried = dialCandidates.joinToString(", ").ifBlank { number }
         val media = looksLikeMediaRefusal(reason)
         if (looksLikeNoResponse(reason)) {
-            return "No reply at all from the SIP provider for $number ($reason). The account is online " +
+            return "No reply at all from the SIP provider for $number ($reason). SIP says: ${sipTraceHint()}. The account is online " +
                 "(incoming calls work), so the network is eating the outgoing INVITE — some mobile-data " +
                 "packs do exactly that while Wi-Fi and other SIMs work. CallerX already retried this " +
                 "call over TCP, TLS and TCP with G.711 audio. What to do: (1) go back to Wi-Fi or " +
@@ -3046,7 +3241,7 @@ object SipEngine {
                 "data APN blocks VoIP. Details: Settings → Live SIP logs (domain dial)."
         }
         val sent = if (lastInviteTarget.isBlank()) "" else " Sent: $lastInviteTarget."
-        return "The provider rejected the call to $number ($reason).$sent CallerX dialled exactly the " +
+        return "The provider rejected the call to $number ($reason). SIP says: ${sipTraceHint()}.$sent CallerX dialled exactly the " +
             "number you typed and then tried: $tried — the same digits the other SIP apps send. " +
             (if (media) "It also retried once with G.711-only audio, so this is the media offer, not " +
                 "the number: ask the provider which codec/CLI it expects. "
@@ -3160,26 +3355,30 @@ object SipEngine {
                 prepareRecordingForNewCall(clean, name, params)
                 if (lowBw) try { params.setLowBandwidthEnabled(true) } catch (_: Throwable) { }
             }
-            /* v1.5.101 — a call object that was never released (a failed attempt, a transport
-               rescue, a cancelled dial) makes liblinphone refuse to create the next INVITE, and
-               then NO account can place a call until the app is restarted. Anything that is not a
-               live call is terminated here before the new INVITE is created. */
-            try {
-                val stale = c.calls.filter { cc ->
-                    val st = try { cc.state } catch (_: Exception) { Call.State.Released }
-                    st == Call.State.End || st == Call.State.Released || st == Call.State.Error
+            /* v1.5.102 — the failure mode that made NO account able to place a call: a call
+               object liblinphone still keeps (a failed attempt, a transport rescue, a cancelled
+               dial). liblinphone then answers inviteAddress() with NULL — no INVITE on the wire,
+               no error from the provider — while the phone keeps showing “Calling…”, and after a
+               few of those every account is blocked until the app is force-stopped. Before every
+               fresh dial the core is emptied and the dial is repeated once the release has
+               actually been processed. */
+            if (uriNumber.isBlank() && !hasAnySipCall()) {
+                val held = try { c.calls.toList() } catch (_: Exception) { emptyList() }
+                if (held.isNotEmpty()) {
+                    try {
+                        SipLogBuffer.append("WARN", "dial", "releasing ${held.size} leftover call object(s) before dialling")
+                        held.forEach { cc -> try { cc.terminate() } catch (_: Throwable) { } }
+                        try { c.terminateAllCalls() } catch (_: Throwable) { }
+                    } catch (_: Throwable) { }
+                    if (dialCleanRetries < 2) {
+                        dialCleanRetries += 1
+                        mainHandler.postDelayed({
+                            try { startSipCall(number, name, accountIndex, video, "", rescue) } catch (_: Throwable) { }
+                        }, 500L)
+                        return true
+                    }
                 }
-                if (stale.isNotEmpty()) {
-                    SipLogBuffer.append("WARN", "dial", "clearing ${stale.size} leftover call object(s) before dialling")
-                    stale.forEach { cc -> try { cc.terminate() } catch (_: Throwable) { } }
-                    mainHandler.postDelayed({
-                        /* the rest of the dial runs after the core processes the release */
-                        try {
-                            if (TelecomCallBridge.currentCall == null) TelecomCallBridge.state = ""
-                        } catch (_: Throwable) { }
-                    }, 50L)
-                }
-            } catch (_: Throwable) { }
+            }
             var call = if (params != null) {
                 try { c.inviteAddressWithParams(address, params) } catch (_: Throwable) { null }
             } else null
@@ -3196,14 +3395,31 @@ object SipEngine {
                 )
             } catch (_: Throwable) { }
             if (call == null) {
-                val why = "The SIP stack refused to start the call to $target. " +
-                    "Open Settings → SIP network → “Rebuild the SIP engine” once, then try again. " +
-                    "If it repeats, send Settings → Live SIP logs → SIP."
+                /* v1.5.102 — do not leave the user with an instruction: rebuild the engine once,
+                   re-register and redial the same number automatically. */
+                if (!dialCoreRebuilt) {
+                    dialCoreRebuilt = true
+                    try {
+                        SipLogBuffer.append("WARN", "dial", "the SIP stack refused the INVITE for $target → rebuilding the engine and redialling once")
+                    } catch (_: Throwable) { }
+                    mainHandler.post { try { android.widget.Toast.makeText(appContext ?: return@post, lx("The SIP engine got stuck — rebuilding it and dialling again…", "SIP ইঞ্জিন আটকে গেছে — নতুন করে চালু করে আবার কল করা হচ্ছে…"), android.widget.Toast.LENGTH_LONG).show() } catch (_: Throwable) { } }
+                    mainHandler.postDelayed({
+                        try {
+                            hardResetCore()
+                            mainHandler.postDelayed({ dialAfterEngineRebuild(0) }, 1800L)
+                        } catch (_: Throwable) { }
+                    }, 200L)
+                    return true
+                }
+                val why = "The SIP stack refused to start the call to $target after rebuilding the engine. " +
+                    "SIP trace: ${sipTraceHint()}. Full log: Settings → Live SIP logs → SIP."
                 a?.errorMessage = why
                 mainHandler.post { try { android.widget.Toast.makeText(appContext ?: return@post, why, android.widget.Toast.LENGTH_LONG).show() } catch (_: Throwable) { } }
                 return false
             }
             activeCall = call
+            dialCleanRetries = 0
+            dialCoreRebuilt = false
             lastCallState = "Calling…"
             a?.callState = lastCallState
             /* v1.5.96: silent INVITE drop detection (a data SIM that lets the account
@@ -5798,14 +6014,21 @@ class MainActivity : FragmentActivity() {
     }
     fun upsertAccount(entry: SipAccount, editIndex: Int) {
         val list = accountsList().toMutableList()
-        var normalized = entry
+        /* v1.5.102 — clean up whatever was pasted into the form (sip: prefix, host:port,
+           user@host, portal URL) so the account registers first time. */
+        val normalized = normalizeSipAccount(entry)
         if (editIndex in list.indices) list[editIndex] = normalized else { list.add(normalized); }
         if (normalized.isDefault || list.size == 1) {
             val idx = if (editIndex in list.indices) editIndex else list.size - 1
             for (i in list.indices) list[i] = list[i].copy(isDefault = i == idx)
         }
         saveAccounts(list)
+        SipEngine.clearRememberedDialFormat(SipPortalStore.accountKey(normalized.user, normalized.domain))
         applyAccounts()
+        /* "Auto" (or a brand-new account): let the engine find UDP/TCP/TLS for the user. */
+        if (normalized.transport.isBlank() || normalized.transport.equals("AUTO", true)) {
+            SipEngine.startAccountAutoTune(SipPortalStore.accountKey(normalized.user, normalized.domain))
+        }
     }
     fun removeAccount(index: Int) {
         val list = accountsList().toMutableList()
@@ -6704,6 +6927,15 @@ class MainActivity : FragmentActivity() {
 private fun CallerXApp(activity: MainActivity) {
     var tab by rememberSaveable { mutableStateOf("Calls") }
     var screen by rememberSaveable { mutableStateOf("home") }
+    /* v1.5.102 — first run: one Zoiper-style screen that adds the SIP account, instead of an
+       empty dialler with no account and a call that silently fails. */
+    LaunchedEffect(Unit) {
+        try {
+            val firstRun = !activity.getSharedPreferences("callerx", Context.MODE_PRIVATE).getBoolean("onboard:done", false)
+            val noAccount = activity.accountsList().none { it.user.isNotBlank() && it.domain.isNotBlank() }
+            if (firstRun && noAccount) screen = "onboard"
+        } catch (_: Throwable) { }
+    }
     var filter by remember { mutableStateOf("All") }
     var query by remember { mutableStateOf("") }
     val searchFocus = remember { FocusRequester() }
@@ -7046,7 +7278,11 @@ private fun CallerXApp(activity: MainActivity) {
          so the dialer and lists never stretch across a 10" screen. */
       Box(Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
         Box(Modifier.fillMaxHeight().widthIn(max = 520.dp).fillMaxWidth()) {
-        if (screen == "call") {
+        if (screen == "onboard") {
+            SipOnboardingScreen(activity,
+                onDone = { screen = "home"; tab = "Calls"; activity.applyAccounts(); activity.accountsTick++ },
+                onSkip = { screen = "home"; tab = "Calls" })
+        } else if (screen == "call") {
             NativeCallScreen(activity, dark, amoled,
                 onTheme = { dark = it; prefs.edit().putBoolean("dark", it).apply() },
                 onMinimize = { goHome("Calls") },
@@ -12425,7 +12661,8 @@ private fun SipFormScreen(activity: MainActivity, editIndex: Int, onBack: () -> 
     var pass by remember { mutableStateOf(existing?.pass ?: "") }
     var domain by remember { mutableStateOf(existing?.domain ?: "") }
     var port by remember { mutableStateOf(existing?.port ?: "5060") }
-    var transport by remember { mutableStateOf(existing?.transport ?: "UDP") }
+    /* v1.5.102 — new accounts default to "Auto": the engine finds UDP/TCP/TLS itself. */
+    var transport by remember { mutableStateOf(existing?.transport ?: "AUTO") }
     var proxy by remember { mutableStateOf(existing?.proxy ?: "") }
     var displayName by remember { mutableStateOf(existing?.displayName ?: "") }
     var autoBoot by remember { mutableStateOf(existing?.autoBoot ?: true) }
@@ -12481,8 +12718,13 @@ private fun SipFormScreen(activity: MainActivity, editIndex: Int, onBack: () -> 
                         OutlinedTextField(port, { port = it }, Modifier.weight(0.8f), label = { Text("Port", fontSize = 12.sp) }, singleLine = true, shape = RoundedCornerShape(14.dp))
                     }
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        listOf("UDP", "TCP", "TLS", "WSS").forEach { t ->
-                            FilterChip(selected = transport == t, onClick = { transport = t }, label = { Text(t, fontSize = 12.sp) }, shape = RoundedCornerShape(10.dp))
+                        listOf("AUTO", "UDP", "TCP", "TLS", "WSS").forEach { t ->
+                            FilterChip(
+                                selected = transport.equals(t, ignoreCase = true),
+                                onClick = { transport = t },
+                                label = { Text(if (t == "AUTO") lx("Auto", "অটো") else t, fontSize = 12.sp) },
+                                shape = RoundedCornerShape(10.dp)
+                            )
                             Spacer(Modifier.width(6.dp))
                         }
                         Spacer(Modifier.weight(1f))
