@@ -116,11 +116,31 @@ jobs:
       - name: Publish installable APK download
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: callerx-v1.5.102
-          name: CallerX Android APK v1.5.102
+          tag_name: callerx-v1.5.103
+          name: CallerX Android APK v1.5.103
           target_commitish: ${{ github.sha }}
           body: |
             Installable CallerX Android APK.
+
+            v1.5.103 — CallerX account setup with a provider list (CallerX branding throughout):
+            - New setup flow: splash → terms & data disclosure → login → provider list → provider →
+              username + password → automatic transport detection → account ready. The layout
+              follows the Zoiper-style flow you asked for, but every colour, the logo, the terms,
+              the privacy text and all wording are CallerX's own — no Zoiper asset, name or
+              paid-version text is used anywhere.
+            - Provider list: 30 real BTRC-licensed Bangladeshi IPTSP operators (Sarkar Communication
+              09649, ICC 09639, Amber IT 09611, BDCOM 09666, MetroNet 09612, Link3 09678, BRACNet
+              09677, Agni 09606, ADN 09610, Fusion 09604, Next Online 09614, Race 09643, BTCL Alaap
+              09696/09697, BD iT Zone, NEO, AmarIP, IP Call BD and more) plus international ones
+              (Twilio, Telnet/Telnyx, Callcentric, VoIP.ms, Exotel, sipgate, Zadarma, MaxoTel…).
+              Search by name, operator code or server.
+            - Choosing a provider pre-fills server, port and transport, so only the username and
+              password are needed; the SIP server stays editable for a provider that uses a
+              different host, and the transport is found automatically (UDP → TCP → TLS) and saved
+              on the account.
+            - Backing out of the detection screen removes the half-configured account again, and
+              the wizard is re-openable from Settings → SIP accounts → "Set up from a provider list".
+            - Nothing else in the app changed; no Zoiper functionality is used.
 
             v1.5.102 — outgoing calls fixed at the SIP level + Zoiper-style first-run setup:
             - THE call never left the phone because the INVITE had no route: liblinphone only

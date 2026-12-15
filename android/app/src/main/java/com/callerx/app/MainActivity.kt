@@ -880,6 +880,13 @@ object SipEngine {
        system killed it while locked) immediately shows the right call screen. */
     var isRegistered by mutableStateOf(false)
     val accountRegStates = mutableStateMapOf<String, String>()
+    /* v1.5.103 — live result of the automatic transport detection, read by the setup wizard:
+       "testing" / "found" / "notfound" per transport, plus the winner. */
+    val tuneStates = mutableStateMapOf<String, String>()
+    var tuneWinner by mutableStateOf("")
+    var tuneRunning by mutableStateOf(false)
+    var tuneTarget by mutableStateOf("")
+
     fun accountStatus(user: String, domain: String): String =
         accountRegStates["${user.trim()}@${domain.trim().lowercase(java.util.Locale.US)}"] ?: "offline"
     fun hasAnySipCall(): Boolean = try {
@@ -2232,6 +2239,7 @@ object SipEngine {
         val ctx = appContext ?: return
         if (key.isBlank()) return
         if (callActive) { mainHandler.postDelayed({ startAccountAutoTune(key) }, 4000L); return }
+        tuneStates.clear(); tuneWinner = ""; tuneTarget = key; tuneRunning = true
         try { SipLogBuffer.append("INFO", "account", "auto-detecting the working transport for $key") } catch (_: Throwable) { }
         tuneTransport(key, listOf("udp", "tcp", "tls"), 0)
     }
@@ -2240,20 +2248,30 @@ object SipEngine {
         val ctx = appContext ?: return
         if (callActive) { mainHandler.postDelayed({ tuneTransport(key, order, index) }, 4000L); return }
         if (index >= order.size) {
+            tuneRunning = false
             try { SipLogBuffer.append("WARN", "account", "no transport of UDP/TCP/TLS registered $key — check the username, password and server") } catch (_: Throwable) { }
             return
         }
         val transport = order[index]
+        if (tuneTarget != key) return
+        tuneStates[transport] = "testing"
         transportOverride[key] = transport
         try { applyAccounts(ctx) } catch (_: Exception) { }
         fun poll(elapsed: Long) {
             val state = accountRegStates[key]
             if (state == "ok") {
+                tuneStates[transport] = "found"
+                tuneWinner = transport
+                tuneRunning = false
                 persistAccountTransport(key, transport)
                 try { SipLogBuffer.append("INFO", "account", "$key registered over ${transport.uppercase()} — the account is now set to it automatically") } catch (_: Throwable) { }
                 return
             }
-            if (elapsed >= 7_000L) { tuneTransport(key, order, index + 1); return }
+            if (elapsed >= 7_000L) {
+                tuneStates[transport] = "notfound"
+                tuneTransport(key, order, index + 1)
+                return
+            }
             mainHandler.postDelayed({ poll(elapsed + 700L) }, 700L)
         }
         mainHandler.postDelayed({ poll(0L) }, 1_200L)
@@ -7281,7 +7299,8 @@ private fun CallerXApp(activity: MainActivity) {
         if (screen == "onboard") {
             SipOnboardingScreen(activity,
                 onDone = { screen = "home"; tab = "Calls"; activity.applyAccounts(); activity.accountsTick++ },
-                onSkip = { screen = "home"; tab = "Calls" })
+                onSkip = { screen = "home"; tab = "Calls" },
+                onQr = { showQrScanner = true })
         } else if (screen == "call") {
             NativeCallScreen(activity, dark, amoled,
                 onTheme = { dark = it; prefs.edit().putBoolean("dark", it).apply() },
@@ -7299,6 +7318,7 @@ private fun CallerXApp(activity: MainActivity) {
                 })
         } else if (screen == "sip") {
             SipAccountsScreen(activity, onBack = { screen = "settings" }, onAdd = { sipFormIndex = -1; screen = "sipform" },
+                onWizard = { screen = "onboard" },
                 onEdit = { i -> sipFormIndex = i; screen = "sipform" },
                 onDelete = { i -> accountToDelete = i },
                 onToggle = { i, en -> activity.setAccountEnabled(i, en) },
@@ -12482,7 +12502,8 @@ private fun SipAccountsScreen(
     onShowQr: (SipAccount) -> Unit = {},
     onRefreshBalance: (SipAccount) -> Unit = {},
     onOpenPortal: (SipAccount) -> Unit = {},
-    onNetwork: () -> Unit = {}
+    onNetwork: () -> Unit = {},
+    onWizard: (() -> Unit)? = null
 ) {
     val accounts = activity.accountsList()
     val ctx = LocalContext.current
@@ -12509,6 +12530,18 @@ private fun SipAccountsScreen(
                         fontSize = 11.5.sp, color = MaterialTheme.colorScheme.onSurfaceVariant,
                         lineHeight = 15.sp, modifier = Modifier.padding(top = 2.dp, bottom = 6.dp)
                     )
+                    if (onWizard != null) {
+                        /* v1.5.103 — the provider-list setup wizard, reachable any time. */
+                        Button(
+                            onClick = onWizard,
+                            modifier = Modifier.fillMaxWidth().padding(vertical = 6.dp),
+                            shape = RoundedCornerShape(14.dp)
+                        ) {
+                            Icon(Icons.Filled.AutoFixHigh, null, modifier = Modifier.size(17.dp))
+                            Spacer(Modifier.width(8.dp))
+                            Text(lx("Set up from a provider list", "প্রোভাইডার তালিকা দিয়ে সেটআপ"), fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+                        }
+                    }
                     if (accounts.isEmpty()) Text(lx("No SIP account yet. Tap + Add to connect your VoIP provider.", "এখনো কোনো SIP অ্যাকাউন্ট নেই। যোগ করতে + চাপুন।"), fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(vertical = 10.dp))
                     accounts.forEachIndexed { i, a ->
                         val accKey = "${a.user}@${a.domain}"
