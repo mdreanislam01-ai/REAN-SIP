@@ -2127,6 +2127,38 @@ object SipEngine {
             ?.getBoolean("setting:autoSwitchAudio", true) ?: true
     } catch (_: Exception) { true }
 
+    /**
+     * v1.5.101 — rebuild the whole SIP engine (core + accounts). This clears a wedged core or a
+     * call object that never got released, which is the one failure mode where no account can
+     * place a call until the app is force-stopped. Reachable from Settings → SIP network.
+     */
+    fun hardResetCore() {
+        val ctx = appContext ?: return
+        try { SipLogBuffer.append("WARN", "sip", "rebuilding the SIP engine on request") } catch (_: Throwable) { }
+        try { core?.calls?.forEach { cc -> try { cc.terminate() } catch (_: Throwable) { } } } catch (_: Throwable) { }
+        try { core?.stop() } catch (_: Throwable) { }
+        mainHandler.postDelayed({
+            try {
+                core = null
+                activeCall = null
+                callActive = false
+                callConnected = false
+                isRegistered = false
+                accountRegStates.clear()
+                transportOverride.clear()
+                transportTries.clear()
+                transportLastSwitch.clear()
+                resetAudioWatchdog()
+                disarmDialWatchdog()
+                ensureStarted(ctx)
+                applyAccounts(ctx)
+                CallBridge.activity?.let { act -> act.resumeTick = act.resumeTick + 1; act.accountsTick = act.accountsTick + 1 }
+            } catch (t: Throwable) {
+                recordNonFatal("hardResetCore", t)
+            }
+        }, 350L)
+    }
+
     /** Applies the STUN/ICE settings immediately and re-registers every account. */
     fun applyNetworkSettings() {
         val ctx = appContext ?: return
@@ -2667,8 +2699,20 @@ object SipEngine {
      * for a provider that explicitly answers "not found / invalid number" (404, 484, 485, 604),
      * never as the first attempt.
      */
+    /** ০১২৩৪৫৬৭৮৯ / ٠١٢٣٤٥٦٧٨٩ → 0123456789 (a Bengali contact is a real dialler input). */
+    private fun asciiDigits(input: String): String = buildString {
+        for (ch in input) {
+            when (ch) {
+                in '\u09E6'..'\u09EF' -> append('0' + (ch - '\u09E6'))   /* Bengali */
+                in '\u0660'..'\u0669' -> append('0' + (ch - '\u0660'))   /* Arabic-Indic */
+                in '\u06F0'..'\u06F9' -> append('0' + (ch - '\u06F0'))   /* Persian */
+                else -> append(ch)
+            }
+        }
+    }
+
     fun dialFormats(number: String, accountKey: String): List<String> {
-        val raw = number.trim()
+        val raw = asciiDigits(number.trim())
         if (raw.startsWith("sip:", ignoreCase = true) || raw.contains("@")) return listOf(raw)
         /* Only spaces, dashes, brackets and dots are removed; everything else stays as typed.
            A leading '+' the user typed is kept exactly like Linphone keeps it. */
@@ -3016,7 +3060,7 @@ object SipEngine {
         val a = CallBridge.activity
         callStartedAtMirror = 0L
         a?.activeCallSource = "SIP VOIP · HD AUDIO"
-        val clean = number.trim().replace(" ", "").replace("-", "")
+        val clean = asciiDigits(number.trim()).replace(" ", "").replace("-", "")
         if (clean.isEmpty()) { a?.errorMessage = "Enter a phone number or SIP address first."; return false }
         if (core == null) {
             (appContext ?: a?.applicationContext)?.let { ensureStarted(it) }
@@ -3116,10 +3160,49 @@ object SipEngine {
                 prepareRecordingForNewCall(clean, name, params)
                 if (lowBw) try { params.setLowBandwidthEnabled(true) } catch (_: Throwable) { }
             }
-            val call = if (params != null) {
-                try { c.inviteAddressWithParams(address, params) } catch (_: Throwable) { c.inviteAddress(address) }
-            } else c.inviteAddress(address)
-            if (call == null) { a?.errorMessage = "The call could not be started. Check your network connection and SIP account, then try again."; return false }
+            /* v1.5.101 — a call object that was never released (a failed attempt, a transport
+               rescue, a cancelled dial) makes liblinphone refuse to create the next INVITE, and
+               then NO account can place a call until the app is restarted. Anything that is not a
+               live call is terminated here before the new INVITE is created. */
+            try {
+                val stale = c.calls.filter { cc ->
+                    val st = try { cc.state } catch (_: Exception) { Call.State.Released }
+                    st == Call.State.End || st == Call.State.Released || st == Call.State.Error
+                }
+                if (stale.isNotEmpty()) {
+                    SipLogBuffer.append("WARN", "dial", "clearing ${stale.size} leftover call object(s) before dialling")
+                    stale.forEach { cc -> try { cc.terminate() } catch (_: Throwable) { } }
+                    mainHandler.postDelayed({
+                        /* the rest of the dial runs after the core processes the release */
+                        try {
+                            if (TelecomCallBridge.currentCall == null) TelecomCallBridge.state = ""
+                        } catch (_: Throwable) { }
+                    }, 50L)
+                }
+            } catch (_: Throwable) { }
+            var call = if (params != null) {
+                try { c.inviteAddressWithParams(address, params) } catch (_: Throwable) { null }
+            } else null
+            /* v1.5.101 — if the parameterised invite is refused, try the plain one (that is
+               exactly what Linphone's basic dial does) before giving up. */
+            if (call == null) {
+                try { call = c.inviteAddress(address) } catch (_: Throwable) { call = null }
+            }
+            try {
+                SipLogBuffer.append(
+                    if (call != null) "INFO" else "ERROR", "dial",
+                    if (call != null) "INVITE created → $target (transport ${configuredTransport().uppercase()})"
+                    else "the SIP stack refused to create the INVITE for $target (registered=$isRegistered)"
+                )
+            } catch (_: Throwable) { }
+            if (call == null) {
+                val why = "The SIP stack refused to start the call to $target. " +
+                    "Open Settings → SIP network → “Rebuild the SIP engine” once, then try again. " +
+                    "If it repeats, send Settings → Live SIP logs → SIP."
+                a?.errorMessage = why
+                mainHandler.post { try { android.widget.Toast.makeText(appContext ?: return@post, why, android.widget.Toast.LENGTH_LONG).show() } catch (_: Throwable) { } }
+                return false
+            }
             activeCall = call
             lastCallState = "Calling…"
             a?.callState = lastCallState
@@ -3168,7 +3251,7 @@ object SipEngine {
     fun startSecondCall(number: String, accountIndex: Int = -1): Boolean {
         val a = CallBridge.activity
         val c = core ?: return false
-        val clean = number.trim().replace(" ", "").replace("-", "")
+        val clean = asciiDigits(number.trim()).replace(" ", "").replace("-", "")
         if (clean.isEmpty()) { a?.errorMessage = "Enter a number for the second call."; return false }
         return try {
             /* The running call is parked while the second one dials; every failure path below
@@ -12053,6 +12136,17 @@ private fun SipNetworkScreen(activity: MainActivity, onBack: () -> Unit) {
                             shape = RoundedCornerShape(50)
                         ) { Text(lx("Re-register now", "এখনই রি-রেজিস্টার"), fontSize = 13.sp) }
                     }
+                    /* v1.5.101 — the escape hatch when the SIP engine itself is wedged: it is
+                       rebuilt from scratch and every account registers again. */
+                    OutlinedButton(
+                        onClick = {
+                            SipEngine.hardResetCore()
+                            Toast.makeText(ctx, lx("Rebuilding the SIP engine…", "SIP ইঞ্জিন আবার তৈরি হচ্ছে…"), Toast.LENGTH_SHORT).show()
+                            reload++
+                        },
+                        shape = RoundedCornerShape(50),
+                        modifier = Modifier.fillMaxWidth()
+                    ) { Text(lx("Rebuild the SIP engine (use this if no call can be placed)", "SIP ইঞ্জিন আবার তৈরি করুন (কোনো কল না গেলে)"), fontSize = 12.sp) }
                     TextButton(
                         onClick = {
                             stun = ""
