@@ -116,11 +116,33 @@ jobs:
       - name: Publish installable APK download
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: callerx-v1.5.101
-          name: CallerX Android APK v1.5.101
+          tag_name: callerx-v1.5.102
+          name: CallerX Android APK v1.5.102
           target_commitish: ${{ github.sha }}
           body: |
             Installable CallerX Android APK.
+
+            v1.5.102 — outgoing calls fixed at the SIP level + Zoiper-style first-run setup:
+            - THE call never left the phone because the INVITE had no route: liblinphone only
+              sends it to the account's own server when AccountParams has a route (or the request
+              URI domain matches). REGISTER worked because it always goes to the proxy address,
+              which is why the account showed "SIP Online" while calls did nothing. Every account
+              is now set up exactly like Linphone/Zoiper do it: the server address is the outbound
+              proxy/route and the call leaves on the same transport that registered.
+            - Before every call the engine is emptied of leftover call objects (a liblinphone call
+              object that is still held makes inviteAddress() return NULL — no INVITE on the wire,
+              no error, forever) and the dial is repeated once the release is done.
+            - If the SIP stack still refuses the INVITE, CallerX rebuilds the engine and redials the
+              same number automatically instead of showing an instruction.
+            - A call that gets NO reply at all for 18 s now retries the same number in its other
+              normal forms (with/without +, 00, national) before blaming the transport — the dialled
+              digits are still sent exactly as typed first.
+            - The failure message now quotes the SIP line the provider/stack answered with, so the
+              screen itself says what happened; no log needed.
+            - NEW first run: one Zoiper-style screen asks for Username, Password and Server, then
+              CallerX normalises everything (sip: prefix, host:port, user@host, portal URL) and
+              finds the working transport (UDP → TCP → TLS) by itself and stores it on the account.
+              "Auto" is the default for new accounts; Settings → SIP accounts → Add still works.
 
             v1.5.101 — "no call goes out at all" fixed at the source:
             - The SIP trace showed the account registered fine (200 OK over UDP) but NO INVITE was
