@@ -116,11 +116,30 @@ jobs:
       - name: Publish installable APK download
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: callerx-v1.5.104
-          name: CallerX Android APK v1.5.104
+          tag_name: callerx-v1.5.105
+          name: CallerX Android APK v1.5.105
           target_commitish: ${{ github.sha }}
           body: |
             Installable CallerX Android APK.
+
+            v1.5.105 — real provider domains + the speaker no longer switches by itself:
+            - Every Bangladeshi provider domain was checked: the website that answers in DNS today
+              and the SIP host that exists are now in the list. Dead domains from v1.5.104
+              (metronetbd.net, nextfone.net, weblink.com.bd, digicontelecom.com, royalgreenbd.com,
+              alotalk.com.bd, fusion.net.bd, connectbd.net, ipcallbd.com, skytelecom.com.bd) are
+              replaced by the operators' real ones (metro.net.bd, nextonline.com.bd,
+              weblinkltd.com, digicontel.com, royalgreen.net, alobd.com, sip.fusionbd.net,
+              connectbd.com, icc.com.bd, adnsl.net, bangla.net …). Confirmed SIP hosts are on
+              sarker, bditzone, neo, link3, bracnet, fusion, race and telebangla; the rest get the
+              operator's own domain pre-filled, stay editable and are marked as unconfirmed.
+            - Each of those websites is also the pre-filled balance page, and the ones with a real
+              customer portal use it (selfcare.link3.net, portal.bracnet.net, portal.adnsl.com,
+              portal.reddata.com.bd, portal.telebangla.com, billing.amberit.com.bd).
+            - The speaker no longer turns itself on and off during a call: "Automatic" now selects
+              a device explicitly instead of clearing it (ROMs answered that with the loudspeaker),
+              and audio repairs / media refreshes re-apply the route the call is already on instead
+              of overwriting it with the saved setting. A rebuilt audio stream gets the same route
+              back after resume().
 
             v1.5.104 — setup screens fixed, provider logos, balance website in the wizard:
             - Nothing is cut off any more: every page now pins its main button at the bottom and

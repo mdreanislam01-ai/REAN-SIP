@@ -923,6 +923,10 @@ object SipEngine {
     private var speakerChosenByUser = false
     /* True while the loudspeaker was the last route, so turning it off restores the earpiece. */
     private var speakerWasOn = false
+    /* v1.5.105 — the route the live call is actually on. Audio repairs and network/media
+       refreshes re-apply THIS, not the saved setting, which is what made the speaker switch
+       itself on and off in the middle of a call. */
+    private var activeRouteKey = ""
     var lastRegistrationMessage by mutableStateOf("SIP Offline")
     var lastCallState by mutableStateOf("")
     var callActive by mutableStateOf(false)
@@ -1247,6 +1251,9 @@ object SipEngine {
                                 speakerPreferred = false
                                 speakerChosenByUser = false
                                 speakerWasOn = false
+                                /* A brand-new call starts on "Automatic" (headset or earpiece),
+                                   never on the route of the call that just ended. */
+                                activeRouteKey = ""
                                 callConnected = false
                                 callStartedAt = 0L
                                 connectedVibrationFired = false
@@ -1471,6 +1478,7 @@ object SipEngine {
                                 preRecordPath = ""
                                 recordAutoStart = false
                                 speakerWasOn = false
+                                activeRouteKey = ""
                                 /* A G.711-only retry must not leave the phone on a narrow codec
                                    for every later call. */
                                 /* Only restore when no compat retry is being started below. */
@@ -2010,6 +2018,7 @@ object SipEngine {
     fun applyAudioRoute(key: String) {
         val ctx = appContext ?: return
         val am = try { ctx.getSystemService(AudioManager::class.java) } catch (_: Exception) { null } ?: return
+        activeRouteKey = key
         speakerPreferred = key == "speaker"
         speakerChosenByUser = key == "speaker"
         CallBridge.activity?.speaker = key == "speaker"
@@ -2034,9 +2043,24 @@ object SipEngine {
                 if (dev != null) {
                     am.setCommunicationDevice(dev)
                 } else if (key == "auto") {
-                    /* Back to the phone default: Android picks the headset that is plugged in,
-                       otherwise the earpiece. */
-                    am.clearCommunicationDevice()
+                    /* v1.5.105 — "Automatic" means the headset if one is plugged in, otherwise
+                       the earpiece. It used to call clearCommunicationDevice() and let the system
+                       choose; several ROMs (Hyper OS included) answer that with the LOUDSPEAKER,
+                       so a call started on the speaker and then jumped back to the earpiece when
+                       the route was applied again — the "speaker turns itself on and off" bug.
+                       Picking the device explicitly is deterministic on every phone. */
+                    val auto = devices.firstOrNull {
+                        it.type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO ||
+                            it.type == AudioDeviceInfo.TYPE_BLE_HEADSET ||
+                            it.type == AudioDeviceInfo.TYPE_HEARING_AID
+                    } ?: devices.firstOrNull {
+                        it.type == AudioDeviceInfo.TYPE_WIRED_HEADSET ||
+                            it.type == AudioDeviceInfo.TYPE_WIRED_HEADPHONES
+                    } ?: devices.firstOrNull {
+                        it.type == AudioDeviceInfo.TYPE_USB_HEADSET ||
+                            it.type == AudioDeviceInfo.TYPE_USB_DEVICE
+                    } ?: devices.firstOrNull { it.type == AudioDeviceInfo.TYPE_BUILTIN_EARPIECE }
+                    if (auto != null) am.setCommunicationDevice(auto)
                 }
             } else {
                 when (key) {
@@ -2167,10 +2191,21 @@ object SipEngine {
         applyAudioRoute(if (preferSpeaker) "speaker" else "auto")
     }
 
-    /** Re-applies the route that is still stored in Settings (used by the audio screens). */
+    /**
+     * Re-applies the route the call is already on.
+     *
+     * v1.5.105 — it used to re-apply the value saved in Settings, so every audio repair and every
+     * network refresh silently moved a call the user had put on the speaker back to the earpiece
+     * (and the other way round when the saved value was "speaker"). A running call now keeps its
+     * route; the saved setting is only used when no route has been chosen yet.
+     */
     fun reapplyAudioRoute() {
-        val key = try { forcedRoute() } catch (_: Exception) { "auto" }
-        applyAudioRoute(if (key.isBlank()) "auto" else key)
+        val key = if (callActive && activeRouteKey.isNotBlank()) {
+            activeRouteKey
+        } else {
+            try { forcedRoute() } catch (_: Exception) { "auto" }.ifBlank { "auto" }
+        }
+        applyAudioRoute(key)
     }
 
     /**
@@ -2182,10 +2217,18 @@ object SipEngine {
     fun restartCallAudio(): Boolean {
         val call = liveCall() ?: return false
         return try {
+            val keep = activeRouteKey
             reapplyAudioRoute()
             if (call.state == Call.State.StreamsRunning) {
                 call.pause()
-                mainHandler.postDelayed({ try { call.resume() } catch (_: Exception) { } }, 800L)
+                mainHandler.postDelayed({
+                    try { call.resume() } catch (_: Exception) { }
+                    /* resume() rebuilds the audio track: put the route the user is on back,
+                       instead of letting the new stream start on the loudspeaker. */
+                    mainHandler.postDelayed({
+                        try { applyAudioRoute(keep.ifBlank { "auto" }) } catch (_: Throwable) { }
+                    }, 260L)
+                }, 800L)
                 true
             } else false
         } catch (t: Throwable) { recordNonFatal("restartCallAudio", t); false }
