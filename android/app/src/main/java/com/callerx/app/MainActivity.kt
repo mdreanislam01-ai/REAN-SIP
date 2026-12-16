@@ -2106,11 +2106,14 @@ object SipEngine {
            own default, which is the earpiece, and that always worked. */
         try {
             val mirror = when (key) {
-                "speaker", "wired", "usb", "bluetooth" -> key
+                "speaker", "wired", "usb" -> key
+                /* The SDK's Bluetooth card is only named once Android is really routing to the
+                   earbuds. Naming it earlier is what used to bounce the call to the loudspeaker. */
+                "bluetooth" -> if (androidOnBluetooth()) key else null
                 /* "auto" with something plugged in: name that device for the SDK as well — it is
-                   the only reliable way to move the SDK's own audio track to an earbud. With no
-                   headset the SDK is left on its default (earpiece), which always worked. */
-                "auto" -> autoHeadsetKey()
+                   the only reliable way to move the SDK's own audio track to a headset. With no
+                   headset the SDK keeps its default (earpiece), which always worked. */
+                "auto" -> autoHeadsetKey()?.let { if (it == "bluetooth" && !androidOnBluetooth()) null else it }
                 else -> null
             }
             if (mirror != null) {
@@ -2188,6 +2191,7 @@ object SipEngine {
     private var btRouteMissReported = false
     private var btScoRequestedAt = 0L
     private var btPermAsked = false
+    private var btMirroredToSdk = false
 
     private fun resetRouteKeeper() {
         routeKeeperAt = 0L
@@ -2196,7 +2200,19 @@ object SipEngine {
         btRouteMissReported = false
         btScoRequestedAt = 0L
         btPermAsked = false
+        btMirroredToSdk = false
     }
+
+    /** True when Android is already routing the call to the earbuds. */
+    @Suppress("DEPRECATION")
+    private fun androidOnBluetooth(): Boolean = try {
+        val am = appContext?.getSystemService(AudioManager::class.java) ?: return false
+        if (Build.VERSION.SDK_INT >= 31) {
+            val t = am.communicationDevice?.type
+            t == AudioDeviceInfo.TYPE_BLUETOOTH_SCO || t == AudioDeviceInfo.TYPE_BLE_HEADSET ||
+                t == AudioDeviceInfo.TYPE_HEARING_AID
+        } else am.isBluetoothScoOn
+    } catch (_: Throwable) { false }
 
     private fun isHeadsetType(type: Int): Boolean = type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO ||
         type == AudioDeviceInfo.TYPE_BLE_HEADSET || type == AudioDeviceInfo.TYPE_HEARING_AID ||
@@ -2392,6 +2408,20 @@ object SipEngine {
                 /* The speaker button mirror follows the device that is really in use. */
                 try { CallBridge.activity?.speaker = want == AudioDeviceInfo.TYPE_BUILTIN_SPEAKER } catch (_: Throwable) { }
                 SipLogBuffer.append("INFO", "audio", "call audio kept on " + audioTypeName(want))
+                /* Android accepted the earbud: now (and only now) tell the SIP engine about it. */
+                if (!btMirroredToSdk && (want == AudioDeviceInfo.TYPE_BLUETOOTH_SCO ||
+                        want == AudioDeviceInfo.TYPE_BLE_HEADSET || want == AudioDeviceInfo.TYPE_HEARING_AID)) {
+                    btMirroredToSdk = true
+                    try {
+                        val sdkDev = linphoneDeviceFor("bluetooth")
+                        if (sdkDev != null) {
+                            liveCall()?.outputAudioDevice = sdkDev
+                            SipLogBuffer.append("INFO", "audio", "SIP engine audio device moved to " + sdkDev.type)
+                        } else {
+                            SipLogBuffer.append("WARN", "audio", "the SIP engine has no Bluetooth output device — Android routing only")
+                        }
+                    } catch (_: Throwable) { }
+                }
             }
         } catch (t: Throwable) { recordNonFatal("enforceCallRoute", t) }
     }
