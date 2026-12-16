@@ -131,11 +131,31 @@ jobs:
       - name: Publish installable APK download
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: callerx-v1.5.108
-          name: CallerX Android APK v1.5.108
+          tag_name: callerx-v1.5.109
+          name: CallerX Android APK v1.5.109
           target_commitish: ${{ github.sha }}
           body: |
             Installable CallerX Android APK.
+
+            v1.5.109 — call audio, part 2: the earpiece works again, Bluetooth connects by itself:
+            - v1.5.108 named the SIP engine's own "Earpiece" card for automatic calls. On this phone
+              that card is silent, so only the loudspeaker could be heard. The earpiece is no longer
+              named at all — the engine keeps its default (earpiece) and that always worked.
+            - An explicit route (e.g. Bluetooth saved from an earlier call) whose device is gone no
+              longer leaves the call on the loudspeaker: it falls back to "Automatic" (headset if
+              connected, otherwise the earpiece) without forgetting your choice.
+            - Android is put into the call (communication) audio mode before every route request, so
+              a device chosen during a call actually sticks; the request is verified 0.5 s later and
+              retried once if the ROM ignored it.
+            - "Bluetooth" is always listed in the in-call Audio Output list when earbuds are
+              connected, even if Android has not exposed their call (SCO) profile yet; choosing it
+              brings the profile up. The SIP engine's Bluetooth card is named only after Android is
+              already routing to the earbuds.
+            - liblinphone's own "prefer speaker" flag is switched off (unless you chose the speaker),
+              which is the last known cause of the loudspeaker turning itself on.
+            - The in-call speaker button lights up only when a headset is really connected (it used
+              to stay lit because of the saved setting), and the Audio Output tick shows the route
+              the app is really on.
 
             v1.5.108 — call audio: the loudspeaker no longer switches itself on, Bluetooth/TWS earbuds work:
             - Only Android routes the call audio now. The app used to ask AudioManager for a device
