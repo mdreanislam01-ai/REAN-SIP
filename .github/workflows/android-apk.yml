@@ -131,11 +131,27 @@ jobs:
       - name: Publish installable APK download
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: callerx-v1.5.107
-          name: CallerX Android APK v1.5.107
+          tag_name: callerx-v1.5.108
+          name: CallerX Android APK v1.5.108
           target_commitish: ${{ github.sha }}
           body: |
             Installable CallerX Android APK.
+
+            v1.5.108 — call audio: the loudspeaker no longer switches itself on, Bluetooth/TWS earbuds work:
+            - Only Android routes the call audio now. The app used to ask AudioManager for a device
+              AND tell the SIP SDK to select its Bluetooth/automatic device; when Android had not
+              brought the headset (HFP) link up yet, the SDK fell back to the loudspeaker. That was
+              "the speaker turns itself on during the call", and the reason a connected TWS earbud
+              stayed silent while only the end-of-call beep (which travels over A2DP) was heard.
+            - The earpiece/loudspeaker/headset choice is checked again every 2 seconds while a call
+              is up, so a route the ROM changed behind the app's back is put back.
+            - Bluetooth: if the earbud is connected but Android has not opened its call (HFP) route
+              yet, the app asks Android to bring it up and tries again. If the earbuds are paired
+              for media only, a message says so instead of leaving the call on the loudspeaker.
+            - The call screen now shows the device the audio is really on (Bluetooth / Wired /
+              USB-C / Speaker / Phone earpiece) instead of the saved setting.
+            - Re-enumerating the SDK's sound devices in the middle of a call (which reset its output
+              to the loudspeaker) is no longer done.
 
             v1.5.107 — six smart features (Settings → Calling → Smart features), all off until you turn them on:
             - Low balance alert: CallerX shows a notification when the balance it already fetched
