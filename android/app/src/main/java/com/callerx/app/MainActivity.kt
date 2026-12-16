@@ -276,7 +276,7 @@ internal fun buildSipLogSourceLabel(liveLabel: String, savedLabel: String, accou
 internal fun formatSipLogSource(context: Context, accountKey: String, accountLabel: String): String =
     buildSipLogSourceLabel(sipAccountLabel(context, accountKey), accountLabel, accountKey)
 
-private fun loadSipLog(context: Context): List<Person> {
+internal fun loadSipLog(context: Context): List<Person> {
     return try {
         val arr = JSONArray(context.getSharedPreferences("callerx", Context.MODE_PRIVATE).getString("sip_log", "[]") ?: "[]")
         val rows = mutableListOf<Person>()
@@ -528,7 +528,7 @@ private fun matchesQuery(name: String, number: String, rawQuery: String): Boolea
 }
 
 /* ---------- SIP accounts + blocked numbers: shared by Activity, engine and boot receiver ---------- */
-private fun loadSipAccounts(context: Context): List<SipAccount> {
+internal fun loadSipAccounts(context: Context): List<SipAccount> {
     return try {
         val arr = JSONArray(context.getSharedPreferences("callerx", Context.MODE_PRIVATE).getString("sip_accounts", "[]") ?: "[]")
         (0 until arr.length()).map { i ->
@@ -915,6 +915,8 @@ object SipEngine {
             mainHandler.postDelayed({ try { tickWl?.takeIf { it.isHeld }?.release() } catch (_: Exception) { } }, 1500L)
         }
     }
+    /* v1.5.107 — best MOS seen during the live call, written to the quality history on hang-up. */
+    private var callQualityBest = 0f
     /* true while a headset (wired or Bluetooth) is the active route */
     var headsetActive by mutableStateOf(false)
     private var speakerPreferred = false
@@ -1132,6 +1134,28 @@ object SipEngine {
                                     a.callStartedAt = 0L; a.recording = false
                                 }
                                 callStartedAtMirror = 0L
+                                /* v1.5.107 — smart features: both are off unless the user
+                                   switched them on in Settings → Calling → Smart features, and
+                                   every failure is swallowed so a call is never affected. */
+                                try {
+                                    val smartCtx = appContext
+                                    /* A blocked caller and a silenced phone stay silent here too. */
+                                    val silent = smartCtx?.getSystemService(android.media.AudioManager::class.java)
+                                        ?.ringerMode == android.media.AudioManager.RINGER_MODE_SILENT
+                                    if (smartCtx != null && !silent && !isBlockedNumber(smartCtx, remoteNumber)) {
+                                        VoiceAnnounce.announce(smartCtx, remoteName, remoteNumber)
+                                        if (!waiting && AutoAnswer.matches(smartCtx, remoteNumber)) {
+                                            mainHandler.postDelayed({
+                                                try {
+                                                    if (call.state == Call.State.IncomingReceived) {
+                                                        SipLogBuffer.append("INFO", "call", "auto answer — " + remoteNumber + " is on the auto-answer list")
+                                                        answerCall()
+                                                    }
+                                                } catch (_: Throwable) { }
+                                            }, 1500L)
+                                        }
+                                    }
+                                } catch (_: Throwable) { }
                                 val resolvedInKey = resolveCallAccountKey(call, core)
                                 val ctxNow = appContext
                                 val resolvedInLabel = (if (ctxNow != null) sipAccountLabel(ctxNow, resolvedInKey) else "")
@@ -1479,6 +1503,35 @@ object SipEngine {
                                 recordAutoStart = false
                                 speakerWasOn = false
                                 activeRouteKey = ""
+                                /* v1.5.107 — quality history + recording auto-backup. Wrapped:
+                                   neither may ever delay or break the teardown of a call. */
+                                try {
+                                    val qCtx = appContext
+                                    if (qCtx != null && wasConnected) {
+                                        val qKey = activeAccountKey.ifBlank { resolveCallAccountKey(call, core) }
+                                        val qNum = activeSipNumber.ifBlank { a?.activeNumber.orEmpty() }
+                                        val qSecs = if (startedTs > 0L) ((System.currentTimeMillis() - startedTs) / 1000L).coerceAtLeast(0L) else 0L
+                                        CallQualityStore.record(
+                                            qCtx, qKey, qNum,
+                                            callQualityBest,
+                                            try { SipEngine.lastRttMs() } catch (_: Throwable) { -1 },
+                                            lastJitterMsMirror,
+                                            lastLossPctMirror,
+                                            qSecs
+                                        )
+                                        if (CloudSyncHelper.autoSyncEnabled(qCtx)) {
+                                            /* A couple of seconds of slack: the recorder closes the
+                                               .mkv file after the call is released, and copying it
+                                               earlier could archive a half-written file. */
+                                            mainHandler.postDelayed({
+                                                Thread { try { CloudSyncHelper.syncNow(qCtx) } catch (_: Throwable) { } }.start()
+                                            }, 2500L)
+                                        }
+                                        /* The widget shows the last call, so repaint it now. */
+                                        CallerXWidgetProvider.refresh(qCtx)
+                                    }
+                                } catch (_: Throwable) { }
+                                callQualityBest = 0f
                                 /* A G.711-only retry must not leave the phone on a narrow codec
                                    for every later call. */
                                 /* Only restore when no compat retry is being started below. */
@@ -2831,6 +2884,8 @@ object SipEngine {
     }
 
     private fun stopIncomingVibration() {
+        /* v1.5.107 — a voice announcement must not keep talking over an answered call. */
+        try { VoiceAnnounce.stop() } catch (_: Throwable) { }
         FlipToSilenceDetector.stop()
         stopIncomingRingtone()
         if (!incomingVibrationOn) return
@@ -3892,6 +3947,7 @@ object SipEngine {
                 val call = liveCall()
                 if (call != null) {
                     qualityMirror = try { call.currentQuality } catch (_: Exception) { -1f }
+                    if (qualityMirror > callQualityBest) callQualityBest = qualityMirror
                     if (call.state == Call.State.StreamsRunning) {
                         sampleStats(call)
                         /* v1.5.95: a direction that stops flowing is repaired while the call
@@ -4798,6 +4854,16 @@ class MainActivity : FragmentActivity() {
     private val pendingBalanceQueue = ArrayDeque<BalanceFetchRequest>()
     fun finishBalanceFetch() {
         balanceManual = false
+        /* v1.5.107 — low-balance alert: uses the balance that was just read, nothing extra
+           goes online. Off unless the user set a warning level in Smart features. */
+        try {
+            val acc = activeSipAccount()
+            if (acc != null) {
+                val key = SipPortalStore.accountKey(acc.user, acc.domain)
+                LowBalanceAlert.checkAndNotify(this, key, SipPortalStore.getBalance(this, key).balanceText)
+                CallerXWidgetProvider.refresh(this)
+            }
+        } catch (_: Throwable) { }
         balanceFetchRequest = if (pendingBalanceQueue.isNotEmpty()) pendingBalanceQueue.removeFirst() else null
     }
     fun activeSipAccount(): SipAccount? {
@@ -7073,6 +7139,7 @@ private fun CallerXApp(activity: MainActivity) {
             screen == "sipform" -> screen = "sip"
             screen == "analytics" -> screen = analyticsReturnTo
             screen == "routing" || screen == "blf" || screen == "sip_logs" -> screen = "settings"
+            screen == "smart" -> screen = "settings"
             screen == "sip" || screen == "blocked" || screen == "theme" || screen == "profile" || screen == "speeddial" || screen == "recordings" || screen == "forwarding" || screen == "quality" -> screen = "settings"
             screen == "network" -> screen = "sip"
             screen == "settings" -> goHome("Calls")
@@ -7399,6 +7466,8 @@ private fun CallerXApp(activity: MainActivity) {
                     }
                     screen = "sip"
                 })
+        } else if (screen == "smart") {
+            SmartFeaturesScreen(activity, onBack = { screen = "settings" })
         } else if (screen == "analytics") {
             CallAnalyticsScreen(recentCalls, onBack = { screen = analyticsReturnTo })
         } else if (screen == "routing") {
@@ -7527,6 +7596,7 @@ private fun CallerXApp(activity: MainActivity) {
                 onPower = { activity.openPowerSettings() }, onSpeedDial = { screen = "speeddial" }, onRecordings = { screen = "recordings" }, onForwarding = { screen = "forwarding" }, onQuality = { screen = "quality" },
                 onAnalytics = { analyticsReturnTo = "settings"; screen = "analytics" },
                 onRoutingRules = { screen = "routing" },
+                onSmart = { screen = "smart" },
                 onBlf = { screen = "blf" },
                 onSipLogs = { screen = "sip_logs" },
                 amoled = amoled, onAmoled = { amoled = it; prefs.edit().putBoolean("theme:amoled", it).apply() },
@@ -7812,6 +7882,7 @@ private fun CallerXApp(activity: MainActivity) {
                                 onPower = { activity.openPowerSettings() }, onSpeedDial = { screen = "speeddial" }, onRecordings = { screen = "recordings" }, onForwarding = { screen = "forwarding" }, onQuality = { screen = "quality" },
                                 onAnalytics = { analyticsReturnTo = "settings"; screen = "analytics" },
                                 onRoutingRules = { screen = "routing" },
+                                onSmart = { screen = "smart" },
                                 onBlf = { screen = "blf" },
                                 onSipLogs = { screen = "sip_logs" },
                                 amoled = amoled, onAmoled = { amoled = it; prefs.edit().putBoolean("theme:amoled", it).apply() },
@@ -12933,6 +13004,7 @@ private fun SettingsScreen(
     onQuality: (() -> Unit)? = null,
     onAnalytics: () -> Unit = {},
     onRoutingRules: () -> Unit = {},
+    onSmart: () -> Unit = {},
     onBlf: () -> Unit = {},
     onSipLogs: () -> Unit = {},
     amoled: Boolean = false,
@@ -13733,6 +13805,15 @@ private fun SettingsScreen(
                     SettingRow(Icons.Filled.Call, Palette[1], lx("Default call route", "ডিফল্ট কল রুট"), if (route.isBlank()) lx("Not set — ask every time", "সেট করা নেই — প্রতিবার জিজ্ঞাসা করবে") else "${lx("All calls go via", "সব কল যাবে")} $route", onClick = onRoute)
                     SettingRow(Icons.Filled.AltRoute, Palette[0], lx("Smart call routing rules", "স্মার্ট কল রাউটিং নিয়ম"), "${RoutingRuleStore.all(context).size} ${lx("prefix / range rules active", "টি নিয়ম চালু")}", onClick = onRoutingRules)
                     SettingRow(Icons.Filled.BarChart, Palette[4], lx("Call analytics & usage", "কল অ্যানালিটিক্স"), lx("7-day SIP vs SIM activity & talk time", "৭ দিনের SIP বনাম SIM ব্যবহার দেখুন"), onClick = onAnalytics)
+                    SettingRow(
+                        Icons.Filled.AutoAwesome, Palette[6],
+                        lx("Smart features", "স্মার্ট ফিচার"),
+                        lx(
+                            "Low balance alert · announce caller · auto answer · recording backup · quality history",
+                            "ব্যালেন্স অ্যালার্ট · কলারের নাম শোনানো · অটো অ্যানসার · রেকর্ডিং ব্যাকআপ · কোয়ালিটি"
+                        ),
+                        onClick = onSmart
+                    )
                     val bCfg = BudgetStore.load(context)
                     SettingRow(Icons.Filled.AccountBalanceWallet, Palette[3], lx("Monthly minute budget & cost", "মাসিক মিনিট বাজেট ও খরচ"), if (bCfg.sipLimitMin > 0 || bCfg.simLimitMin > 0) "SIP ${bCfg.sipLimitMin}m · SIM ${bCfg.simLimitMin}m" else lx("Set monthly minute limits & call rates", "মাসিক মিনিট সীমা ও রেট সেট করুন"), onClick = onAnalytics)
                     SettingRow(Icons.Filled.SwapCalls, Palette[6], lx("Ask before each call", "কলের আগে জিজ্ঞাসা"), if (ask) lx("Choose SIP or SIM every time", "প্রতিবার SIP বা SIM বেছে নিন") else lx("Use default route automatically", "স্বয়ংক্রিয়ভাবে ডিফল্ট রুট ব্যবহার"), onClick = {
@@ -13976,6 +14057,7 @@ internal val SettingsIndex: List<SettingsEntry> = listOf(
     /* ---- Calling & SIM ---- */
     SettingsEntry("calls", "Default call route", "ডিফল্ট কল রুট", "route default sip sim line calling"),
     SettingsEntry("calls", "Smart call routing rules", "স্মার্ট কল রাউটিং নিয়ম", "rule prefix range routing regex office"),
+    SettingsEntry("calls", "Smart features", "স্মার্ট ফিচার", "low balance alert announce caller voice auto answer recording backup drive quality mos history"),
     SettingsEntry("calls", "Call analytics & usage", "কল অ্যানালিটিক্স", "analytics stats usage report graph minutes"),
     SettingsEntry("calls", "Monthly minute budget & cost", "মাসিক মিনিট বাজেট", "budget limit cost taka টাকা rate money bill charge"),
     SettingsEntry("calls", "Ask before each call", "কলের আগে জিজ্ঞাসা", "ask choose sheet picker every call"),
