@@ -2093,8 +2093,10 @@ object SipEngine {
             val mirror = when (key) {
                 "wired", "usb", "speaker", "earpiece" -> key
                 /* "auto" keeps the old, working behaviour for a wired / USB-C headset. */
-                "auto" -> autoHeadsetKey()?.takeIf { it == "wired" || it == "usb" }
-                else -> null
+                "auto" -> autoHeadsetKey()?.takeIf { it == "wired" || it == "usb" } ?: "earpiece"
+                /* Bluetooth: Android owns the earbud route, but the SDK must not be left on the
+                   loudspeaker card of the call that just ended. */
+                else -> "earpiece"
             }
             if (mirror != null) {
                 val dev = linphoneDeviceFor(mirror)
