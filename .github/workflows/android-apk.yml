@@ -65,22 +65,37 @@ jobs:
             exit "$result"
           fi
           tail -n 25 build.log
+      # v1.5.106 — the APK people install is now the RELEASE build: not debuggable and ART
+      # optimised, which removes the "debuggable app" flag Play Protect complains about and makes
+      # the UI measurably faster. It is signed with the project's permanent key, so the update
+      # in place keeps working (same certificate as every earlier CallerX build).
+      - name: Build optimised release APK
+        run: |
+          set +e
+          gradle --no-daemon :app:assembleRelease --stacktrace --console=plain > release.log 2>&1
+          result=$?
+          if [ -s release.log ]; then
+            grep -n -E '^e: |error:|FAILURE' release.log | head -n 30
+          fi
+          if [ "$result" -ne 0 ]; then tail -n 30 release.log; exit "$result"; fi
+          tail -n 15 release.log
       # Name the output APKs with the app name and version (e.g. CallerX-v1.5.37.apk)
       - name: Normalise split APK names
         run: |
           VER=$(grep -oP 'versionName\s*=\s*"\K[^"]+' android/app/build.gradle.kts)
-          cd android/app/build/outputs/apk/debug
-          if [ -f app-universal-debug.apk ]; then cp app-universal-debug.apk "CallerX-v${VER}.apk"; fi
-          if [ -f app-arm64-v8a-debug.apk ]; then cp app-arm64-v8a-debug.apk "CallerX-v${VER}-arm64-v8a.apk"; fi
+          cd android/app/build/outputs/apk/release
+          if [ -f app-universal-release.apk ]; then cp app-universal-release.apk "CallerX-v${VER}.apk"; fi
+          if [ -f app-arm64-v8a-release.apk ]; then cp app-arm64-v8a-release.apk "CallerX-v${VER}-arm64-v8a.apk"; fi
           ls -l
           if [ -f "CallerX-v${VER}.apk" ]; then
             "${ANDROID_HOME:-/usr/local/lib/android/sdk}/build-tools/35.0.0/apksigner" verify --print-certs "CallerX-v${VER}.apk" | head -n 12
+            "${ANDROID_HOME:-/usr/local/lib/android/sdk}/build-tools/35.0.0/aapt2" dump badging "CallerX-v${VER}.apk" 2>/dev/null | grep -E "^(package|application-debuggable|sdkVersion|targetSdkVersion)" || true
           fi
       - uses: actions/upload-artifact@v4
         with:
-          name: CallerX-debug-apk
+          name: CallerX-apk
           path: |
-            android/app/build/outputs/apk/debug/CallerX-v*.apk
+            android/app/build/outputs/apk/release/CallerX-v*.apk
           if-no-files-found: error
 
       # ---- Signed release APK + Play-ready AAB ----
@@ -116,11 +131,28 @@ jobs:
       - name: Publish installable APK download
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: callerx-v1.5.105
-          name: CallerX Android APK v1.5.105
+          tag_name: callerx-v1.5.106
+          name: CallerX Android APK v1.5.106
           target_commitish: ${{ github.sha }}
           body: |
             Installable CallerX Android APK.
+
+            v1.5.106 — faster UI, the "last call" screen goes away at once, release (non-debug) APK:
+            - The APK published here is now the RELEASE build instead of the debug build: it is not
+              debuggable and Android's compiler optimises it, so the UI and the app start are
+              faster. It is signed with the same permanent key as every earlier CallerX build, so
+              updating in place still works (same signature, no "app not installed").
+            - Also the reason Play Protect was extra suspicious on a first install: a debuggable,
+              debug-signed app that can read messages/call logs is exactly what its heuristics look
+              for. The debug flag is gone now. (Play Protect can still show "installed from outside
+              Play" once — that wording only disappears when the app is distributed through Play.)
+            - The colour scheme was rebuilt on every single recomposition of the root screen, so any
+              state change (typing a digit in the search box, an error message, a tick) re-themed
+              the whole visible tree. It is created once per theme now.
+            - The call screen only updates its timer once a second instead of twice, and the hidden
+              balance refresh runs every 2 minutes instead of every minute.
+            - The "last call" screen stayed up for 1.2 s after the other side hung up; it now closes
+              after 250 ms.
 
             v1.5.105 — real provider domains + the speaker no longer switches by itself:
             - Every Bangladeshi provider domain was checked: the website that answers in DNS today
@@ -1255,5 +1287,5 @@ jobs:
               contact suggestions while typing, Paste/Copy/Clear, + key, and a backspace
               that only appears when there is a number to delete.
           files: |
-            android/app/build/outputs/apk/debug/CallerX-v*.apk
+            android/app/build/outputs/apk/release/CallerX-v*.apk
           overwrite_files: true
