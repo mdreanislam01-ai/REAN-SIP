@@ -7171,7 +7171,7 @@ private fun CallerXApp(activity: MainActivity) {
             if (req != null && System.currentTimeMillis() - req.requestId > 45_000L) {
                 activity.finishBalanceFetch()
             }
-            if (System.currentTimeMillis() - lastAutoBalanceAt > 60_000L && activity.balanceFetchRequest == null) {
+            if (System.currentTimeMillis() - lastAutoBalanceAt > 120_000L && activity.balanceFetchRequest == null) {
                 lastAutoBalanceAt = System.currentTimeMillis()
                 activity.refreshSipBalance(force = false)
             }
@@ -7245,7 +7245,10 @@ private fun CallerXApp(activity: MainActivity) {
     LaunchedEffect(liveCall, activity.callState, TelecomCallBridge.state, activity.callStartedAt) {
         val ended = !liveCall && (activity.callState == "Call ended" || activity.callState.startsWith("Call failed") || TelecomCallBridge.state == "Call ended")
         if (screen == "call" && ended) {
-            delay(1200)
+            /* v1.5.106 — this used to be 1.2 s, which is why the "last call" screen stayed on
+               screen for a few seconds after hanging up. 250 ms is just enough for the release
+               animation of the call itself, no dead screen. */
+            delay(250)
             /* Re-check: a new call started inside the delay must not be closed. */
             val stillEnded = TelecomCallBridge.currentCall == null &&
                 (activity.callState.isBlank() || activity.callState == "Call ended" || activity.callState.startsWith("Call failed"))
@@ -7259,10 +7262,16 @@ private fun CallerXApp(activity: MainActivity) {
     /* "White" theme: pure white surfaces everywhere (the light counterpart of AMOLED black). */
     var pureWhite by remember { mutableStateOf(prefs.getBoolean("theme:white", false)) }
     var fontScale by remember { mutableFloatStateOf(activity.uiFontScale) }
-    val scheme = if (dark && amoled) darkColorScheme(primary = color, onPrimary = Color.White, secondary = color, background = Color.Black, surface = Color(0xFF0B0B0D), surfaceVariant = Color(0xFF16171A), onSurface = Color(0xFFF2F5F8), onSurfaceVariant = Color(0xFF9AA6B2), outlineVariant = Color(0xFF2A2D33))
-    else if (dark) darkColorScheme(primary = color, onPrimary = Color.White, secondary = color, background = Color(0xFF0F1115), surface = Color(0xFF191D24), surfaceVariant = Color(0xFF232A33), onSurface = Color(0xFFF2F5F8), onSurfaceVariant = Color(0xFF9AA6B2), outlineVariant = Color(0xFF333A45))
-    else if (pureWhite) lightColorScheme(primary = color, onPrimary = Color.White, secondary = color, background = Color.White, surface = Color.White, surfaceVariant = Color(0xFFF7F9FC), onSurface = Color(0xFF101828), onSurfaceVariant = Color(0xFF64748B), outlineVariant = Color(0xFFE6EBF1))
-    else lightColorScheme(primary = color, onPrimary = Color.White, secondary = color, background = Color(0xFFF1F5F9), surface = Color.White, surfaceVariant = Color(0xFFF1F5F9), onSurface = Color(0xFF141A21), onSurfaceVariant = Color(0xFF64748B), outlineVariant = Color(0xFFE2E8F0))
+    /* v1.5.106 — the colour scheme is built ONCE per theme, not on every recomposition.
+       A new ColorScheme object is a new value for MaterialTheme, so the old code invalidated
+       every Text/Icon on screen whenever any root state changed (typing in the search box, the
+       clock, an error message) — that was the main reason the UI felt slow. */
+    val scheme = remember(dark, amoled, pureWhite, color) {
+        if (dark && amoled) darkColorScheme(primary = color, onPrimary = Color.White, secondary = color, background = Color.Black, surface = Color(0xFF0B0B0D), surfaceVariant = Color(0xFF16171A), onSurface = Color(0xFFF2F5F8), onSurfaceVariant = Color(0xFF9AA6B2), outlineVariant = Color(0xFF2A2D33))
+        else if (dark) darkColorScheme(primary = color, onPrimary = Color.White, secondary = color, background = Color(0xFF0F1115), surface = Color(0xFF191D24), surfaceVariant = Color(0xFF232A33), onSurface = Color(0xFFF2F5F8), onSurfaceVariant = Color(0xFF9AA6B2), outlineVariant = Color(0xFF333A45))
+        else if (pureWhite) lightColorScheme(primary = color, onPrimary = Color.White, secondary = color, background = Color.White, surface = Color.White, surfaceVariant = Color(0xFFF7F9FC), onSurface = Color(0xFF101828), onSurfaceVariant = Color(0xFF64748B), outlineVariant = Color(0xFFE6EBF1))
+        else lightColorScheme(primary = color, onPrimary = Color.White, secondary = color, background = Color(0xFFF1F5F9), surface = Color.White, surfaceVariant = Color(0xFFF1F5F9), onSurface = Color(0xFF141A21), onSurfaceVariant = Color(0xFF64748B), outlineVariant = Color(0xFFE2E8F0))
+    }
 
     /* Paint the status bar (clock / wifi / battery strip) with the app theme
        colour so it looks like part of the header instead of a white band.
@@ -10288,7 +10297,7 @@ private fun NativeCallScreen(
     var tick by remember(startedAt) { mutableLongStateOf(System.currentTimeMillis()) }
     LaunchedEffect(startedAt) {
         if (startedAt > 0L) {
-            while (true) { tick = System.currentTimeMillis(); delay(500) }
+            while (true) { tick = System.currentTimeMillis(); delay(1000) }
         }
     }
     LaunchedEffect(activity.recording) {
