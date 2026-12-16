@@ -58,6 +58,34 @@ class CallerXWidgetProvider : AppWidgetProvider() {
                 else -> "Tap a shortcut to call"
             }
             views.setTextViewText(R.id.widget_number, detail)
+            /* v1.5.107 — balance + the last SIP call, straight from the stored data (no network
+               work in the widget). */
+            var extra = ""
+            try {
+                val accounts = loadSipAccounts(context)
+                val acc = accounts.firstOrNull { it.isDefault && it.enabled } ?: accounts.firstOrNull { it.enabled }
+                if (acc != null) {
+                    val key = SipPortalStore.accountKey(acc.user, acc.domain)
+                    val bal = SipPortalStore.getBalance(context, key).balanceText
+                    if (bal.isNotBlank()) extra = "Balance " + bal
+                }
+            } catch (_: Throwable) { }
+            try {
+                val last = loadSipLog(context).maxByOrNull { it.ts }
+                if (last != null && last.number.isNotBlank()) {
+                    val who = last.name.ifBlank { last.number }
+                    val ago = when (val d = System.currentTimeMillis() - last.ts) {
+                        in 0..59_999L -> "just now"
+                        in 60_000L..3_599_999L -> (d / 60_000L).toString() + "m ago"
+                        in 3_600_000L..86_399_999L -> (d / 3_600_000L).toString() + "h ago"
+                        else -> (d / 86_400_000L).toString() + "d ago"
+                    }
+                    val line = "Last call: " + who + " · " + ago
+                    extra = if (extra.isBlank()) line else extra + " · " + line
+                }
+            } catch (_: Throwable) { }
+            views.setTextViewText(R.id.widget_extra, extra)
+            views.setViewVisibility(R.id.widget_extra, if (extra.isBlank()) android.view.View.GONE else android.view.View.VISIBLE)
             views.setOnClickPendingIntent(R.id.widget_dial, open(context, "callerx_widget", "dialer", 101))
             views.setOnClickPendingIntent(R.id.widget_speed1, open(context, "callerx_widget", "speed:1", 102))
             views.setOnClickPendingIntent(R.id.widget_voicemail, open(context, "callerx_widget", "voicemail", 103))

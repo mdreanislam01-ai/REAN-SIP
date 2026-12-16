@@ -131,11 +131,28 @@ jobs:
       - name: Publish installable APK download
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: callerx-v1.5.106
-          name: CallerX Android APK v1.5.106
+          tag_name: callerx-v1.5.107
+          name: CallerX Android APK v1.5.107
           target_commitish: ${{ github.sha }}
           body: |
             Installable CallerX Android APK.
+
+            v1.5.107 — six smart features (Settings → Calling → Smart features), all off until you turn them on:
+            - Low balance alert: CallerX shows a notification when the balance it already fetched
+              drops below the warning level you type in (at most one warning every 6 hours).
+            - Announce the caller: on an incoming call the phone says who is calling, in Bengali
+              when your phone has a Bengali voice, otherwise in English.
+            - Auto answer for chosen numbers: a number, or a whole prefix ending in * (01711*),
+              is answered after about a second and a half. Blocked numbers and a silenced phone
+              are never auto answered.
+            - Recording auto-backup: auto-recorded calls are now copied to your automatic-backup
+              folder as soon as the call ends — that folder can be Google Drive or Dropbox, picked
+              with the system folder chooser.
+            - Fixed calling line per contact: every "remember this line" choice is listed in one
+              place with a remove button.
+            - Call quality history: the MOS (1–5), latency and packet loss of your last 200 SIP
+              calls, with a graph and a per-account average.
+            - The home-screen widget now also shows the current balance and the last SIP call.
 
             v1.5.106 — faster UI, the "last call" screen goes away at once, release (non-debug) APK:
             - The APK published here is now the RELEASE build instead of the debug build: it is not
