@@ -6153,12 +6153,20 @@ class MainActivity : FragmentActivity() {
 
     fun markAllSmsRead() {
         if (ContextCompat.checkSelfPermission(this, Manifest.permission.READ_SMS) != PackageManager.PERMISSION_GRANTED) { errorMessage = "Grant SMS access first."; return }
-        try {
-            val values = android.content.ContentValues().apply { put(Telephony.Sms.READ, 1) }
-            val changed = contentResolver.update(Telephony.Sms.Inbox.CONTENT_URI, values, "${Telephony.Sms.READ}=0", null)
-            errorMessage = if (changed > 0) "Marked $changed messages as read." else "There are no unread SMS messages."
-        } catch (_: SecurityException) { errorMessage = "Android allows marking SMS as read only for the default SMS app. Set CallerX as your default SMS app to use this action." }
-        resumeTick++
+        lifecycleScope.launch {
+            /* a content-provider update: off the UI thread, and any provider failure is reported instead of crashing */
+            val msg = withContext(Dispatchers.IO) {
+                try {
+                    val values = android.content.ContentValues().apply { put(Telephony.Sms.READ, 1) }
+                    val changed = contentResolver.update(Telephony.Sms.Inbox.CONTENT_URI, values, "${Telephony.Sms.READ}=0", null)
+                    if (changed > 0) "Marked $changed messages as read." else "There are no unread SMS messages."
+                } catch (_: SecurityException) {
+                    "Android allows marking SMS as read only for the default SMS app. Set CallerX as your default SMS app to use this."
+                } catch (_: Exception) { "Could not update the SMS messages." }
+            }
+            errorMessage = msg
+            resumeTick++
+        }
     }
 
     fun openAppPermissionSettings() {
@@ -6348,6 +6356,27 @@ class MainActivity : FragmentActivity() {
             startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:$packageName")))
             errorMessage = "This phone keeps autostart in its own settings app. Look for Autostart / Startup manager for CallerX."
         } catch (_: Exception) { errorMessage = "Open the phone's settings and allow CallerX to start automatically." }
+    }
+
+    /**
+     * "People call, the caller hears ringing, but nothing arrives": while the phone dozes, battery
+     * optimisation freezes the SIP connection, the provider keeps ringing a registration that is no
+     * longer reachable and the call never shows up here. Once there is an active SIP account the user
+     * is asked, one time, to exempt CallerX (the same system dialog as Settings -> Power).
+     */
+    private fun maybePromptBatteryExemption() {
+        val p = callerxPrefs()
+        if (p.getBoolean("power:prompted", false)) return
+        if (Build.VERSION.SDK_INT < 23 || batteryOptimizationIgnored()) return
+        if (!loadSipAccounts(this).any { it.enabled }) return
+        if (SipEngine.callActive) return
+        p.edit().putBoolean("power:prompted", true).apply()
+        mainHandler.postDelayed({
+            try {
+                errorMessage = lx("Allow CallerX to run in the background so incoming SIP calls always ring.", "ইনকামিং SIP কল সবসময় বাজার জন্য CallerX-কে ব্যাকগ্রাউন্ডে চলতে দিন।")
+                requestIgnoreBatteryOptimization()
+            } catch (_: Exception) { }
+        }, 2500L)
     }
 
     fun batteryOptimizationIgnored(): Boolean = try {
@@ -6944,6 +6973,7 @@ class MainActivity : FragmentActivity() {
     override fun onResume() {
         super.onResume(); resumeTick++; foregroundTick++; CallBridge.activity = this; scheduleDataRefresh(150); SipEngine.refreshRegisters()
         try { maybeCheckForUpdates() } catch (_: Exception) { }
+        try { maybePromptBatteryExemption() } catch (_: Exception) { }
         /* Coming back to the app while a call runs (notification tap, recents, unlock) must
            land on the call screen instead of the last tab. */
         if (SipEngine.callActive) {
@@ -8284,7 +8314,14 @@ private fun CallerXApp(activity: MainActivity) {
                                             if (email.isNotBlank() && email != n) i.putExtra(android.provider.ContactsContract.Intents.Insert.NAME, email)
                                             context.startActivity(i)
                                         } else {
-                                            val digits = n.filter { it.isDigit() }
+                                            val raw = n.filter { it.isDigit() }
+                                            /* wa.me / t.me need the international form: 017… -> 880 17… */
+                                            val digits = when {
+                                                raw.startsWith("00") -> raw.drop(2)
+                                                raw.startsWith("880") -> raw
+                                                raw.startsWith("0") -> "880" + raw.drop(1)
+                                                else -> raw
+                                            }
                                             val uri = when (app) {
                                                 "whatsapp" -> "https://wa.me/$digits"
                                                 "telegram" -> "https://t.me/+$digits"
@@ -10395,7 +10432,7 @@ private fun CallSheetDialog(
     onDismiss: () -> Unit,
     onChoose: (String) -> Unit
 ) {
-    val sims = activity.simSlots()
+    val sims = remember { activity.simSlots() }   // a TelephonyManager call: once, not on every frame of the sheet drag
     /* Same live balance as the header chip, so this sheet never shows a stale number. */
     val balAcc = activity.activeSipAccount()
     val balKey = balAcc?.let { SipPortalStore.accountKey(it.user, it.domain) }.orEmpty()
@@ -10603,8 +10640,8 @@ private fun CallSheetDialog(
                             .nestedScroll(sheetNestedScroll)
                             .verticalScroll(listScrollState)
                     ) {
-                        val sipLinesSheet = activity.accountsList().withIndex()
-                            .filter { it.value.enabled && it.value.user.isNotBlank() && it.value.domain.isNotBlank() }
+                        val sipLinesSheet = remember(activity.accountsTick) { activity.accountsList().withIndex()
+                            .filter { it.value.enabled && it.value.user.isNotBlank() && it.value.domain.isNotBlank() } }
                         if (sipLinesSheet.isEmpty()) {
                             CallRouteTile(
                                 title = "SIP", pill = "No Account", pillStrong = false, pillWarn = false, pillDot = true,
@@ -16167,8 +16204,9 @@ private fun RecordingsScreen(activity: MainActivity, onBack: () -> Unit) {
 
     fun play(file: File) {
         stopPlayback()
+        var mp: MediaPlayer? = null
         try {
-            val mp = MediaPlayer()
+            mp = MediaPlayer()
             mp.setDataSource(file.absolutePath)
             mp.prepare()
             mp.start()
@@ -16179,6 +16217,7 @@ private fun RecordingsScreen(activity: MainActivity, onBack: () -> Unit) {
             durationMs = try { mp.duration.coerceAtLeast(0) } catch (_: Exception) { 0 }
             positionMs = 0
         } catch (e: Exception) {
+            try { mp?.release() } catch (_: Exception) { }   // a corrupt file used to leak the player
             stopPlayback()
             activity.errorMessage = "Could not play this recording: ${e.message ?: "unsupported file"}"
         }

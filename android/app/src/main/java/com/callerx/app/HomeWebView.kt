@@ -237,11 +237,18 @@ fun CallerXHomeWeb(
                 setBackgroundColor(android.graphics.Color.TRANSPARENT)
                 settings.javaScriptEnabled = true
                 settings.domStorageEnabled = true
-                settings.allowContentAccess = true
-                settings.allowFileAccess = true
+                /* the page only ever loads from file:///android_asset, which stays reachable with file access off */
+                settings.allowContentAccess = false
+                settings.allowFileAccess = false
+                settings.javaScriptCanOpenWindowsAutomatically = false
                 settings.cacheMode = WebSettings.LOAD_DEFAULT
                 settings.textZoom = 100
                 webViewClient = object : WebViewClient() {
+                    /* nothing may navigate this page away from the bundled design (it holds the native bridge) */
+                    override fun shouldOverrideUrlLoading(view: WebView?, request: android.webkit.WebResourceRequest?): Boolean {
+                        val u = request?.url?.toString().orEmpty()
+                        return !u.startsWith("file:///android_asset/")
+                    }
                     override fun onPageFinished(view: WebView?, url: String?) {
                         super.onPageFinished(view, url)
                         /* the page also calls AndroidBridge.ready(); this is the safety net
