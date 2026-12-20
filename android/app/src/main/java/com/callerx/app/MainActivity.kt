@@ -541,7 +541,7 @@ internal fun loadSipAccounts(context: Context): List<SipAccount> {
         val arr = JSONArray(raw)
         val parsed = (0 until arr.length()).map { i ->
             val o = arr.getJSONObject(i)
-            SipAccount(o.optString("name"), o.optString("user"), SecretBox.decrypt(o.optString("pass")), o.optString("domain"),
+            SipAccount(o.optString("name"), o.optString("user"), SecretBox.decryptOrKeep(o.optString("pass")), o.optString("domain"),
                 o.optString("port", "5060"), o.optString("transport", "UDP"), o.optString("proxy"), o.optString("displayName"),
                 o.optBoolean("autoBoot", true), o.optBoolean("enabled", true), o.optBoolean("default", false))
         }
@@ -637,6 +637,26 @@ private fun loadBlockedNumbers(context: Context): List<String> {
 }
 
 /** Pure matcher for one blocked entry: exact number, suffix or a `+88017*` wildcard. */
+/** Does [number] begin with [headRaw]? "+88017" / "88017" are compared as international numbers,
+ *  "017" as a local one - so "+1*" no longer matches every 01… mobile number. */
+internal fun numberStartsWith(headRaw: String, number: String): Boolean {
+    val h = headRaw.trim()
+    val hd = digitsOnly(h)
+    if (hd.isEmpty()) return false
+    fun intl(n: String): String {
+        var d = digitsOnly(n)
+        if (d.startsWith("00")) d = d.drop(2) else if (d.startsWith("0")) d = "880" + d.drop(1)
+        return d
+    }
+    return if (h.startsWith("+") || h.startsWith("00") || hd.startsWith("880")) {
+        val ih = if (h.startsWith("00")) hd.drop(2) else hd
+        ih.isNotEmpty() && intl(number).startsWith(ih)
+    } else {
+        val ch = canonicalDigits(h)
+        ch.isNotEmpty() && canonicalDigits(number).startsWith(ch)
+    }
+}
+
 internal fun blockedEntryMatches(rule: String, number: String): Boolean {
     val norm = number.filter { it.isDigit() || it == '+' }
     val canon = canonicalDigits(norm)
@@ -648,9 +668,8 @@ internal fun blockedEntryMatches(rule: String, number: String): Boolean {
                (the old regex copied a leading '+' into the pattern, where it is a quantifier). */
             val parts = entry.split('*')
             val headRaw = parts.first()
-            val headCanon = canonicalDigits(headRaw)
             val tail = digitsOnly(parts.last())
-            val headOk = headRaw.isBlank() || (headCanon.isNotEmpty() && canon.startsWith(headCanon))
+            val headOk = headRaw.isBlank() || numberStartsWith(headRaw, norm)
             val tailOk = tail.isEmpty() || digitsOnly(norm).endsWith(tail)
             (headRaw.isNotBlank() || tail.isNotEmpty()) && headOk && tailOk
         } else {
@@ -1391,7 +1410,9 @@ object SipEngine {
                                 /* A second (waiting) caller hung up or was never answered while another call is
                                    still live: only that leg goes away. The live call keeps its timer, audio,
                                    notification and wake locks (before, this tore the whole call state down). */
-                                val wasWaitingLeg = callKey.isNotEmpty() && waitingLegs.remove(callKey)
+                                /* liblinphone sends End (or Error) and THEN Released for the same call: the key stays
+                                   in the set until Released so both events take the light path. */
+                                val wasWaitingLeg = callKey.isNotEmpty() && waitingLegs.contains(callKey)
                                 val liveOther = if (wasWaitingLeg) try {
                                     core.calls.firstOrNull { o -> o !== call && (o.state == Call.State.Connected || o.state == Call.State.StreamsRunning ||
                                         o.state == Call.State.Paused || o.state == Call.State.Pausing || o.state == Call.State.Resuming ||
@@ -1404,7 +1425,12 @@ object SipEngine {
                                     val wNum = call.remoteAddress?.username.orEmpty()
                                     val wName = call.remoteAddress?.displayName?.takeIf { it.isNotBlank() } ?: wNum
                                     val wCtx = appContext
-                                    if (wCtx != null && wNum.isNotBlank() && state != Call.State.Error) {
+                                    /* only a caller that gave up (missed / aborted) is a missed call: a call this phone declined,
+                                       blocked or auto-refused is already logged by that code path */
+                                    val wStatus = try { call.callLog?.status } catch (_: Throwable) { null }
+                                    val wMissed = wStatus == Call.Status.Missed || wStatus == Call.Status.Aborted || wStatus == Call.Status.EarlyAborted
+                                    if (state == Call.State.Released) waitingLegs.remove(callKey)
+                                    else if (wCtx != null && wNum.isNotBlank() && wMissed) {
                                         try {
                                             val wKey = resolveCallAccountKey(call, core)
                                             val wLabel = sipAccountLabel(wCtx, wKey).ifBlank { wKey.substringBefore("@") }
@@ -1417,6 +1443,7 @@ object SipEngine {
                                     refreshCallMirror()
                                     return@post
                                 }
+                                if (callKey.isNotEmpty() && state == Call.State.Released) waitingLegs.remove(callKey)
                                 stopIncomingVibration()
                                 if (a != null && a.callWaiting && call.remoteAddress?.username.orEmpty() == a.waitingNumber) a.callWaiting = false
                                 cancelForwardTimer()
@@ -1658,11 +1685,16 @@ object SipEngine {
                             startInCallSampler()
                             refreshCallMirror()
                         } else {
-                            cancelCallNotification()
-                            stopInCallSampler()
+                            if (anotherLive) {
+                                showCallNotification()      // a held / ringing call is still there: keep its notification
+                            } else {
+                                cancelCallNotification()
+                                stopInCallSampler()
+                            }
                             refreshCallMirror()
                             /* A register that was skipped while the call was up runs now. */
                             if (refreshPending) { refreshPending = false; scheduleRefresh(1500) }
+                            if (applyPending && !anotherLive) { applyPending = false; appContext?.let { c0 -> mainHandler.postDelayed({ try { applyAccounts(c0) } catch (_: Throwable) { } }, 800L) } }
                             /* Several people calling at once: the callers that were queued behind the first
                                call were only ever shown as "waiting". When that first call ends and another
                                is still ringing, it must ring on this phone now - otherwise the caller hears
@@ -1671,7 +1703,9 @@ object SipEngine {
                                 val queued = try {
                                     core.calls.firstOrNull { o -> o !== call && o.state == Call.State.IncomingReceived }
                                 } catch (_: Throwable) { null }
-                                if (queued != null) {
+                                val queuedKey = try { queued?.callLog?.callId.orEmpty() } catch (_: Throwable) { "" }
+                                if (queued != null && queuedKey != lastPromotedKey) {
+                                    lastPromotedKey = queuedKey
                                     if (a != null) a.callWaiting = false
                                     mainHandler.postDelayed({
                                         try {
@@ -2830,9 +2864,8 @@ object SipEngine {
         ensureStarted(context)
         val c = core ?: return
         if (callActive) {
-            /* clearAccounts() would drop the call: apply the change when the call is over */
-            refreshPending = true
-            mainHandler.postDelayed({ if (!callActive) applyAccounts(context) else refreshPending = true }, 4000L)
+            /* clearAccounts() would drop the call: remember it and apply the change when the call is over */
+            applyPending = true
             return
         }
         try {
@@ -3335,7 +3368,7 @@ object SipEngine {
     }
 
     private fun stopIncomingRingtone() {
-        try { incomingRingtone?.stop() } catch (_: Exception) { }
+        try { CallerXRingtone.stop(incomingRingtone) } catch (_: Exception) { }
         incomingRingtone = null
     }
 
@@ -4689,6 +4722,9 @@ object SipEngine {
     /* ---------- Call waiting: answer / decline a second incoming call ---------- */
     /** call-ids of callers that arrived while another call was up / ringing (see onCallStateChanged) */
     private val waitingLegs: MutableSet<String> = java.util.Collections.synchronizedSet(HashSet<String>())
+    @Volatile private var lastPromotedKey = ""
+    /** an account change (add / remove / password) that had to wait because a call was up */
+    @Volatile private var applyPending = false
 
     private fun incomingWaitingCall(): Call? = try {
         core?.calls?.firstOrNull { it.state == Call.State.IncomingReceived }
@@ -5853,6 +5889,35 @@ class MainActivity : FragmentActivity() {
         else -> "settings"
     }
 
+    /** A backup copied to Downloads without a backup password has blank passwords: keep the ones already stored. */
+    private fun mergeRestoredSecrets(key: String, value: String): String {
+        return try {
+            when {
+                key == "sip_accounts" -> {
+                    val existing = loadSipAccounts(this)
+                    val arr = JSONArray(value)
+                    for (i in 0 until arr.length()) {
+                        val o = arr.getJSONObject(i)
+                        if (o.optString("pass").isBlank()) {
+                            existing.firstOrNull { it.user.equals(o.optString("user"), true) && it.domain.equals(o.optString("domain"), true) }
+                                ?.let { o.put("pass", it.pass) }
+                        }
+                    }
+                    arr.toString()
+                }
+                key.startsWith("portal:cfg:") -> {
+                    val o = JSONObject(value)
+                    if (o.optString("portalPass").isBlank()) {
+                        val old = callerxPrefs().getString(key, null)
+                        if (old != null) o.put("portalPass", JSONObject(old).optString("portalPass"))
+                    }
+                    o.toString()
+                }
+                else -> value
+            }
+        } catch (_: Exception) { value }
+    }
+
     private fun applyBackupJson(json: String, only: Set<String>? = null): Int {
         val root = JSONObject(json)
         val values = root.optJSONObject("prefs") ?: JSONObject()
@@ -5865,7 +5930,7 @@ class MainActivity : FragmentActivity() {
                 "i" -> editor.putInt(key, entry.optInt("v"))
                 "l" -> editor.putLong(key, entry.optLong("v"))
                 "f" -> editor.putFloat(key, entry.optDouble("v").toFloat())
-                "s" -> editor.putString(key, entry.optString("v"))
+                "s" -> editor.putString(key, mergeRestoredSecrets(key, entry.optString("v")))
                 "ss" -> {
                     val arr = entry.optJSONArray("v")
                     editor.putStringSet(key, if (arr != null) (0 until arr.length()).map { arr.optString(it) }.toSet() else emptySet())
@@ -13122,7 +13187,7 @@ private fun SipNetworkScreen(activity: MainActivity, onBack: () -> Unit) {
                     TextButton(
                         onClick = {
                             stun = ""
-                            ice = true
+                            ice = false
                             tcp = false
                             val ed = prefs.edit().remove("setting:stunServer").putBoolean("setting:ice", false).putBoolean("setting:sipForceTcp", false)
                             prefs.all.keys.filter { it.startsWith("setting:transportByOp:") }.forEach { ed.remove(it) }

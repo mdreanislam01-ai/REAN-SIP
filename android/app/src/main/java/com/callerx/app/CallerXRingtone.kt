@@ -48,6 +48,7 @@ internal object CallerXRingtone {
             ringtone.play()
             ringtone
         } catch (_: Throwable) {
+            stop(ringtone)
             null
         }
     }

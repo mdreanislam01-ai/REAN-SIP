@@ -858,7 +858,7 @@
            round-trip through toast text and could pick the wrong contact) */
         function cxAct(kind, id) {
             var c = getContactById(id);
-            if (!c) return;
+            if (!c || !c.number) return;
             var b = window.AndroidBridge || window.NB;
             if (!b) { try { showToast('Opening ' + kind + ' for ' + c.name); } catch (e) { } return; }
             try {
@@ -2432,7 +2432,7 @@
         function cxResultRow(contact, subLine, rightText, extraHtml) {
             var name = contact.name || contact.number || '';
             return '<div class="flex items-center justify-between gap-2.5 px-4 py-3 bg-white dark:bg-[#0B1120]">' +
-                '<button type="button" onclick="openContactProfile(\'' + cxEsc(contact.id) + '\')" class="flex items-center gap-3.5 min-w-0 flex-1 text-left focus:outline-none">' +
+                '<button type="button" onclick="openContactProfile(' + cxJs(contact.id) + ')" class="flex items-center gap-3.5 min-w-0 flex-1 text-left focus:outline-none">' +
                     renderAvatarHTML(contact, 'w-11 h-11', 'text-[16px]') +
                     '<span class="min-w-0 flex-1">' +
                         '<span class="block text-[14.5px] font-semibold text-slate-900 dark:text-slate-100 truncate">' + cxEsc(name) + '</span>' +
@@ -2441,7 +2441,7 @@
                     '</span>' +
                 '</button>' +
                 (rightText ? '<span class="text-[11.5px] font-medium text-slate-400 dark:text-slate-500 tabular-nums flex-shrink-0">' + cxEsc(rightText) + '</span>' : '') +
-                '<button type="button" onclick="initiateCallFlow(\'' + cxEsc(contact.id) + '\', false)" aria-label="Call" class="w-9 h-9 rounded-full flex items-center justify-center text-[#2563EB] dark:text-blue-400 hover:bg-blue-50 dark:hover:bg-blue-950/50 active:scale-90 transition-all flex-shrink-0">' +
+                '<button type="button" onclick="initiateCallFlow(' + cxJs(contact.id) + ', false)" aria-label="Call" class="w-9 h-9 rounded-full flex items-center justify-center text-[#2563EB] dark:text-blue-400 hover:bg-blue-50 dark:hover:bg-blue-950/50 active:scale-90 transition-all flex-shrink-0">' +
                     cxPhoneSvg('w-[18px] h-[18px]') +
                 '</button>' +
             '</div>';

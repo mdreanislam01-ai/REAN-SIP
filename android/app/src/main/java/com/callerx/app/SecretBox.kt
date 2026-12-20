@@ -20,6 +20,7 @@ object SecretBox {
     private const val ALIAS = "callerx_secret_v1"
     private const val PREFIX = "ks1:"
 
+    @Synchronized
     private fun key(): SecretKey? = try {
         val ks = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
         (ks.getKey(ALIAS, null) as? SecretKey) ?: run {
@@ -46,6 +47,14 @@ object SecretBox {
             val ct = c.doFinal(plain.toByteArray(Charsets.UTF_8))
             PREFIX + Base64.encodeToString(c.iv, Base64.NO_WRAP) + ":" + Base64.encodeToString(ct, Base64.NO_WRAP)
         } catch (_: Throwable) { plain }
+    }
+
+    /** Like [decrypt], but a value that cannot be opened is returned as stored, so saving the account list
+     *  again can never turn a temporarily unreadable password into a permanently blank one. */
+    fun decryptOrKeep(stored: String): String {
+        if (!isEncrypted(stored)) return stored
+        val plain = decrypt(stored)
+        return if (plain.isEmpty()) stored else plain
     }
 
     /** Returns the plain text, or "" when an encrypted value can no longer be opened on this phone. */

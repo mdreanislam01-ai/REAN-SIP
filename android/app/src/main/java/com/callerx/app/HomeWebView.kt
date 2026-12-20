@@ -238,8 +238,12 @@ fun CallerXHomeWeb(
                 settings.javaScriptEnabled = true
                 settings.domStorageEnabled = true
                 /* the page only ever loads from file:///android_asset, which stays reachable with file access off */
-                settings.allowContentAccess = false
-                settings.allowFileAccess = false
+                settings.allowContentAccess = true   // contact photos are content:// URIs
+                settings.allowFileAccess = true
+                @Suppress("DEPRECATION") run {
+                    settings.allowFileAccessFromFileURLs = false
+                    settings.allowUniversalAccessFromFileURLs = false
+                }
                 settings.javaScriptCanOpenWindowsAutomatically = false
                 settings.cacheMode = WebSettings.LOAD_DEFAULT
                 settings.textZoom = 100

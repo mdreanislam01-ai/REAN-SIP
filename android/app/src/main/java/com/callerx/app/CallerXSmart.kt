@@ -252,8 +252,7 @@ object AutoAnswer {
                 when {
                     entry.isEmpty() -> false
                     entry.endsWith("*") -> {
-                        val prefix = canonicalDigits(entry.dropLast(1))
-                        prefix.isNotBlank() && canonicalDigits(number).startsWith(prefix)
+                        numberStartsWith(entry.dropLast(1), number)
                     }
                     else -> entry.filter { it.isDigit() } == digits ||
                         /* +8801… and 01… must both match */
