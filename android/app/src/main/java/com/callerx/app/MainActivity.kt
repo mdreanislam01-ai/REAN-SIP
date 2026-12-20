@@ -533,7 +533,7 @@ internal fun loadSipAccounts(context: Context): List<SipAccount> {
         val arr = JSONArray(context.getSharedPreferences("callerx", Context.MODE_PRIVATE).getString("sip_accounts", "[]") ?: "[]")
         (0 until arr.length()).map { i ->
             val o = arr.getJSONObject(i)
-            SipAccount(o.optString("name"), o.optString("user"), o.optString("pass"), o.optString("domain"),
+            SipAccount(o.optString("name"), o.optString("user"), SecretBox.decrypt(o.optString("pass")), o.optString("domain"),
                 o.optString("port", "5060"), o.optString("transport", "UDP"), o.optString("proxy"), o.optString("displayName"),
                 o.optBoolean("autoBoot", true), o.optBoolean("enabled", true), o.optBoolean("default", false))
         }
@@ -557,8 +557,7 @@ internal fun normalizeSipAccount(input: SipAccount): SipAccount {
         if (domain.startsWith(prefix, ignoreCase = true)) domain = domain.substring(prefix.length)
     }
     if (domain.contains(";")) domain = domain.substringBefore(";")
-    domain = domain.trimEnd('/')
-    while (domain.endsWith("/")) domain = domain.dropLast(1)
+    domain = domain.substringBefore("/")
 
     /* user@domain typed into the username box. */
     if (user.contains("@")) {
@@ -602,15 +601,15 @@ internal fun normalizeSipAccount(input: SipAccount): SipAccount {
 private fun saveSipAccounts(context: Context, list: List<SipAccount>) {
     val arr = JSONArray()
     list.forEach { a ->
-        arr.put(JSONObject().put("name", a.name).put("user", a.user).put("pass", a.pass).put("domain", a.domain)
+        arr.put(JSONObject().put("name", a.name).put("user", a.user).put("pass", SecretBox.encrypt(a.pass)).put("domain", a.domain)
             .put("port", a.port).put("transport", a.transport).put("proxy", a.proxy).put("displayName", a.displayName)
             .put("autoBoot", a.autoBoot).put("enabled", a.enabled).put("default", a.isDefault))
     }
     context.getSharedPreferences("callerx", Context.MODE_PRIVATE).edit().putString("sip_accounts", arr.toString()).apply()
 }
 
-private var blockedRawCache: String? = null
-private var blockedParsedCache: List<String> = emptyList()
+@Volatile private var blockedRawCache: String? = null
+@Volatile private var blockedParsedCache: List<String> = emptyList()
 
 /* Called once per visible call-row on every recomposition: parsing the JSON again each time
    showed up as stutter while scrolling, so the parsed list is kept until the value changes. */
@@ -620,8 +619,8 @@ private fun loadBlockedNumbers(context: Context): List<String> {
         if (raw === blockedRawCache) return blockedParsedCache
         val arr = JSONArray(raw)
         val parsed = (0 until arr.length()).map { arr.getString(it) }
-        blockedRawCache = raw
         blockedParsedCache = parsed
+        blockedRawCache = raw
         parsed
     } catch (_: Exception) { mutableListOf() }
 }
@@ -665,11 +664,11 @@ class CallNotificationReceiver : BroadcastReceiver() {
         when (intent.action) {
             "callerx.call.end" -> { if (cell) TelecomCallBridge.currentCall?.disconnect() else SipEngine.endCall() }
             "callerx.call.speaker" -> {
-                val on = !(a?.speaker ?: false)
+                val on = !SipEngine.speakerPreferred
                 if (cell) TelecomCallBridge.service?.setSpeakerRoute(on) else SipEngine.setSpeakerOn(on)
             }
             "callerx.call.mute" -> {
-                val on = !(a?.muted ?: false)
+                val on = !SipEngine.muteWanted
                 if (cell) TelecomCallBridge.service?.setMuted(on) else SipEngine.toggleMute(on)
             }
         }
@@ -693,16 +692,20 @@ class SipBootReceiver : BroadcastReceiver() {
    CALLERX-ENC1: prefix, so it can still live in Drive / Dropbox as a normal document. */
 private const val ENC_PREFIX = "CALLERX-ENC1:"
 
-private fun deriveKey(password: String, salt: ByteArray): ByteArray {
+/* PBKDF2WithHmacSHA256 exists from Android 8; Android 6-7 only have the SHA-1 variant. */
+private fun deriveKey(password: String, salt: ByteArray, algorithm: String = "PBKDF2WithHmacSHA256"): ByteArray {
     val spec = javax.crypto.spec.PBEKeySpec(password.toCharArray(), salt, 120000, 256)
-    return javax.crypto.SecretKeyFactory.getInstance("PBKDF2WithHmacSHA256").generateSecret(spec).encoded
+    return javax.crypto.SecretKeyFactory.getInstance(algorithm).generateSecret(spec).encoded
 }
+
+private fun deriveKeyAny(password: String, salt: ByteArray): ByteArray =
+    try { deriveKey(password, salt) } catch (_: java.security.NoSuchAlgorithmException) { deriveKey(password, salt, "PBKDF2WithHmacSHA1") }
 
 private fun encryptPayload(plain: String, password: String): String {
     val salt = ByteArray(16).also { java.security.SecureRandom().nextBytes(it) }
     val iv = ByteArray(12).also { java.security.SecureRandom().nextBytes(it) }
     val cipher = javax.crypto.Cipher.getInstance("AES/GCM/NoPadding")
-    cipher.init(javax.crypto.Cipher.ENCRYPT_MODE, javax.crypto.spec.SecretKeySpec(deriveKey(password, salt), "AES"), javax.crypto.spec.GCMParameterSpec(128, iv))
+    cipher.init(javax.crypto.Cipher.ENCRYPT_MODE, javax.crypto.spec.SecretKeySpec(deriveKeyAny(password, salt), "AES"), javax.crypto.spec.GCMParameterSpec(128, iv))
     val body = cipher.doFinal(plain.toByteArray(Charsets.UTF_8))
     val out = ByteArray(salt.size + iv.size + body.size)
     System.arraycopy(salt, 0, out, 0, salt.size)
@@ -719,9 +722,12 @@ private fun decryptPayload(text: String, password: String): String {
     val salt = raw.copyOfRange(0, 16)
     val iv = raw.copyOfRange(16, 28)
     val body = raw.copyOfRange(28, raw.size)
-    val cipher = javax.crypto.Cipher.getInstance("AES/GCM/NoPadding")
-    cipher.init(javax.crypto.Cipher.DECRYPT_MODE, javax.crypto.spec.SecretKeySpec(deriveKey(password, salt), "AES"), javax.crypto.spec.GCMParameterSpec(128, iv))
-    return String(cipher.doFinal(body), Charsets.UTF_8)
+    fun open(algorithm: String): String {
+        val c = javax.crypto.Cipher.getInstance("AES/GCM/NoPadding")
+        c.init(javax.crypto.Cipher.DECRYPT_MODE, javax.crypto.spec.SecretKeySpec(deriveKey(password, salt, algorithm), "AES"), javax.crypto.spec.GCMParameterSpec(128, iv))
+        return String(c.doFinal(body), Charsets.UTF_8)
+    }
+    return try { open("PBKDF2WithHmacSHA256") } catch (_: java.security.GeneralSecurityException) { open("PBKDF2WithHmacSHA1") }
 }
 
 /* One place that creates every notification channel, so missed calls, ongoing calls
@@ -809,7 +815,7 @@ object SipEngine {
     private var verbosePinned = false
     private var traceOffRunnable: Runnable? = null
     /* Mute is applied to the native audio stream only once it exists; remember the wish. */
-    private var muteWanted = false
+    internal var muteWanted = false
     /* Record file prepared before the call was created (the only reliable way in liblinphone). */
     private var preRecordPath = ""
     /* True when Settings → Recording says this call should start recording by itself. */
@@ -919,7 +925,7 @@ object SipEngine {
     private var callQualityBest = 0f
     /* true while a headset (wired or Bluetooth) is the active route */
     var headsetActive by mutableStateOf(false)
-    private var speakerPreferred = false
+    internal var speakerPreferred = false
     /* True only when the user pressed the Speaker button during the current call; a headset
        that shows up later must be allowed to steal the audio back from the speaker. */
     private var speakerChosenByUser = false
@@ -1115,6 +1121,7 @@ object SipEngine {
                       try {
                         val a = CallBridge.activity
                         activeCall = if (state == Call.State.End || state == Call.State.Error || state == Call.State.Released) null else call
+                        val callKey = try { call.callLog?.callId.orEmpty() } catch (_: Throwable) { "" }
                         when (state) {
                             Call.State.IncomingReceived -> {
                                 val remoteName = call.remoteAddress?.displayName?.takeIf { it.isNotBlank() } ?: "Incoming caller"
@@ -1123,6 +1130,7 @@ object SipEngine {
                                    overwrite the details of the call already on the screen. */
                                 val others = try { core.calls.count { it != call && it.state != Call.State.End && it.state != Call.State.Released } } catch (_: Exception) { 0 }
                                 val waiting = others > 0
+                                if (waiting && callKey.isNotEmpty()) waitingLegs.add(callKey)
                                 if (!waiting) {
                                     lastCallState = "Incoming SIP call"
                                     a?.callState = lastCallState
@@ -1363,6 +1371,35 @@ object SipEngine {
                                 /* This call was already replaced by the next dial-plan attempt:
                                    its late End/Released must not clear the new call's mirror. */
                                 if (call === dialRetryFrom) return@post
+                                /* A second (waiting) caller hung up or was never answered while another call is
+                                   still live: only that leg goes away. The live call keeps its timer, audio,
+                                   notification and wake locks (before, this tore the whole call state down). */
+                                val wasWaitingLeg = callKey.isNotEmpty() && waitingLegs.remove(callKey)
+                                val liveOther = if (wasWaitingLeg) try {
+                                    core.calls.firstOrNull { o -> o !== call && (o.state == Call.State.Connected || o.state == Call.State.StreamsRunning ||
+                                        o.state == Call.State.Paused || o.state == Call.State.Pausing || o.state == Call.State.Resuming ||
+                                        o.state == Call.State.OutgoingInit || o.state == Call.State.OutgoingProgress ||
+                                        o.state == Call.State.OutgoingRinging || o.state == Call.State.OutgoingEarlyMedia) }
+                                } catch (_: Throwable) { null } else null
+                                if (wasWaitingLeg && liveOther != null) {
+                                    stopIncomingVibration()
+                                    if (a != null) a.callWaiting = false
+                                    val wNum = call.remoteAddress?.username.orEmpty()
+                                    val wName = call.remoteAddress?.displayName?.takeIf { it.isNotBlank() } ?: wNum
+                                    val wCtx = appContext
+                                    if (wCtx != null && wNum.isNotBlank() && state != Call.State.Error) {
+                                        try {
+                                            val wKey = resolveCallAccountKey(call, core)
+                                            val wLabel = sipAccountLabel(wCtx, wKey).ifBlank { wKey.substringBefore("@") }
+                                            appendSipLog(wCtx, wNum, wName, incoming = true, answered = false, durationSec = 0L, accountKey = wKey, accountLabel = wLabel)
+                                            showMissedCallNotification(wNum, wName, wLabel)
+                                        } catch (_: Throwable) { }
+                                    }
+                                    activeCall = liveOther
+                                    callActive = true
+                                    refreshCallMirror()
+                                    return@post
+                                }
                                 stopIncomingVibration()
                                 if (a != null && a.callWaiting && call.remoteAddress?.username.orEmpty() == a.waitingNumber) a.callWaiting = false
                                 cancelForwardTimer()
@@ -1571,6 +1608,7 @@ object SipEngine {
                             }
                             else -> { }
                         }
+                        if (callKey.isEmpty() || !waitingLegs.contains(callKey)) {
                         lastCallState = when (state) {
                             Call.State.IncomingReceived -> "Incoming SIP call"
                             Call.State.OutgoingInit, Call.State.OutgoingProgress -> "Calling…"
@@ -1585,13 +1623,18 @@ object SipEngine {
                             else -> lastCallState
                         }
                         a?.callState = lastCallState
+                        }
                         val active = state == Call.State.IncomingReceived || state == Call.State.OutgoingInit ||
                             state == Call.State.OutgoingProgress || state == Call.State.OutgoingRinging ||
                             state == Call.State.OutgoingEarlyMedia || state == Call.State.Connected ||
                             state == Call.State.StreamsRunning || state == Call.State.Paused || state == Call.State.Resuming
                         val streamsUp = state == Call.State.Connected || state == Call.State.StreamsRunning ||
                             state == Call.State.Paused || state == Call.State.Resuming
-                        callActive = active
+                        /* another call (held, or still ringing) keeps the engine "in a call" */
+                        val anotherLive = !active && try {
+                            core.calls.any { o -> o !== call && o.state != Call.State.End && o.state != Call.State.Released && o.state != Call.State.Error }
+                        } catch (_: Throwable) { false }
+                        callActive = active || anotherLive
                         updateProximityWakeLock()
                         if (active) {
                             showCallNotification()
@@ -1603,6 +1646,26 @@ object SipEngine {
                             refreshCallMirror()
                             /* A register that was skipped while the call was up runs now. */
                             if (refreshPending) { refreshPending = false; scheduleRefresh(1500) }
+                            /* Several people calling at once: the callers that were queued behind the first
+                               call were only ever shown as "waiting". When that first call ends and another
+                               is still ringing, it must ring on this phone now - otherwise the caller hears
+                               ringing forever while nothing happens here. */
+                            if (state == Call.State.End || state == Call.State.Released || state == Call.State.Error) {
+                                val queued = try {
+                                    core.calls.firstOrNull { o -> o !== call && o.state == Call.State.IncomingReceived }
+                                } catch (_: Throwable) { null }
+                                if (queued != null) {
+                                    if (a != null) a.callWaiting = false
+                                    mainHandler.postDelayed({
+                                        try {
+                                            if (queued.state == Call.State.IncomingReceived) {
+                                                waitingLegs.remove(try { queued.callLog?.callId.orEmpty() } catch (_: Throwable) { "" })
+                                                onCallStateChanged(core, queued, Call.State.IncomingReceived, "")
+                                            }
+                                        } catch (_: Throwable) { }
+                                    }, 350L)
+                                }
+                            }
                         }
                       } catch (t: Throwable) {
                         recordNonFatal("call state ${state.name}", t)
@@ -1613,7 +1676,12 @@ object SipEngine {
             c.start()
             applyCodecSettings()
             applyVoiceProfile()
-            try { ctx.getSystemService(ConnectivityManager::class.java)?.registerDefaultNetworkCallback(netCallback) } catch (_: Exception) { }
+            try {
+                val cm = ctx.getSystemService(ConnectivityManager::class.java)
+                if (Build.VERSION.SDK_INT >= 24) cm?.registerDefaultNetworkCallback(netCallback)
+                else cm?.registerNetworkCallback(
+                    android.net.NetworkRequest.Builder().addCapability(android.net.NetworkCapabilities.NET_CAPABILITY_INTERNET).build(), netCallback)
+            } catch (_: Throwable) { }
             registerHeadsetWatch()
             applyAccounts(ctx)
         } catch (e: Exception) {
@@ -1702,6 +1770,7 @@ object SipEngine {
         releaseAudioFocus()
         try { core?.stop() } catch (_: Exception) { }
         core = null
+        blfFriendList = null
         activeCall = null
         callActive = false
         try { appContext?.getSystemService(AudioManager::class.java)?.let { am -> if (am.mode == AudioManager.MODE_IN_COMMUNICATION) am.mode = AudioManager.MODE_NORMAL } } catch (_: Exception) { }
@@ -1768,8 +1837,9 @@ object SipEngine {
                 val pm = ctx.getSystemService(PowerManager::class.java)
                 callWakeLock = pm?.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "callerx:call")
                 callWakeLock?.setReferenceCounted(false)
-                callWakeLock?.acquire(3600000L)
             }
+            /* acquire() with a timeout is re-armed on every call event, so a call longer than an hour keeps the CPU awake. */
+            callWakeLock?.acquire(3600000L)
         } catch (_: Exception) { }
         try {
             if (callWifiLock == null) {
@@ -1882,8 +1952,12 @@ object SipEngine {
         AudioDeviceInfo.TYPE_HEARING_AID
     )
 
+    /** availableCommunicationDevices is API 31+: older phones get an empty list instead of a NoSuchMethodError crash. */
+    private fun commDevices(am: AudioManager): List<AudioDeviceInfo> =
+        if (Build.VERSION.SDK_INT >= 31) try { am.availableCommunicationDevices } catch (_: Throwable) { emptyList() } else emptyList()
+
     private fun communicationTarget(am: AudioManager, choice: String): AudioDeviceInfo? {
-        val devices = try { am.availableCommunicationDevices } catch (_: Exception) { emptyList<AudioDeviceInfo>() }
+        val devices = commDevices(am)
         if (devices.isEmpty()) return null
         fun pick(type: Int) = devices.firstOrNull { it.type == type }
         val sco = pick(AudioDeviceInfo.TYPE_BLUETOOTH_SCO) ?: pick(AudioDeviceInfo.TYPE_HEARING_AID)
@@ -2008,7 +2082,7 @@ object SipEngine {
     fun currentRouteSignature(): String = try {
         val am = appContext?.getSystemService(AudioManager::class.java) ?: return ""
         val types = if (Build.VERSION.SDK_INT >= 31) {
-            try { am.availableCommunicationDevices.map { it.type } } catch (_: Exception) { emptyList() }
+            commDevices(am).map { it.type }
         } else {
             buildList {
                 if (try { am.isWiredHeadsetOn } catch (_: Exception) { false }) add(AudioDeviceInfo.TYPE_WIRED_HEADSET)
@@ -2156,7 +2230,7 @@ object SipEngine {
         if (requested != "bluetooth" && requested != "wired" && requested != "usb") return requested
         val ctx = appContext ?: return requested
         val am = try { ctx.getSystemService(AudioManager::class.java) } catch (_: Exception) { null } ?: return requested
-        val types = try { am.availableCommunicationDevices.map { it.type } } catch (_: Exception) { emptyList() }
+        val types = commDevices(am).map { it.type }
         val outs = try { am.getDevices(AudioManager.GET_DEVICES_OUTPUTS).map { it.type } } catch (_: Exception) { emptyList() }
         fun any(type: Int) = types.contains(type) || outs.contains(type)
         return when (requested) {
@@ -2230,7 +2304,7 @@ object SipEngine {
 
     /** The device type a route key wants, or null when Android does not offer it (yet). */
     private fun desiredCommunicationType(am: AudioManager, key: String): Int? {
-        val devices = try { am.availableCommunicationDevices } catch (_: Exception) { emptyList<AudioDeviceInfo>() }
+        val devices = commDevices(am)
         fun has(t: Int) = devices.any { it.type == t }
         val bt = listOf(AudioDeviceInfo.TYPE_BLUETOOTH_SCO, AudioDeviceInfo.TYPE_BLE_HEADSET, AudioDeviceInfo.TYPE_HEARING_AID)
             .firstOrNull { has(it) }
@@ -2290,7 +2364,7 @@ object SipEngine {
                 val wantsBt = key == "bluetooth" || (key == "auto" && bluetoothHeadsetPresent())
                 val type = desiredCommunicationType(am, key)
                 if (type == null) { kickBluetoothSco(am); false } else {
-                    val devices = try { am.availableCommunicationDevices } catch (_: Exception) { emptyList<AudioDeviceInfo>() }
+                    val devices = commDevices(am)
                     val dev = devices.firstOrNull { it.type == type }
                     if (dev == null) {
                         false
@@ -2400,7 +2474,7 @@ object SipEngine {
             if (now - routeKeeperAt < 1500L) return
             routeKeeperAt = now
             if (routeFixes >= 10) return
-            val devices = try { am.availableCommunicationDevices } catch (_: Exception) { emptyList<AudioDeviceInfo>() }
+            val devices = commDevices(am)
             val dev = devices.firstOrNull { it.type == want } ?: return
             routeFixes++
             if (try { am.setCommunicationDevice(dev) } catch (_: Exception) { false }) {
@@ -2620,6 +2694,7 @@ object SipEngine {
         mainHandler.postDelayed({
             try {
                 core = null
+                blfFriendList = null
                 activeCall = null
                 callActive = false
                 callConnected = false
@@ -2659,6 +2734,8 @@ object SipEngine {
         if (callActive) { mainHandler.postDelayed({ tuneTransport(key, order, index) }, 4000L); return }
         if (index >= order.size) {
             tuneRunning = false
+            transportOverride.remove(key)
+            try { applyAccounts(ctx) } catch (_: Throwable) { }
             try { SipLogBuffer.append("WARN", "account", "no transport of UDP/TCP/TLS registered $key — check the username, password and server") } catch (_: Throwable) { }
             return
         }
@@ -2735,6 +2812,12 @@ object SipEngine {
     fun applyAccounts(context: Context) {
         ensureStarted(context)
         val c = core ?: return
+        if (callActive) {
+            /* clearAccounts() would drop the call: apply the change when the call is over */
+            refreshPending = true
+            mainHandler.postDelayed({ if (!callActive) applyAccounts(context) else refreshPending = true }, 4000L)
+            return
+        }
         try {
             c.clearAccounts()
             c.clearAllAuthInfo()
@@ -2958,6 +3041,7 @@ object SipEngine {
         val ctx = appContext ?: return
         try {
             val lowBw = SipCodecConfig.isLowBandwidth(ctx) || VoiceProfileConfig.current(ctx) == VoiceProfileConfig.LOW_DATA
+            val wanted = SipCodecConfig.order(ctx)
             c.audioPayloadTypes.forEach { pt ->
                 val mime = pt.mimeType
                 val enable = if (lowBw && mime.equals("G722", true)) false else true
@@ -2966,6 +3050,12 @@ object SipEngine {
                     try { pt.normalBitrate = if (lowBw) 16 else 32 } catch (_: Exception) { }
                 }
             }
+            /* Settings → Codec priority: the saved order is applied now, not only after a restart. */
+            try {
+                val all = c.audioPayloadTypes.toList()
+                val sorted = all.sortedBy { pt -> wanted.indexOfFirst { it.equals(pt.mimeType, true) }.let { if (it < 0) wanted.size else it } }
+                if (sorted.map { it.mimeType } != all.map { it.mimeType }) c.audioPayloadTypes = sorted.toTypedArray()
+            } catch (_: Throwable) { }
             c.isVideoCaptureEnabled = true
             c.isVideoDisplayEnabled = true
             applyVoiceProfile()
@@ -3287,6 +3377,8 @@ object SipEngine {
     fun dialFormats(number: String, accountKey: String): List<String> {
         val raw = asciiDigits(number.trim())
         if (raw.startsWith("sip:", ignoreCase = true) || raw.contains("@")) return listOf(raw)
+        /* USSD-style service codes (*123#) and extension names with letters are sent exactly as typed. */
+        if (raw.any { it == '*' || it == '#' || it.isLetter() }) return listOf(raw.filter { !it.isWhitespace() && it != '-' && it != '(' && it != ')' && it != '.' })
         /* Only spaces, dashes, brackets and dots are removed; everything else stays as typed.
            A leading '+' the user typed is kept exactly like Linphone keeps it. */
         val typed = buildString {
@@ -3905,7 +3997,7 @@ object SipEngine {
             val parked = c.calls.firstOrNull { it.state == Call.State.StreamsRunning }
             parked?.let { running -> try { running.pause() } catch (_: Exception) { } }
             fun fail(msg: String): Boolean {
-                try { parked?.resume() } catch (_: Exception) { }
+                parked?.let { pk -> mainHandler.postDelayed({ try { pk.resume() } catch (_: Throwable) { } }, 700L) }
                 a?.errorMessage = msg
                 return false
             }
@@ -3946,6 +4038,17 @@ object SipEngine {
         }
     }
 
+    /** liblinphone refuses resume() while the other call is still "Pausing", so wait for Paused. */
+    private fun resumeAfterPause(paused: Call, toResume: Call, tries: Int) {
+        mainHandler.postDelayed({
+            try {
+                if (paused.state == Call.State.Paused || tries >= 12) toResume.resume()
+                else resumeAfterPause(paused, toResume, tries + 1)
+            } catch (_: Throwable) { }
+            refreshCallMirror()
+        }, 250L)
+    }
+
     fun swapCalls(): Boolean {
         val c = core ?: return false
         return try {
@@ -3953,7 +4056,7 @@ object SipEngine {
             val held = c.calls.firstOrNull { it.state == Call.State.Paused || it.state == Call.State.Pausing }
             if (running == null || held == null) return false
             try { running.pause() } catch (_: Exception) { }
-            try { held.resume() } catch (_: Exception) { }
+            resumeAfterPause(running, held, 0)
             mainHandler.postDelayed({ refreshCallMirror() }, 300)
             true
         } catch (e: Exception) {
@@ -4563,6 +4666,9 @@ object SipEngine {
     }
 
     /* ---------- Call waiting: answer / decline a second incoming call ---------- */
+    /** call-ids of callers that arrived while another call was up / ringing (see onCallStateChanged) */
+    private val waitingLegs: MutableSet<String> = java.util.Collections.synchronizedSet(HashSet<String>())
+
     private fun incomingWaitingCall(): Call? = try {
         core?.calls?.firstOrNull { it.state == Call.State.IncomingReceived }
     } catch (_: Exception) { null }
@@ -4575,8 +4681,15 @@ object SipEngine {
         val wLabel = (if (ctx != null) sipAccountLabel(ctx, wKey) else "").ifBlank { wKey.substringBefore("@") }
         /* hold whatever is running, exactly like a normal call-waiting answer */
         try { c.calls.filter { it != incoming && (it.state == Call.State.StreamsRunning || it.state == Call.State.Connected) }.forEach { it.pause() } } catch (_: Exception) { }
-        val ok = try { incoming.accept() == 0 } catch (_: Exception) { false }
+        val ok = try {
+            val wp = try { c.createCallParams(incoming) } catch (_: Throwable) { null }
+            if (wp != null) {
+                try { if (sipPrefBool("setting:srtp", false)) wp.mediaEncryption = MediaEncryption.SRTP } catch (_: Throwable) { }
+                incoming.acceptWithParams(wp) == 0
+            } else incoming.accept() == 0
+        } catch (_: Exception) { false }
         if (ok) {
+            try { waitingLegs.remove(incoming.callLog?.callId.orEmpty()) } catch (_: Throwable) { }
             incomingAccountKey = wKey
             incomingAccountLabel = wLabel
             activeAccountKey = wKey
@@ -4781,7 +4894,10 @@ object SipEngine {
             ?: "Sorry, I can't take your call right now. I'll call you back soon."
         try {
             val sms = if (Build.VERSION.SDK_INT >= 31) ctx.getSystemService(SmsManager::class.java) else SmsManager.getDefault()
-            sms?.sendTextMessage(clean, null, text, null, null)
+            if (sms != null) {
+                val parts = sms.divideMessage(text)
+                if (parts.size > 1) sms.sendMultipartTextMessage(clean, null, parts, null, null) else sms.sendTextMessage(clean, null, text, null, null)
+            }
             CallBridge.activity?.errorMessage = "Missed call from $clean · auto-reply SMS sent"
         } catch (e: Exception) {
             CallBridge.activity?.errorMessage = "Auto-reply SMS failed: ${e.message ?: "unknown error"}"
@@ -5044,10 +5160,15 @@ class SipKeepAliveService : android.app.Service() {
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         try {
             val nm = getSystemService(NotificationManager::class.java)
-            if (nm?.getNotificationChannel("callerx_sip") == null) {
-                nm?.createNotificationChannel(NotificationChannel("callerx_sip", "SIP service", NotificationManager.IMPORTANCE_LOW))
+            val nb: Notification.Builder = if (Build.VERSION.SDK_INT >= 26) {
+                if (nm?.getNotificationChannel("callerx_sip") == null) {
+                    nm?.createNotificationChannel(NotificationChannel("callerx_sip", "SIP service", NotificationManager.IMPORTANCE_LOW))
+                }
+                Notification.Builder(this, "callerx_sip")
+            } else {
+                @Suppress("DEPRECATION") Notification.Builder(this)
             }
-            val notif = Notification.Builder(this, "callerx_sip")
+            val notif = nb
                 .setSmallIcon(android.R.drawable.stat_sys_phone_call)
                 .setContentTitle("CallerX SIP")
                 .setContentText("Keeping your SIP line online for calls")
@@ -5068,13 +5189,16 @@ class SipKeepAliveService : android.app.Service() {
                 } else {
                     startForeground(4712, notif)
                 }
-            } catch (_: SecurityException) {
+            } catch (_: Exception) {
+                /* Android 14/15 refuse the microphone type when the service is started from the boot
+                   receiver (ForegroundServiceStartNotAllowedException is not a SecurityException):
+                   fall back to the "special use" type so the line still comes online after a reboot. */
                 try {
                     if (Build.VERSION.SDK_INT >= 34) startForeground(4712, notif, android.content.pm.ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE)
                     else startForeground(4712, notif)
                 } catch (_: Exception) { }
             }
-        } catch (_: Exception) { }
+        } catch (_: Throwable) { }
         try { SipEngine.ensureStarted(this) } catch (_: Exception) { }
         keepAliveHandler.removeCallbacks(keepAliveRunnable)
         keepAliveHandler.postDelayed(keepAliveRunnable, 60_000L)
@@ -5304,7 +5428,7 @@ class MainActivity : FragmentActivity() {
     private val backupDocLauncher = registerForActivityResult(ActivityResultContracts.CreateDocument("application/json")) { uri ->
         if (uri != null) {
             try {
-                contentResolver.openOutputStream(uri)?.use { out -> out.write(encodeBackupForWrite().toByteArray()) }
+                contentResolver.openOutputStream(uri, "wt")?.use { out -> out.write(encodeBackupForWrite().toByteArray()) }
                 callerxPrefs().edit().putLong("backup:lastCloud", System.currentTimeMillis()).apply()
                 resumeTick++
                 errorMessage = "Backup saved to the folder you picked (Google Drive, Dropbox, phone storage…)."
@@ -5515,7 +5639,30 @@ class MainActivity : FragmentActivity() {
 
     /* Everything CallerX stores itself lives in one SharedPreferences file plus
        the profile photo, so the backup is a readable JSON snapshot of it. */
-    private fun createBackupJson(): String {
+    /** Secrets are stored encrypted for this phone only, so a backup carries them in the clear
+     *  (and is then encrypted with the backup password, if one is set) - or without them. */
+    private fun backupSecretFree(key: String, raw: String, strip: Boolean): String {
+        return try {
+            when {
+                key == "sip_accounts" -> {
+                    val arr = JSONArray(raw)
+                    for (i in 0 until arr.length()) {
+                        val o = arr.getJSONObject(i)
+                        o.put("pass", if (strip) "" else SecretBox.decrypt(o.optString("pass")))
+                    }
+                    arr.toString()
+                }
+                key.startsWith("portal:cfg:") -> {
+                    val o = JSONObject(raw)
+                    o.put("portalPass", if (strip) "" else SecretBox.decrypt(o.optString("portalPass")))
+                    o.toString()
+                }
+                else -> raw
+            }
+        } catch (_: Exception) { raw }
+    }
+
+    private fun createBackupJson(stripSecrets: Boolean = false): String {
         val prefs = callerxPrefs()
         val root = JSONObject()
         root.put("app", "CallerX")
@@ -5524,13 +5671,14 @@ class MainActivity : FragmentActivity() {
         val values = JSONObject()
         for (key in prefs.all.keys) {
             val raw = prefs.all[key] ?: continue
+            if (stripSecrets && (key == "backup:password" || key == "applock:pin")) continue
             val entry = JSONObject()
             when (raw) {
                 is Boolean -> { entry.put("t", "b"); entry.put("v", raw) }
                 is Int -> { entry.put("t", "i"); entry.put("v", raw) }
                 is Long -> { entry.put("t", "l"); entry.put("v", raw) }
                 is Float -> { entry.put("t", "f"); entry.put("v", raw.toDouble()) }
-                is String -> { entry.put("t", "s"); entry.put("v", raw) }
+                is String -> { entry.put("t", "s"); entry.put("v", backupSecretFree(key, raw, stripSecrets)) }
                 is Set<*> -> { entry.put("t", "ss"); entry.put("v", JSONArray(raw.map { it.toString() })) }
                 else -> continue
             }
@@ -5541,11 +5689,12 @@ class MainActivity : FragmentActivity() {
     }
 
     /** Backup body for every write path: plain JSON, or AES-GCM when a password is set. */
-    private fun encodeBackupForWrite(): String {
-        val json = createBackupJson()
+    /** [publicCopy] is the file dropped into Downloads / shared storage: when no backup password is
+     *  set it carries no SIP, portal or PIN secrets, so other apps cannot read them. */
+    private fun encodeBackupForWrite(publicCopy: Boolean = false): String {
         val pw = callerxPrefs().getString("backup:password", "").orEmpty()
-        if (pw.isBlank()) return json
-        return try { encryptPayload(json, pw) } catch (_: Exception) { json }
+        if (pw.isBlank()) return createBackupJson(stripSecrets = publicCopy)
+        return encryptPayload(createBackupJson(), pw)
     }
 
     /* Always keeps a local copy (used by Restore and by Android's own backup),
@@ -5553,6 +5702,7 @@ class MainActivity : FragmentActivity() {
     fun backupToPhoneStorage(silent: Boolean = false): Boolean {
         return try {
             val json = encodeBackupForWrite()
+            val publicJson = encodeBackupForWrite(publicCopy = true)
             val stamp = android.text.format.DateFormat.format("yyyyMMdd-HHmm", Date()).toString()
             val name = "callerx-backup-$stamp.json"
             val dir = File(filesDir, "backups").apply { mkdirs() }
@@ -5567,7 +5717,7 @@ class MainActivity : FragmentActivity() {
                     }
                     val uri = contentResolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
                     if (uri != null) {
-                        contentResolver.openOutputStream(uri)?.use { out -> out.write(json.toByteArray()) }
+                        contentResolver.openOutputStream(uri, "wt")?.use { out -> out.write(publicJson.toByteArray()) }
                         publicPath = "Downloads/CallerX/$name"
                     }
                 } catch (_: Exception) { }
@@ -5575,7 +5725,7 @@ class MainActivity : FragmentActivity() {
             if (publicPath.isBlank()) {
                 try {
                     val ext = File(getExternalFilesDir(null) ?: filesDir, "CallerX").apply { mkdirs() }
-                    File(ext, name).writeText(json)
+                    File(ext, name).writeText(publicJson)
                     publicPath = ext.absolutePath
                 } catch (_: Exception) { }
             }
@@ -5692,6 +5842,8 @@ class MainActivity : FragmentActivity() {
             }
         }
         editor.apply()
+        /* a restored backup carries the SIP passwords in the clear: store them encrypted again */
+        try { saveSipAccounts(this, loadSipAccounts(this)) } catch (_: Exception) { }
         return values.length()
     }
 
@@ -6334,7 +6486,7 @@ class MainActivity : FragmentActivity() {
         val list = blockedNumbers().toMutableList()
         val norm = number.filter { it.isDigit() || it == '+' }
         if (blocked && !list.contains(norm)) list.add(norm)
-        if (!blocked) list.remove(norm)
+        if (!blocked) list.removeAll { !it.contains('*') && (it == norm || canonicalDigits(it) == canonicalDigits(norm)) }
         prefs().edit().putString("blocked", JSONArray(list.toList()).toString()).apply()
         resumeTick++
     }
@@ -12233,7 +12385,10 @@ private fun NativeCallScreen(
                     try {
                         if (ContextCompat.checkSelfPermission(activity, Manifest.permission.SEND_SMS) == PackageManager.PERMISSION_GRANTED && number.any { it.isDigit() }) {
                             val sms = if (Build.VERSION.SDK_INT >= 31) activity.getSystemService(SmsManager::class.java) else SmsManager.getDefault()
-                            sms?.sendTextMessage(number.trim(), null, msg, null, null)
+                            if (sms != null) {
+                                val parts = sms.divideMessage(msg)
+                                if (parts.size > 1) sms.sendMultipartTextMessage(number.trim(), null, parts, null, null) else sms.sendTextMessage(number.trim(), null, msg, null, null)
+                            }
                             Toast.makeText(activity, lx("Message sent", "মেসেজ পাঠানো হয়েছে"), Toast.LENGTH_SHORT).show()
                         } else {
                             activity.openSmsWithText(number, msg)

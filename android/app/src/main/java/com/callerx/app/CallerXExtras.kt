@@ -1210,7 +1210,7 @@ object SipPortalStore {
             SipPortalConfig(
                 portalUrl = o.optString("portalUrl"),
                 portalUser = o.optString("portalUser"),
-                portalPass = o.optString("portalPass"),
+                portalPass = SecretBox.decrypt(o.optString("portalPass")),
                 balanceApiUrl = o.optString("balanceApiUrl"),
                 currencyHint = o.optString("currencyHint")
             )
@@ -1222,7 +1222,7 @@ object SipPortalStore {
         val o = JSONObject().apply {
             put("portalUrl", normalizePortalUrl(cfg.portalUrl))
             put("portalUser", cfg.portalUser.trim())
-            put("portalPass", cfg.portalPass)
+            put("portalPass", SecretBox.encrypt(cfg.portalPass))
             put("balanceApiUrl", cfg.balanceApiUrl.trim())
             put("currencyHint", cfg.currencyHint.trim())
         }
