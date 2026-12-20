@@ -129,6 +129,7 @@ jobs:
             android/app/build/outputs/bundle/release/*.aab
           if-no-files-found: ignore
       - name: Publish installable APK download
+        if: github.ref == 'refs/heads/main'
         uses: softprops/action-gh-release@v2
         with:
           tag_name: callerx-v1.5.109
