@@ -8225,7 +8225,7 @@ private fun CallerXApp(activity: MainActivity) {
                                 recents = recentCalls,
                                 contacts = contacts,
                                 photos = photoByNumber,
-                                blockedOf = { n -> blockedSnapshot.contains(canonicalDigits(n)) || blockedSnapshot.contains(n) },
+                                blockedOf = { n -> blockedSnapshot.isNotEmpty() && (blockedSnapshot.contains(canonicalDigits(n)) || blockedSnapshot.contains(n) || activity.isBlockedNumber(n)) },
                                 routeFor = { n -> activity.defaultRouteFor(n).orEmpty() },
                                 status = statusW,
                                 balance = balTextW,
@@ -8233,7 +8233,8 @@ private fun CallerXApp(activity: MainActivity) {
                                 accent = accentHex,
                                 sim1 = simOps.first,
                                 sim2 = simOps.second,
-                                sipAccounts = sipLinesJson
+                                sipAccounts = sipLinesJson,
+                                time24 = context.getSharedPreferences("callerx", Context.MODE_PRIVATE).getBoolean("setting:time24", false)
                             )
                         }
                         CallerXHomeWeb(
@@ -9607,7 +9608,8 @@ private fun buildWebHomeState(
     accent: String,
     sim1: String,
     sim2: String,
-    sipAccounts: String = "[]"
+    sipAccounts: String = "[]",
+    time24: Boolean = false
 ): WebHomeState {
     /* One contact record per number (saved contacts first, then numbers that only exist in the
        call log), exactly in the shape the design's JS expects. */
@@ -9668,19 +9670,20 @@ private fun buildWebHomeState(
         val group = webDayGroup(p.ts)
         groups.add(group)
         val direction = when (p.callType) {
-            CallLog.Calls.MISSED_TYPE -> "missed"
+            CallLog.Calls.MISSED_TYPE, 5 /* rejected */, 6 /* blocked */ -> "missed"
             CallLog.Calls.OUTGOING_TYPE -> "outgoing"
             else -> "received"
         }
         val route = p.source.ifBlank { "SIP" }
         callsJson.put(JSONObject().apply {
             /* numeric - the page interpolates it unquoted (openItemMenu(3), Number(dataset.logId)) */
-            put("id", shown + 1)
+            /* stable per call (not the row position), so a data refresh can never make Delete hit another row */
+            put("id", if (p.ts > 0L) p.ts * 10L + (shown % 10) else (shown + 1).toLong())
             put("contactId", key)
             put("group", webDayGroup(p.ts))
             put("direction", direction)
             put("route", route)
-            put("time", if (p.ts > 0) java.text.SimpleDateFormat("h:mm a", java.util.Locale.US).format(java.util.Date(p.ts)) else "")
+            put("time", if (p.ts > 0) java.text.SimpleDateFormat(if (time24) "HH:mm" else "h:mm a", java.util.Locale.US).format(java.util.Date(p.ts)) else "")
             put("duration", webDuration(p.dur))
             put("number", p.number)
             put("ts", p.ts)
