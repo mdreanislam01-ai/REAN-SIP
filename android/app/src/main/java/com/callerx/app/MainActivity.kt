@@ -238,7 +238,7 @@ private fun loadCallLog(context: Context): List<Person> {
     context.contentResolver.query(CallLog.Calls.CONTENT_URI, arrayOf(CallLog.Calls.CACHED_NAME, CallLog.Calls.NUMBER, CallLog.Calls.DATE, CallLog.Calls.TYPE, CallLog.Calls.PHONE_ACCOUNT_ID, CallLog.Calls.DURATION), null, null, CallLog.Calls.DATE + " DESC")?.use { c ->
         while (c.moveToNext()) {
             val name = c.getString(0).orEmpty(); val number = c.getString(1).orEmpty(); val date = c.getLong(2); val accountId = c.getString(4).orEmpty(); val dur = c.getLong(5)
-            val source = subSlots[accountId]?.let { "SIM $it" } ?: if (accountId.isNotBlank() && accountId.toIntOrNull() == null) "SIP" else "SIM 1"
+            val source = subSlots[accountId]?.let { "SIM $it" } ?: if (accountId.isNotBlank() && !accountId.all { it.isDigit() }) "SIP" else "SIM 1"
             result.add(Person(name.ifBlank { number }, number, name.firstOrNull()?.toString() ?: "?", time = callLogTime(context, date), callType = c.getInt(3), source = source, dur = dur, ts = date))
         }
     }
@@ -255,7 +255,7 @@ private fun loadSms(context: Context): List<Pair<String,String>> {
     if (ContextCompat.checkSelfPermission(context, Manifest.permission.READ_SMS) != PackageManager.PERMISSION_GRANTED) return emptyList()
     val rows = mutableListOf<Pair<String,String>>()
     try {
-        context.contentResolver.query(Telephony.Sms.Inbox.CONTENT_URI, arrayOf(Telephony.Sms.ADDRESS, Telephony.Sms.BODY), null, null, Telephony.Sms.DATE + " DESC")?.use { c -> while (c.moveToNext()) rows.add((c.getString(0).orEmpty()) to c.getString(1).orEmpty()) }
+        context.contentResolver.query(Telephony.Sms.Inbox.CONTENT_URI, arrayOf(Telephony.Sms.ADDRESS, Telephony.Sms.BODY), null, null, Telephony.Sms.DATE + " DESC")?.use { c -> while (c.moveToNext() && rows.size < 1500) rows.add((c.getString(0).orEmpty()) to c.getString(1).orEmpty()) }
     } catch (_: SecurityException) { }
     return rows
 }
@@ -528,15 +528,26 @@ private fun matchesQuery(name: String, number: String, rawQuery: String): Boolea
 }
 
 /* ---------- SIP accounts + blocked numbers: shared by Activity, engine and boot receiver ---------- */
+/* Parsed once per change: this is called for every visible call row (account labels), and each password
+   is a Keystore decryption, which must not repeat on every recomposition. SharedPreferences hands back the
+   same String instance until the value changes. */
+@Volatile private var sipAccountsRawCache: String? = null
+@Volatile private var sipAccountsCache: List<SipAccount> = emptyList()
+
 internal fun loadSipAccounts(context: Context): List<SipAccount> {
     return try {
-        val arr = JSONArray(context.getSharedPreferences("callerx", Context.MODE_PRIVATE).getString("sip_accounts", "[]") ?: "[]")
-        (0 until arr.length()).map { i ->
+        val raw = context.getSharedPreferences("callerx", Context.MODE_PRIVATE).getString("sip_accounts", "[]") ?: "[]"
+        if (raw === sipAccountsRawCache) return sipAccountsCache
+        val arr = JSONArray(raw)
+        val parsed = (0 until arr.length()).map { i ->
             val o = arr.getJSONObject(i)
-            SipAccount(o.optString("name"), o.optString("user"), o.optString("pass"), o.optString("domain"),
+            SipAccount(o.optString("name"), o.optString("user"), SecretBox.decryptOrKeep(o.optString("pass")), o.optString("domain"),
                 o.optString("port", "5060"), o.optString("transport", "UDP"), o.optString("proxy"), o.optString("displayName"),
                 o.optBoolean("autoBoot", true), o.optBoolean("enabled", true), o.optBoolean("default", false))
         }
+        sipAccountsCache = parsed
+        sipAccountsRawCache = raw
+        parsed
     } catch (_: Exception) { emptyList() }
 }
 
@@ -557,8 +568,7 @@ internal fun normalizeSipAccount(input: SipAccount): SipAccount {
         if (domain.startsWith(prefix, ignoreCase = true)) domain = domain.substring(prefix.length)
     }
     if (domain.contains(";")) domain = domain.substringBefore(";")
-    domain = domain.trimEnd('/')
-    while (domain.endsWith("/")) domain = domain.dropLast(1)
+    domain = domain.substringBefore("/")
 
     /* user@domain typed into the username box. */
     if (user.contains("@")) {
@@ -602,15 +612,15 @@ internal fun normalizeSipAccount(input: SipAccount): SipAccount {
 private fun saveSipAccounts(context: Context, list: List<SipAccount>) {
     val arr = JSONArray()
     list.forEach { a ->
-        arr.put(JSONObject().put("name", a.name).put("user", a.user).put("pass", a.pass).put("domain", a.domain)
+        arr.put(JSONObject().put("name", a.name).put("user", a.user).put("pass", SecretBox.encrypt(a.pass)).put("domain", a.domain)
             .put("port", a.port).put("transport", a.transport).put("proxy", a.proxy).put("displayName", a.displayName)
             .put("autoBoot", a.autoBoot).put("enabled", a.enabled).put("default", a.isDefault))
     }
     context.getSharedPreferences("callerx", Context.MODE_PRIVATE).edit().putString("sip_accounts", arr.toString()).apply()
 }
 
-private var blockedRawCache: String? = null
-private var blockedParsedCache: List<String> = emptyList()
+@Volatile private var blockedRawCache: String? = null
+@Volatile private var blockedParsedCache: List<String> = emptyList()
 
 /* Called once per visible call-row on every recomposition: parsing the JSON again each time
    showed up as stutter while scrolling, so the parsed list is kept until the value changes. */
@@ -620,13 +630,33 @@ private fun loadBlockedNumbers(context: Context): List<String> {
         if (raw === blockedRawCache) return blockedParsedCache
         val arr = JSONArray(raw)
         val parsed = (0 until arr.length()).map { arr.getString(it) }
-        blockedRawCache = raw
         blockedParsedCache = parsed
+        blockedRawCache = raw
         parsed
     } catch (_: Exception) { mutableListOf() }
 }
 
 /** Pure matcher for one blocked entry: exact number, suffix or a `+88017*` wildcard. */
+/** Does [number] begin with [headRaw]? "+88017" / "88017" are compared as international numbers,
+ *  "017" as a local one - so "+1*" no longer matches every 01… mobile number. */
+internal fun numberStartsWith(headRaw: String, number: String): Boolean {
+    val h = headRaw.trim()
+    val hd = digitsOnly(h)
+    if (hd.isEmpty()) return false
+    fun intl(n: String): String {
+        var d = digitsOnly(n)
+        if (d.startsWith("00")) d = d.drop(2) else if (d.startsWith("0")) d = "880" + d.drop(1)
+        return d
+    }
+    return if (h.startsWith("+") || h.startsWith("00") || hd.startsWith("880")) {
+        val ih = if (h.startsWith("00")) hd.drop(2) else hd
+        ih.isNotEmpty() && intl(number).startsWith(ih)
+    } else {
+        val ch = canonicalDigits(h)
+        ch.isNotEmpty() && canonicalDigits(number).startsWith(ch)
+    }
+}
+
 internal fun blockedEntryMatches(rule: String, number: String): Boolean {
     val norm = number.filter { it.isDigit() || it == '+' }
     val canon = canonicalDigits(norm)
@@ -634,11 +664,14 @@ internal fun blockedEntryMatches(rule: String, number: String): Boolean {
     if (entry.isEmpty()) return false
     return try {
         if (entry.contains('*')) {
-            val regex = StringBuilder("^")
-            for (ch in entry) { if (ch == '*') regex.append(".*") else if (ch.isDigit() || ch == '+') regex.append(ch) }
-            regex.append("$")
-            val rx = Regex(regex.toString())
-            rx.matches(norm) || (canon.isNotEmpty() && rx.matches(canon))
+            /* "+88017*", "88017*" and "017*" all mean the same prefix: compare on the canonical form
+               (the old regex copied a leading '+' into the pattern, where it is a quantifier). */
+            val parts = entry.split('*')
+            val headRaw = parts.first()
+            val tail = digitsOnly(parts.last())
+            val headOk = headRaw.isBlank() || numberStartsWith(headRaw, norm)
+            val tailOk = tail.isEmpty() || digitsOnly(norm).endsWith(tail)
+            (headRaw.isNotBlank() || tail.isNotEmpty()) && headOk && tailOk
         } else {
             val digits = entry.filter { it.isDigit() }
             digits.isNotEmpty() && (norm.endsWith(digits) || norm == entry || (canon.isNotEmpty() && canon == canonicalDigits(entry)))
@@ -665,11 +698,11 @@ class CallNotificationReceiver : BroadcastReceiver() {
         when (intent.action) {
             "callerx.call.end" -> { if (cell) TelecomCallBridge.currentCall?.disconnect() else SipEngine.endCall() }
             "callerx.call.speaker" -> {
-                val on = !(a?.speaker ?: false)
+                val on = !SipEngine.speakerPreferred
                 if (cell) TelecomCallBridge.service?.setSpeakerRoute(on) else SipEngine.setSpeakerOn(on)
             }
             "callerx.call.mute" -> {
-                val on = !(a?.muted ?: false)
+                val on = !SipEngine.muteWanted
                 if (cell) TelecomCallBridge.service?.setMuted(on) else SipEngine.toggleMute(on)
             }
         }
@@ -680,6 +713,8 @@ class CallNotificationReceiver : BroadcastReceiver() {
    without the user having to open CallerX first. */
 class SipBootReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
+        /* alarms do not survive a reboot or an app update: set the callback reminders again */
+        try { ReminderStore.rearmAll(context) } catch (_: Throwable) { }
         try {
             if (loadSipAccounts(context).none { it.enabled }) return
             val i = Intent(context, SipKeepAliveService::class.java)
@@ -693,16 +728,20 @@ class SipBootReceiver : BroadcastReceiver() {
    CALLERX-ENC1: prefix, so it can still live in Drive / Dropbox as a normal document. */
 private const val ENC_PREFIX = "CALLERX-ENC1:"
 
-private fun deriveKey(password: String, salt: ByteArray): ByteArray {
+/* PBKDF2WithHmacSHA256 exists from Android 8; Android 6-7 only have the SHA-1 variant. */
+private fun deriveKey(password: String, salt: ByteArray, algorithm: String = "PBKDF2WithHmacSHA256"): ByteArray {
     val spec = javax.crypto.spec.PBEKeySpec(password.toCharArray(), salt, 120000, 256)
-    return javax.crypto.SecretKeyFactory.getInstance("PBKDF2WithHmacSHA256").generateSecret(spec).encoded
+    return javax.crypto.SecretKeyFactory.getInstance(algorithm).generateSecret(spec).encoded
 }
+
+private fun deriveKeyAny(password: String, salt: ByteArray): ByteArray =
+    try { deriveKey(password, salt) } catch (_: java.security.NoSuchAlgorithmException) { deriveKey(password, salt, "PBKDF2WithHmacSHA1") }
 
 private fun encryptPayload(plain: String, password: String): String {
     val salt = ByteArray(16).also { java.security.SecureRandom().nextBytes(it) }
     val iv = ByteArray(12).also { java.security.SecureRandom().nextBytes(it) }
     val cipher = javax.crypto.Cipher.getInstance("AES/GCM/NoPadding")
-    cipher.init(javax.crypto.Cipher.ENCRYPT_MODE, javax.crypto.spec.SecretKeySpec(deriveKey(password, salt), "AES"), javax.crypto.spec.GCMParameterSpec(128, iv))
+    cipher.init(javax.crypto.Cipher.ENCRYPT_MODE, javax.crypto.spec.SecretKeySpec(deriveKeyAny(password, salt), "AES"), javax.crypto.spec.GCMParameterSpec(128, iv))
     val body = cipher.doFinal(plain.toByteArray(Charsets.UTF_8))
     val out = ByteArray(salt.size + iv.size + body.size)
     System.arraycopy(salt, 0, out, 0, salt.size)
@@ -719,9 +758,12 @@ private fun decryptPayload(text: String, password: String): String {
     val salt = raw.copyOfRange(0, 16)
     val iv = raw.copyOfRange(16, 28)
     val body = raw.copyOfRange(28, raw.size)
-    val cipher = javax.crypto.Cipher.getInstance("AES/GCM/NoPadding")
-    cipher.init(javax.crypto.Cipher.DECRYPT_MODE, javax.crypto.spec.SecretKeySpec(deriveKey(password, salt), "AES"), javax.crypto.spec.GCMParameterSpec(128, iv))
-    return String(cipher.doFinal(body), Charsets.UTF_8)
+    fun open(algorithm: String): String {
+        val c = javax.crypto.Cipher.getInstance("AES/GCM/NoPadding")
+        c.init(javax.crypto.Cipher.DECRYPT_MODE, javax.crypto.spec.SecretKeySpec(deriveKey(password, salt, algorithm), "AES"), javax.crypto.spec.GCMParameterSpec(128, iv))
+        return String(c.doFinal(body), Charsets.UTF_8)
+    }
+    return try { open("PBKDF2WithHmacSHA256") } catch (_: java.security.GeneralSecurityException) { open("PBKDF2WithHmacSHA1") }
 }
 
 /* One place that creates every notification channel, so missed calls, ongoing calls
@@ -809,7 +851,7 @@ object SipEngine {
     private var verbosePinned = false
     private var traceOffRunnable: Runnable? = null
     /* Mute is applied to the native audio stream only once it exists; remember the wish. */
-    private var muteWanted = false
+    internal var muteWanted = false
     /* Record file prepared before the call was created (the only reliable way in liblinphone). */
     private var preRecordPath = ""
     /* True when Settings → Recording says this call should start recording by itself. */
@@ -919,7 +961,7 @@ object SipEngine {
     private var callQualityBest = 0f
     /* true while a headset (wired or Bluetooth) is the active route */
     var headsetActive by mutableStateOf(false)
-    private var speakerPreferred = false
+    internal var speakerPreferred = false
     /* True only when the user pressed the Speaker button during the current call; a headset
        that shows up later must be allowed to steal the audio back from the speaker. */
     private var speakerChosenByUser = false
@@ -1115,6 +1157,7 @@ object SipEngine {
                       try {
                         val a = CallBridge.activity
                         activeCall = if (state == Call.State.End || state == Call.State.Error || state == Call.State.Released) null else call
+                        val callKey = try { call.callLog?.callId.orEmpty() } catch (_: Throwable) { "" }
                         when (state) {
                             Call.State.IncomingReceived -> {
                                 val remoteName = call.remoteAddress?.displayName?.takeIf { it.isNotBlank() } ?: "Incoming caller"
@@ -1123,6 +1166,7 @@ object SipEngine {
                                    overwrite the details of the call already on the screen. */
                                 val others = try { core.calls.count { it != call && it.state != Call.State.End && it.state != Call.State.Released } } catch (_: Exception) { 0 }
                                 val waiting = others > 0
+                                if (waiting && callKey.isNotEmpty()) waitingLegs.add(callKey)
                                 if (!waiting) {
                                     lastCallState = "Incoming SIP call"
                                     a?.callState = lastCallState
@@ -1145,8 +1189,8 @@ object SipEngine {
                                     /* A blocked caller and a silenced phone stay silent here too. */
                                     val silent = smartCtx?.getSystemService(android.media.AudioManager::class.java)
                                         ?.ringerMode == android.media.AudioManager.RINGER_MODE_SILENT
-                                    if (smartCtx != null && !silent && !isBlockedNumber(smartCtx, remoteNumber)) {
-                                        VoiceAnnounce.announce(smartCtx, remoteName, remoteNumber)
+                                    if (smartCtx != null && !isBlockedNumber(smartCtx, remoteNumber)) {
+                                        if (!silent) VoiceAnnounce.announce(smartCtx, remoteName, remoteNumber)
                                         if (!waiting && AutoAnswer.matches(smartCtx, remoteNumber)) {
                                             mainHandler.postDelayed({
                                                 try {
@@ -1363,6 +1407,43 @@ object SipEngine {
                                 /* This call was already replaced by the next dial-plan attempt:
                                    its late End/Released must not clear the new call's mirror. */
                                 if (call === dialRetryFrom) return@post
+                                /* A second (waiting) caller hung up or was never answered while another call is
+                                   still live: only that leg goes away. The live call keeps its timer, audio,
+                                   notification and wake locks (before, this tore the whole call state down). */
+                                /* liblinphone sends End (or Error) and THEN Released for the same call: the key stays
+                                   in the set until Released so both events take the light path. */
+                                val wasWaitingLeg = callKey.isNotEmpty() && waitingLegs.contains(callKey)
+                                val liveOther = if (wasWaitingLeg) try {
+                                    core.calls.firstOrNull { o -> o !== call && (o.state == Call.State.Connected || o.state == Call.State.StreamsRunning ||
+                                        o.state == Call.State.Paused || o.state == Call.State.Pausing || o.state == Call.State.Resuming ||
+                                        o.state == Call.State.OutgoingInit || o.state == Call.State.OutgoingProgress ||
+                                        o.state == Call.State.OutgoingRinging || o.state == Call.State.OutgoingEarlyMedia) }
+                                } catch (_: Throwable) { null } else null
+                                if (wasWaitingLeg && liveOther != null) {
+                                    stopIncomingVibration()
+                                    if (a != null) a.callWaiting = false
+                                    val wNum = call.remoteAddress?.username.orEmpty()
+                                    val wName = call.remoteAddress?.displayName?.takeIf { it.isNotBlank() } ?: wNum
+                                    val wCtx = appContext
+                                    /* only a caller that gave up (missed / aborted) is a missed call: a call this phone declined,
+                                       blocked or auto-refused is already logged by that code path */
+                                    val wStatus = try { call.callLog?.status } catch (_: Throwable) { null }
+                                    val wMissed = wStatus == Call.Status.Missed || wStatus == Call.Status.Aborted || wStatus == Call.Status.EarlyAborted
+                                    if (state == Call.State.Released) waitingLegs.remove(callKey)
+                                    else if (wCtx != null && wNum.isNotBlank() && wMissed) {
+                                        try {
+                                            val wKey = resolveCallAccountKey(call, core)
+                                            val wLabel = sipAccountLabel(wCtx, wKey).ifBlank { wKey.substringBefore("@") }
+                                            appendSipLog(wCtx, wNum, wName, incoming = true, answered = false, durationSec = 0L, accountKey = wKey, accountLabel = wLabel)
+                                            showMissedCallNotification(wNum, wName, wLabel)
+                                        } catch (_: Throwable) { }
+                                    }
+                                    activeCall = liveOther
+                                    callActive = true
+                                    refreshCallMirror()
+                                    return@post
+                                }
+                                if (callKey.isNotEmpty() && state == Call.State.Released) waitingLegs.remove(callKey)
                                 stopIncomingVibration()
                                 if (a != null && a.callWaiting && call.remoteAddress?.username.orEmpty() == a.waitingNumber) a.callWaiting = false
                                 cancelForwardTimer()
@@ -1571,6 +1652,7 @@ object SipEngine {
                             }
                             else -> { }
                         }
+                        if (callKey.isEmpty() || !waitingLegs.contains(callKey)) {
                         lastCallState = when (state) {
                             Call.State.IncomingReceived -> "Incoming SIP call"
                             Call.State.OutgoingInit, Call.State.OutgoingProgress -> "Calling…"
@@ -1585,24 +1667,56 @@ object SipEngine {
                             else -> lastCallState
                         }
                         a?.callState = lastCallState
+                        }
                         val active = state == Call.State.IncomingReceived || state == Call.State.OutgoingInit ||
                             state == Call.State.OutgoingProgress || state == Call.State.OutgoingRinging ||
                             state == Call.State.OutgoingEarlyMedia || state == Call.State.Connected ||
                             state == Call.State.StreamsRunning || state == Call.State.Paused || state == Call.State.Resuming
                         val streamsUp = state == Call.State.Connected || state == Call.State.StreamsRunning ||
                             state == Call.State.Paused || state == Call.State.Resuming
-                        callActive = active
+                        /* another call (held, or still ringing) keeps the engine "in a call" */
+                        val anotherLive = !active && try {
+                            core.calls.any { o -> o !== call && o.state != Call.State.End && o.state != Call.State.Released && o.state != Call.State.Error }
+                        } catch (_: Throwable) { false }
+                        callActive = active || anotherLive
                         updateProximityWakeLock()
                         if (active) {
                             showCallNotification()
                             startInCallSampler()
                             refreshCallMirror()
                         } else {
-                            cancelCallNotification()
-                            stopInCallSampler()
+                            if (anotherLive) {
+                                showCallNotification()      // a held / ringing call is still there: keep its notification
+                            } else {
+                                cancelCallNotification()
+                                stopInCallSampler()
+                            }
                             refreshCallMirror()
                             /* A register that was skipped while the call was up runs now. */
                             if (refreshPending) { refreshPending = false; scheduleRefresh(1500) }
+                            if (applyPending && !anotherLive) { applyPending = false; appContext?.let { c0 -> mainHandler.postDelayed({ try { applyAccounts(c0) } catch (_: Throwable) { } }, 800L) } }
+                            /* Several people calling at once: the callers that were queued behind the first
+                               call were only ever shown as "waiting". When that first call ends and another
+                               is still ringing, it must ring on this phone now - otherwise the caller hears
+                               ringing forever while nothing happens here. */
+                            if (state == Call.State.End || state == Call.State.Released || state == Call.State.Error) {
+                                val queued = try {
+                                    core.calls.firstOrNull { o -> o !== call && o.state == Call.State.IncomingReceived }
+                                } catch (_: Throwable) { null }
+                                val queuedKey = try { queued?.callLog?.callId.orEmpty() } catch (_: Throwable) { "" }
+                                if (queued != null && queuedKey != lastPromotedKey) {
+                                    lastPromotedKey = queuedKey
+                                    if (a != null) a.callWaiting = false
+                                    mainHandler.postDelayed({
+                                        try {
+                                            if (queued.state == Call.State.IncomingReceived) {
+                                                waitingLegs.remove(try { queued.callLog?.callId.orEmpty() } catch (_: Throwable) { "" })
+                                                onCallStateChanged(core, queued, Call.State.IncomingReceived, "")
+                                            }
+                                        } catch (_: Throwable) { }
+                                    }, 350L)
+                                }
+                            }
                         }
                       } catch (t: Throwable) {
                         recordNonFatal("call state ${state.name}", t)
@@ -1613,7 +1727,12 @@ object SipEngine {
             c.start()
             applyCodecSettings()
             applyVoiceProfile()
-            try { ctx.getSystemService(ConnectivityManager::class.java)?.registerDefaultNetworkCallback(netCallback) } catch (_: Exception) { }
+            try {
+                val cm = ctx.getSystemService(ConnectivityManager::class.java)
+                if (Build.VERSION.SDK_INT >= 24) cm?.registerDefaultNetworkCallback(netCallback)
+                else cm?.registerNetworkCallback(
+                    android.net.NetworkRequest.Builder().addCapability(android.net.NetworkCapabilities.NET_CAPABILITY_INTERNET).build(), netCallback)
+            } catch (_: Throwable) { }
             registerHeadsetWatch()
             applyAccounts(ctx)
         } catch (e: Exception) {
@@ -1702,6 +1821,7 @@ object SipEngine {
         releaseAudioFocus()
         try { core?.stop() } catch (_: Exception) { }
         core = null
+        blfFriendList = null
         activeCall = null
         callActive = false
         try { appContext?.getSystemService(AudioManager::class.java)?.let { am -> if (am.mode == AudioManager.MODE_IN_COMMUNICATION) am.mode = AudioManager.MODE_NORMAL } } catch (_: Exception) { }
@@ -1768,8 +1888,9 @@ object SipEngine {
                 val pm = ctx.getSystemService(PowerManager::class.java)
                 callWakeLock = pm?.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "callerx:call")
                 callWakeLock?.setReferenceCounted(false)
-                callWakeLock?.acquire(3600000L)
             }
+            /* acquire() with a timeout is re-armed on every call event, so a call longer than an hour keeps the CPU awake. */
+            callWakeLock?.acquire(3600000L)
         } catch (_: Exception) { }
         try {
             if (callWifiLock == null) {
@@ -1882,8 +2003,12 @@ object SipEngine {
         AudioDeviceInfo.TYPE_HEARING_AID
     )
 
+    /** availableCommunicationDevices is API 31+: older phones get an empty list instead of a NoSuchMethodError crash. */
+    private fun commDevices(am: AudioManager): List<AudioDeviceInfo> =
+        if (Build.VERSION.SDK_INT >= 31) try { am.availableCommunicationDevices } catch (_: Throwable) { emptyList() } else emptyList()
+
     private fun communicationTarget(am: AudioManager, choice: String): AudioDeviceInfo? {
-        val devices = try { am.availableCommunicationDevices } catch (_: Exception) { emptyList<AudioDeviceInfo>() }
+        val devices = commDevices(am)
         if (devices.isEmpty()) return null
         fun pick(type: Int) = devices.firstOrNull { it.type == type }
         val sco = pick(AudioDeviceInfo.TYPE_BLUETOOTH_SCO) ?: pick(AudioDeviceInfo.TYPE_HEARING_AID)
@@ -2008,7 +2133,7 @@ object SipEngine {
     fun currentRouteSignature(): String = try {
         val am = appContext?.getSystemService(AudioManager::class.java) ?: return ""
         val types = if (Build.VERSION.SDK_INT >= 31) {
-            try { am.availableCommunicationDevices.map { it.type } } catch (_: Exception) { emptyList() }
+            commDevices(am).map { it.type }
         } else {
             buildList {
                 if (try { am.isWiredHeadsetOn } catch (_: Exception) { false }) add(AudioDeviceInfo.TYPE_WIRED_HEADSET)
@@ -2156,7 +2281,7 @@ object SipEngine {
         if (requested != "bluetooth" && requested != "wired" && requested != "usb") return requested
         val ctx = appContext ?: return requested
         val am = try { ctx.getSystemService(AudioManager::class.java) } catch (_: Exception) { null } ?: return requested
-        val types = try { am.availableCommunicationDevices.map { it.type } } catch (_: Exception) { emptyList() }
+        val types = commDevices(am).map { it.type }
         val outs = try { am.getDevices(AudioManager.GET_DEVICES_OUTPUTS).map { it.type } } catch (_: Exception) { emptyList() }
         fun any(type: Int) = types.contains(type) || outs.contains(type)
         return when (requested) {
@@ -2230,7 +2355,7 @@ object SipEngine {
 
     /** The device type a route key wants, or null when Android does not offer it (yet). */
     private fun desiredCommunicationType(am: AudioManager, key: String): Int? {
-        val devices = try { am.availableCommunicationDevices } catch (_: Exception) { emptyList<AudioDeviceInfo>() }
+        val devices = commDevices(am)
         fun has(t: Int) = devices.any { it.type == t }
         val bt = listOf(AudioDeviceInfo.TYPE_BLUETOOTH_SCO, AudioDeviceInfo.TYPE_BLE_HEADSET, AudioDeviceInfo.TYPE_HEARING_AID)
             .firstOrNull { has(it) }
@@ -2290,7 +2415,7 @@ object SipEngine {
                 val wantsBt = key == "bluetooth" || (key == "auto" && bluetoothHeadsetPresent())
                 val type = desiredCommunicationType(am, key)
                 if (type == null) { kickBluetoothSco(am); false } else {
-                    val devices = try { am.availableCommunicationDevices } catch (_: Exception) { emptyList<AudioDeviceInfo>() }
+                    val devices = commDevices(am)
                     val dev = devices.firstOrNull { it.type == type }
                     if (dev == null) {
                         false
@@ -2400,7 +2525,7 @@ object SipEngine {
             if (now - routeKeeperAt < 1500L) return
             routeKeeperAt = now
             if (routeFixes >= 10) return
-            val devices = try { am.availableCommunicationDevices } catch (_: Exception) { emptyList<AudioDeviceInfo>() }
+            val devices = commDevices(am)
             val dev = devices.firstOrNull { it.type == want } ?: return
             routeFixes++
             if (try { am.setCommunicationDevice(dev) } catch (_: Exception) { false }) {
@@ -2620,6 +2745,7 @@ object SipEngine {
         mainHandler.postDelayed({
             try {
                 core = null
+                blfFriendList = null
                 activeCall = null
                 callActive = false
                 callConnected = false
@@ -2659,6 +2785,8 @@ object SipEngine {
         if (callActive) { mainHandler.postDelayed({ tuneTransport(key, order, index) }, 4000L); return }
         if (index >= order.size) {
             tuneRunning = false
+            transportOverride.remove(key)
+            try { applyAccounts(ctx) } catch (_: Throwable) { }
             try { SipLogBuffer.append("WARN", "account", "no transport of UDP/TCP/TLS registered $key — check the username, password and server") } catch (_: Throwable) { }
             return
         }
@@ -2735,6 +2863,11 @@ object SipEngine {
     fun applyAccounts(context: Context) {
         ensureStarted(context)
         val c = core ?: return
+        if (callActive) {
+            /* clearAccounts() would drop the call: remember it and apply the change when the call is over */
+            applyPending = true
+            return
+        }
         try {
             c.clearAccounts()
             c.clearAllAuthInfo()
@@ -2926,6 +3059,7 @@ object SipEngine {
                 "capture=1",
                 ""
             ).toMutableList()
+            codecOrderInEngine = SipCodecConfig.order(ctx).joinToString(",")
             SipCodecConfig.order(ctx).forEachIndexed { idx, mime ->
                 val rate = if (mime == "opus") "16000" else "8000"
                 lines += listOf("[audio_codec_$idx]", "mime=$mime", "rate=$rate", "channels=1", "enabled=1", "")
@@ -2953,11 +3087,14 @@ object SipEngine {
         }
     }
 
+    @Volatile private var codecOrderInEngine = ""
+
     fun applyCodecSettings() {
         val c = core ?: return
         val ctx = appContext ?: return
         try {
             val lowBw = SipCodecConfig.isLowBandwidth(ctx) || VoiceProfileConfig.current(ctx) == VoiceProfileConfig.LOW_DATA
+            val wanted = SipCodecConfig.order(ctx)
             c.audioPayloadTypes.forEach { pt ->
                 val mime = pt.mimeType
                 val enable = if (lowBw && mime.equals("G722", true)) false else true
@@ -2965,6 +3102,13 @@ object SipEngine {
                 if (mime.equals("opus", true)) {
                     try { pt.normalBitrate = if (lowBw) 16 else 32 } catch (_: Exception) { }
                 }
+            }
+            /* Settings → Codec priority: liblinphone only reads the order when the engine is created,
+               so a changed order rebuilds the engine (never during a call) instead of waiting for a restart. */
+            val orderKey = wanted.joinToString(",")
+            if (codecOrderInEngine.isNotEmpty() && codecOrderInEngine != orderKey && !callActive) {
+                codecOrderInEngine = orderKey
+                mainHandler.postDelayed({ if (!callActive) hardResetCore() }, 400L)
             }
             c.isVideoCaptureEnabled = true
             c.isVideoDisplayEnabled = true
@@ -3224,7 +3368,7 @@ object SipEngine {
     }
 
     private fun stopIncomingRingtone() {
-        try { incomingRingtone?.stop() } catch (_: Exception) { }
+        try { CallerXRingtone.stop(incomingRingtone) } catch (_: Exception) { }
         incomingRingtone = null
     }
 
@@ -3287,6 +3431,8 @@ object SipEngine {
     fun dialFormats(number: String, accountKey: String): List<String> {
         val raw = asciiDigits(number.trim())
         if (raw.startsWith("sip:", ignoreCase = true) || raw.contains("@")) return listOf(raw)
+        /* USSD-style service codes (*123#) and extension names with letters are sent exactly as typed. */
+        if (raw.any { it == '*' || it == '#' || it.isLetter() }) return listOf(raw.filter { !it.isWhitespace() && it != '-' && it != '(' && it != ')' && it != '.' })
         /* Only spaces, dashes, brackets and dots are removed; everything else stays as typed.
            A leading '+' the user typed is kept exactly like Linphone keeps it. */
         val typed = buildString {
@@ -3905,7 +4051,7 @@ object SipEngine {
             val parked = c.calls.firstOrNull { it.state == Call.State.StreamsRunning }
             parked?.let { running -> try { running.pause() } catch (_: Exception) { } }
             fun fail(msg: String): Boolean {
-                try { parked?.resume() } catch (_: Exception) { }
+                parked?.let { pk -> mainHandler.postDelayed({ try { pk.resume() } catch (_: Throwable) { } }, 700L) }
                 a?.errorMessage = msg
                 return false
             }
@@ -3946,6 +4092,17 @@ object SipEngine {
         }
     }
 
+    /** liblinphone refuses resume() while the other call is still "Pausing", so wait for Paused. */
+    private fun resumeAfterPause(paused: Call, toResume: Call, tries: Int) {
+        mainHandler.postDelayed({
+            try {
+                if (paused.state == Call.State.Paused || tries >= 12) toResume.resume()
+                else resumeAfterPause(paused, toResume, tries + 1)
+            } catch (_: Throwable) { }
+            refreshCallMirror()
+        }, 250L)
+    }
+
     fun swapCalls(): Boolean {
         val c = core ?: return false
         return try {
@@ -3953,7 +4110,7 @@ object SipEngine {
             val held = c.calls.firstOrNull { it.state == Call.State.Paused || it.state == Call.State.Pausing }
             if (running == null || held == null) return false
             try { running.pause() } catch (_: Exception) { }
-            try { held.resume() } catch (_: Exception) { }
+            resumeAfterPause(running, held, 0)
             mainHandler.postDelayed({ refreshCallMirror() }, 300)
             true
         } catch (e: Exception) {
@@ -4563,6 +4720,12 @@ object SipEngine {
     }
 
     /* ---------- Call waiting: answer / decline a second incoming call ---------- */
+    /** call-ids of callers that arrived while another call was up / ringing (see onCallStateChanged) */
+    private val waitingLegs: MutableSet<String> = java.util.Collections.synchronizedSet(HashSet<String>())
+    @Volatile private var lastPromotedKey = ""
+    /** an account change (add / remove / password) that had to wait because a call was up */
+    @Volatile private var applyPending = false
+
     private fun incomingWaitingCall(): Call? = try {
         core?.calls?.firstOrNull { it.state == Call.State.IncomingReceived }
     } catch (_: Exception) { null }
@@ -4575,8 +4738,15 @@ object SipEngine {
         val wLabel = (if (ctx != null) sipAccountLabel(ctx, wKey) else "").ifBlank { wKey.substringBefore("@") }
         /* hold whatever is running, exactly like a normal call-waiting answer */
         try { c.calls.filter { it != incoming && (it.state == Call.State.StreamsRunning || it.state == Call.State.Connected) }.forEach { it.pause() } } catch (_: Exception) { }
-        val ok = try { incoming.accept() == 0 } catch (_: Exception) { false }
+        val ok = try {
+            val wp = try { c.createCallParams(incoming) } catch (_: Throwable) { null }
+            if (wp != null) {
+                try { if (sipPrefBool("setting:srtp", false)) wp.mediaEncryption = MediaEncryption.SRTP } catch (_: Throwable) { }
+                incoming.acceptWithParams(wp) == 0
+            } else incoming.accept() == 0
+        } catch (_: Exception) { false }
         if (ok) {
+            try { waitingLegs.remove(incoming.callLog?.callId.orEmpty()) } catch (_: Throwable) { }
             incomingAccountKey = wKey
             incomingAccountLabel = wLabel
             activeAccountKey = wKey
@@ -4781,7 +4951,10 @@ object SipEngine {
             ?: "Sorry, I can't take your call right now. I'll call you back soon."
         try {
             val sms = if (Build.VERSION.SDK_INT >= 31) ctx.getSystemService(SmsManager::class.java) else SmsManager.getDefault()
-            sms?.sendTextMessage(clean, null, text, null, null)
+            if (sms != null) {
+                val parts = sms.divideMessage(text)
+                if (parts.size > 1) sms.sendMultipartTextMessage(clean, null, parts, null, null) else sms.sendTextMessage(clean, null, text, null, null)
+            }
             CallBridge.activity?.errorMessage = "Missed call from $clean · auto-reply SMS sent"
         } catch (e: Exception) {
             CallBridge.activity?.errorMessage = "Auto-reply SMS failed: ${e.message ?: "unknown error"}"
@@ -5044,10 +5217,15 @@ class SipKeepAliveService : android.app.Service() {
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         try {
             val nm = getSystemService(NotificationManager::class.java)
-            if (nm?.getNotificationChannel("callerx_sip") == null) {
-                nm?.createNotificationChannel(NotificationChannel("callerx_sip", "SIP service", NotificationManager.IMPORTANCE_LOW))
+            val nb: Notification.Builder = if (Build.VERSION.SDK_INT >= 26) {
+                if (nm?.getNotificationChannel("callerx_sip") == null) {
+                    nm?.createNotificationChannel(NotificationChannel("callerx_sip", "SIP service", NotificationManager.IMPORTANCE_LOW))
+                }
+                Notification.Builder(this, "callerx_sip")
+            } else {
+                @Suppress("DEPRECATION") Notification.Builder(this)
             }
-            val notif = Notification.Builder(this, "callerx_sip")
+            val notif = nb
                 .setSmallIcon(android.R.drawable.stat_sys_phone_call)
                 .setContentTitle("CallerX SIP")
                 .setContentText("Keeping your SIP line online for calls")
@@ -5068,13 +5246,16 @@ class SipKeepAliveService : android.app.Service() {
                 } else {
                     startForeground(4712, notif)
                 }
-            } catch (_: SecurityException) {
+            } catch (_: Exception) {
+                /* Android 14/15 refuse the microphone type when the service is started from the boot
+                   receiver (ForegroundServiceStartNotAllowedException is not a SecurityException):
+                   fall back to the "special use" type so the line still comes online after a reboot. */
                 try {
                     if (Build.VERSION.SDK_INT >= 34) startForeground(4712, notif, android.content.pm.ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE)
                     else startForeground(4712, notif)
                 } catch (_: Exception) { }
             }
-        } catch (_: Exception) { }
+        } catch (_: Throwable) { }
         try { SipEngine.ensureStarted(this) } catch (_: Exception) { }
         keepAliveHandler.removeCallbacks(keepAliveRunnable)
         keepAliveHandler.postDelayed(keepAliveRunnable, 60_000L)
@@ -5304,7 +5485,7 @@ class MainActivity : FragmentActivity() {
     private val backupDocLauncher = registerForActivityResult(ActivityResultContracts.CreateDocument("application/json")) { uri ->
         if (uri != null) {
             try {
-                contentResolver.openOutputStream(uri)?.use { out -> out.write(encodeBackupForWrite().toByteArray()) }
+                contentResolver.openOutputStream(uri, "wt")?.use { out -> out.write(encodeBackupForWrite().toByteArray()) }
                 callerxPrefs().edit().putLong("backup:lastCloud", System.currentTimeMillis()).apply()
                 resumeTick++
                 errorMessage = "Backup saved to the folder you picked (Google Drive, Dropbox, phone storage…)."
@@ -5353,6 +5534,8 @@ class MainActivity : FragmentActivity() {
     }
 
     var resumeTick by mutableIntStateOf(0)
+    /** bumped only when the Activity returns to the foreground (not by ordinary data refreshes) */
+    var foregroundTick by mutableIntStateOf(0)
     var accountsTick by mutableIntStateOf(0)
     private var pendingCellNumber = ""
     private var pendingCellSlot = 0
@@ -5456,14 +5639,22 @@ class MainActivity : FragmentActivity() {
         if (refreshJob?.isActive == true) { scheduleDataRefresh(500); return }
         refreshJob = lifecycleScope.launch {
             dataLoading = true
-            val data = withContext(Dispatchers.IO) {
-                val ctx = this@MainActivity
-                Triple(loadContacts(ctx), mergeCallLogs(loadCallLog(ctx), loadSipLog(ctx)), loadSms(ctx))
+            try {
+                /* a provider that fails (permission revoked mid-query, OEM bug) keeps the previous list instead of crashing */
+                val data = withContext(Dispatchers.IO) {
+                    val ctx = this@MainActivity
+                    Triple(
+                        try { loadContacts(ctx) } catch (_: Throwable) { contactsCache },
+                        try { mergeCallLogs(loadCallLog(ctx), loadSipLog(ctx)) } catch (_: Throwable) { callsCache },
+                        try { loadSms(ctx) } catch (_: Throwable) { smsCache }
+                    )
+                }
+                contactsCache = data.first
+                callsCache = data.second
+                smsCache = data.third
+            } finally {
+                dataLoading = false
             }
-            contactsCache = data.first
-            callsCache = data.second
-            smsCache = data.third
-            dataLoading = false
         }
     }
 
@@ -5515,7 +5706,30 @@ class MainActivity : FragmentActivity() {
 
     /* Everything CallerX stores itself lives in one SharedPreferences file plus
        the profile photo, so the backup is a readable JSON snapshot of it. */
-    private fun createBackupJson(): String {
+    /** Secrets are stored encrypted for this phone only, so a backup carries them in the clear
+     *  (and is then encrypted with the backup password, if one is set) - or without them. */
+    private fun backupSecretFree(key: String, raw: String, strip: Boolean): String {
+        return try {
+            when {
+                key == "sip_accounts" -> {
+                    val arr = JSONArray(raw)
+                    for (i in 0 until arr.length()) {
+                        val o = arr.getJSONObject(i)
+                        o.put("pass", if (strip) "" else SecretBox.decrypt(o.optString("pass")))
+                    }
+                    arr.toString()
+                }
+                key.startsWith("portal:cfg:") -> {
+                    val o = JSONObject(raw)
+                    o.put("portalPass", if (strip) "" else SecretBox.decrypt(o.optString("portalPass")))
+                    o.toString()
+                }
+                else -> raw
+            }
+        } catch (_: Exception) { raw }
+    }
+
+    private fun createBackupJson(stripSecrets: Boolean = false): String {
         val prefs = callerxPrefs()
         val root = JSONObject()
         root.put("app", "CallerX")
@@ -5524,13 +5738,14 @@ class MainActivity : FragmentActivity() {
         val values = JSONObject()
         for (key in prefs.all.keys) {
             val raw = prefs.all[key] ?: continue
+            if (stripSecrets && (key == "backup:password" || key == "applock:pin")) continue
             val entry = JSONObject()
             when (raw) {
                 is Boolean -> { entry.put("t", "b"); entry.put("v", raw) }
                 is Int -> { entry.put("t", "i"); entry.put("v", raw) }
                 is Long -> { entry.put("t", "l"); entry.put("v", raw) }
                 is Float -> { entry.put("t", "f"); entry.put("v", raw.toDouble()) }
-                is String -> { entry.put("t", "s"); entry.put("v", raw) }
+                is String -> { entry.put("t", "s"); entry.put("v", backupSecretFree(key, raw, stripSecrets)) }
                 is Set<*> -> { entry.put("t", "ss"); entry.put("v", JSONArray(raw.map { it.toString() })) }
                 else -> continue
             }
@@ -5541,11 +5756,12 @@ class MainActivity : FragmentActivity() {
     }
 
     /** Backup body for every write path: plain JSON, or AES-GCM when a password is set. */
-    private fun encodeBackupForWrite(): String {
-        val json = createBackupJson()
+    /** [publicCopy] is the file dropped into Downloads / shared storage: when no backup password is
+     *  set it carries no SIP, portal or PIN secrets, so other apps cannot read them. */
+    private fun encodeBackupForWrite(publicCopy: Boolean = false): String {
         val pw = callerxPrefs().getString("backup:password", "").orEmpty()
-        if (pw.isBlank()) return json
-        return try { encryptPayload(json, pw) } catch (_: Exception) { json }
+        if (pw.isBlank()) return createBackupJson(stripSecrets = publicCopy)
+        return encryptPayload(createBackupJson(), pw)
     }
 
     /* Always keeps a local copy (used by Restore and by Android's own backup),
@@ -5553,6 +5769,7 @@ class MainActivity : FragmentActivity() {
     fun backupToPhoneStorage(silent: Boolean = false): Boolean {
         return try {
             val json = encodeBackupForWrite()
+            val publicJson = encodeBackupForWrite(publicCopy = true)
             val stamp = android.text.format.DateFormat.format("yyyyMMdd-HHmm", Date()).toString()
             val name = "callerx-backup-$stamp.json"
             val dir = File(filesDir, "backups").apply { mkdirs() }
@@ -5567,7 +5784,7 @@ class MainActivity : FragmentActivity() {
                     }
                     val uri = contentResolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
                     if (uri != null) {
-                        contentResolver.openOutputStream(uri)?.use { out -> out.write(json.toByteArray()) }
+                        contentResolver.openOutputStream(uri, "wt")?.use { out -> out.write(publicJson.toByteArray()) }
                         publicPath = "Downloads/CallerX/$name"
                     }
                 } catch (_: Exception) { }
@@ -5575,7 +5792,7 @@ class MainActivity : FragmentActivity() {
             if (publicPath.isBlank()) {
                 try {
                     val ext = File(getExternalFilesDir(null) ?: filesDir, "CallerX").apply { mkdirs() }
-                    File(ext, name).writeText(json)
+                    File(ext, name).writeText(publicJson)
                     publicPath = ext.absolutePath
                 } catch (_: Exception) { }
             }
@@ -5672,6 +5889,35 @@ class MainActivity : FragmentActivity() {
         else -> "settings"
     }
 
+    /** A backup copied to Downloads without a backup password has blank passwords: keep the ones already stored. */
+    private fun mergeRestoredSecrets(key: String, value: String): String {
+        return try {
+            when {
+                key == "sip_accounts" -> {
+                    val existing = loadSipAccounts(this)
+                    val arr = JSONArray(value)
+                    for (i in 0 until arr.length()) {
+                        val o = arr.getJSONObject(i)
+                        if (o.optString("pass").isBlank()) {
+                            existing.firstOrNull { it.user.equals(o.optString("user"), true) && it.domain.equals(o.optString("domain"), true) }
+                                ?.let { o.put("pass", it.pass) }
+                        }
+                    }
+                    arr.toString()
+                }
+                key.startsWith("portal:cfg:") -> {
+                    val o = JSONObject(value)
+                    if (o.optString("portalPass").isBlank()) {
+                        val old = callerxPrefs().getString(key, null)
+                        if (old != null) o.put("portalPass", JSONObject(old).optString("portalPass"))
+                    }
+                    o.toString()
+                }
+                else -> value
+            }
+        } catch (_: Exception) { value }
+    }
+
     private fun applyBackupJson(json: String, only: Set<String>? = null): Int {
         val root = JSONObject(json)
         val values = root.optJSONObject("prefs") ?: JSONObject()
@@ -5684,7 +5930,7 @@ class MainActivity : FragmentActivity() {
                 "i" -> editor.putInt(key, entry.optInt("v"))
                 "l" -> editor.putLong(key, entry.optLong("v"))
                 "f" -> editor.putFloat(key, entry.optDouble("v").toFloat())
-                "s" -> editor.putString(key, entry.optString("v"))
+                "s" -> editor.putString(key, mergeRestoredSecrets(key, entry.optString("v")))
                 "ss" -> {
                     val arr = entry.optJSONArray("v")
                     editor.putStringSet(key, if (arr != null) (0 until arr.length()).map { arr.optString(it) }.toSet() else emptySet())
@@ -5692,6 +5938,8 @@ class MainActivity : FragmentActivity() {
             }
         }
         editor.apply()
+        /* a restored backup carries the SIP passwords in the clear: store them encrypted again */
+        try { saveSipAccounts(this, loadSipAccounts(this)) } catch (_: Exception) { }
         return values.length()
     }
 
@@ -5906,7 +6154,9 @@ class MainActivity : FragmentActivity() {
             errorMessage = "No speed dial on $slot yet. Long-press a recent call's ⋮ menu to set one."
             return
         }
-        startCellCall(num, 0)
+        /* goes through the same route logic as a normal tap (SIP, SIM 1 or SIM 2, per-contact default),
+           instead of always forcing SIM 1 */
+        widgetRequest = "call:$num|$num"
     }
 
     /** Deletes every call-log row of one number (grouped rows in the Calls tab). */
@@ -5979,12 +6229,20 @@ class MainActivity : FragmentActivity() {
 
     fun markAllSmsRead() {
         if (ContextCompat.checkSelfPermission(this, Manifest.permission.READ_SMS) != PackageManager.PERMISSION_GRANTED) { errorMessage = "Grant SMS access first."; return }
-        try {
-            val values = android.content.ContentValues().apply { put(Telephony.Sms.READ, 1) }
-            val changed = contentResolver.update(Telephony.Sms.Inbox.CONTENT_URI, values, "${Telephony.Sms.READ}=0", null)
-            errorMessage = if (changed > 0) "Marked $changed messages as read." else "There are no unread SMS messages."
-        } catch (_: SecurityException) { errorMessage = "Android allows marking SMS as read only for the default SMS app. Set CallerX as your default SMS app to use this action." }
-        resumeTick++
+        lifecycleScope.launch {
+            /* a content-provider update: off the UI thread, and any provider failure is reported instead of crashing */
+            val msg = withContext(Dispatchers.IO) {
+                try {
+                    val values = android.content.ContentValues().apply { put(Telephony.Sms.READ, 1) }
+                    val changed = contentResolver.update(Telephony.Sms.Inbox.CONTENT_URI, values, "${Telephony.Sms.READ}=0", null)
+                    if (changed > 0) "Marked $changed messages as read." else "There are no unread SMS messages."
+                } catch (_: SecurityException) {
+                    "Android allows marking SMS as read only for the default SMS app. Set CallerX as your default SMS app to use this."
+                } catch (_: Exception) { "Could not update the SMS messages." }
+            }
+            errorMessage = msg
+            resumeTick++
+        }
     }
 
     fun openAppPermissionSettings() {
@@ -6176,6 +6434,27 @@ class MainActivity : FragmentActivity() {
         } catch (_: Exception) { errorMessage = "Open the phone's settings and allow CallerX to start automatically." }
     }
 
+    /**
+     * "People call, the caller hears ringing, but nothing arrives": while the phone dozes, battery
+     * optimisation freezes the SIP connection, the provider keeps ringing a registration that is no
+     * longer reachable and the call never shows up here. Once there is an active SIP account the user
+     * is asked, one time, to exempt CallerX (the same system dialog as Settings -> Power).
+     */
+    private fun maybePromptBatteryExemption() {
+        val p = callerxPrefs()
+        if (p.getBoolean("power:prompted", false)) return
+        if (Build.VERSION.SDK_INT < 23 || batteryOptimizationIgnored()) return
+        if (!loadSipAccounts(this).any { it.enabled }) return
+        if (SipEngine.callActive) return
+        p.edit().putBoolean("power:prompted", true).apply()
+        mainHandler.postDelayed({
+            try {
+                errorMessage = lx("Allow CallerX to run in the background so incoming SIP calls always ring.", "ইনকামিং SIP কল সবসময় বাজার জন্য CallerX-কে ব্যাকগ্রাউন্ডে চলতে দিন।")
+                requestIgnoreBatteryOptimization()
+            } catch (_: Exception) { }
+        }, 2500L)
+    }
+
     fun batteryOptimizationIgnored(): Boolean = try {
         val pm = getSystemService(PowerManager::class.java)
         pm?.isIgnoringBatteryOptimizations(packageName) ?: false
@@ -6334,7 +6613,7 @@ class MainActivity : FragmentActivity() {
         val list = blockedNumbers().toMutableList()
         val norm = number.filter { it.isDigit() || it == '+' }
         if (blocked && !list.contains(norm)) list.add(norm)
-        if (!blocked) list.remove(norm)
+        if (!blocked) list.removeAll { it == number || it == norm || (!it.contains('*') && canonicalDigits(it) == canonicalDigits(norm)) }
         prefs().edit().putString("blocked", JSONArray(list.toList()).toString()).apply()
         resumeTick++
     }
@@ -6465,6 +6744,8 @@ class MainActivity : FragmentActivity() {
         if (normalized.isDefault || list.size == 1) {
             val idx = if (editIndex in list.indices) editIndex else list.size - 1
             for (i in list.indices) list[i] = list[i].copy(isDefault = i == idx)
+        } else if (list.none { it.isDefault }) {
+            list[0] = list[0].copy(isDefault = true)   // un-ticking "default" must never leave no default line
         }
         saveAccounts(list)
         SipEngine.clearRememberedDialFormat(SipPortalStore.accountKey(normalized.user, normalized.domain))
@@ -6766,8 +7047,9 @@ class MainActivity : FragmentActivity() {
     }
 
     override fun onResume() {
-        super.onResume(); resumeTick++; CallBridge.activity = this; scheduleDataRefresh(150); SipEngine.refreshRegisters()
+        super.onResume(); resumeTick++; foregroundTick++; CallBridge.activity = this; scheduleDataRefresh(150); SipEngine.refreshRegisters()
         try { maybeCheckForUpdates() } catch (_: Exception) { }
+        try { maybePromptBatteryExemption() } catch (_: Exception) { }
         /* Coming back to the app while a call runs (notification tap, recents, unlock) must
            land on the call screen instead of the last tab. */
         if (SipEngine.callActive) {
@@ -6801,7 +7083,9 @@ class MainActivity : FragmentActivity() {
         val path = intent?.getStringExtra("installApk").orEmpty()
         if (path.isBlank()) return
         val f = File(path)
-        if (!f.exists() || f.length() < 1_000_000L) return
+        /* this activity is exported: only ever offer an APK that CallerX itself downloaded and verified */
+        val inUpdateDir = try { f.canonicalPath.startsWith(UpdateChecker.updateDir(this).canonicalPath + File.separator) } catch (_: Exception) { false }
+        if (!inUpdateDir || !f.exists() || f.length() < 1_000_000L) return
         updateReadyApk = path
         updateStatus = "Downloaded · tap Install"
         mainHandler.postDelayed({
@@ -6834,7 +7118,7 @@ class MainActivity : FragmentActivity() {
     }
 
     fun answerCall() { SipEngine.answerCall() }
-    fun answerWaitingCall() { SipEngine.answerWaitingCall() }
+    fun answerWaitingCall(): Boolean = SipEngine.answerWaitingCall()
     fun declineWaitingCall() { SipEngine.declineWaitingCall() }
     fun answerCellCall() { try { TelecomCallBridge.currentCall?.answer(0) } catch (e: Exception) { errorMessage = "Could not answer call: ${e.message}" } }
     fun endCellCall() { try { TelecomCallBridge.currentCall?.disconnect() } catch (e: Exception) { errorMessage = "Could not end call: ${e.message}" } }
@@ -6991,7 +7275,10 @@ class MainActivity : FragmentActivity() {
         if (updateBusy || updateDownloading) return
         /* Download even before "install unknown apps" is granted: the APK is then ready and
            only the permission tap is left when the owner presses Install. */
-        if (updateReadyApk.isNotBlank() && File(updateReadyApk).exists()) return
+        if (updateReadyApk.isNotBlank() && File(updateReadyApk).exists()) {
+            if (File(updateReadyApk).name == "callerx-${info.version}.apk") return
+            updateReadyApk = ""   // an older download: a newer release is out
+        }
         updateDownloading = true
         updateProgress = 0f
         lifecycleScope.launch {
@@ -7048,17 +7335,17 @@ class MainActivity : FragmentActivity() {
     /** Hands an already verified APK to the system installer (session first, intent fallback). */
     fun launchInstaller(apk: File) {
         UpdateInstallState.lastStatus = ""
-        val sessionStarted = try { UpdateChecker.installViaSession(this, apk) } catch (_: Exception) { false }
-        if (sessionStarted) {
-            updateStatus = "Opening the Android installer…"
-            return
-        }
-        try {
-            startActivity(UpdateChecker.installIntent(this, apk))
-            updateStatus = "Opening the Android installer…"
-        } catch (e: Exception) {
-            updateStatus = ""
-            errorMessage = "Could not open the installer: ${e.message}. Use “Release page” to install manually."
+        updateStatus = "Opening the Android installer…"
+        lifecycleScope.launch {
+            /* copying a 40 MB APK into the installer session must not run on the UI thread */
+            val sessionStarted = withContext(Dispatchers.IO) { try { UpdateChecker.installViaSession(this@MainActivity, apk) } catch (_: Exception) { false } }
+            if (sessionStarted) return@launch
+            try {
+                startActivity(UpdateChecker.installIntent(this@MainActivity, apk))
+            } catch (e: Exception) {
+                updateStatus = ""
+                errorMessage = "Could not open the installer: ${e.message}. Use “Release page” to install manually."
+            }
         }
     }
 
@@ -7067,7 +7354,8 @@ class MainActivity : FragmentActivity() {
         updateBusy = true
         lifecycleScope.launch {
             val found = withContext(Dispatchers.IO) { try { UpdateChecker.check(this@MainActivity) } catch (_: Exception) { null } }
-            prefs().edit().putLong("update:lastCheck", System.currentTimeMillis()).apply()
+            /* a failed (offline) check must not postpone the next automatic check */
+            if (found != null || UpdateChecker.lastError.isBlank()) prefs().edit().putLong("update:lastCheck", System.currentTimeMillis()).apply()
             updateBusy = false
             updateDiag = UpdateChecker.lastError
             if (found == null) {
@@ -7111,7 +7399,7 @@ class MainActivity : FragmentActivity() {
         val ready = updateReadyApk
         if (ready.isNotBlank()) {
             val f = File(ready)
-            if (f.exists() && f.length() > 1_000_000L) { launchInstaller(f); return }
+            if (f.exists() && f.length() > 1_000_000L && f.name == "callerx-${info.version}.apk") { launchInstaller(f); return }
             updateReadyApk = ""
         }
         updateDownloading = true
@@ -7435,7 +7723,26 @@ private fun CallerXApp(activity: MainActivity) {
     val prefs = remember { context.getSharedPreferences("callerx", Context.MODE_PRIVATE) }
     /* Optional PIN lock: when a PIN is saved the whole UI stays behind a lock screen. */
     val appPin = prefs.getString("applock:pin", "") ?: ""
-    var unlocked by remember(appPin) { mutableStateOf(appPin.isBlank()) }
+    /* not keyed on the PIN: saving or changing the PIN in Settings must not lock you out of that very screen */
+    var unlocked by remember { mutableStateOf(appPin.isBlank()) }
+    /* lock again when the app has been in the background for a while (not for a file picker or a permission prompt) */
+    DisposableEffect(activity) {
+        var stoppedAt = 0L
+        val obs = androidx.lifecycle.LifecycleEventObserver { _, event ->
+            when (event) {
+                androidx.lifecycle.Lifecycle.Event.ON_STOP -> stoppedAt = System.currentTimeMillis()
+                androidx.lifecycle.Lifecycle.Event.ON_START -> {
+                    val pin = prefs.getString("applock:pin", "") ?: ""
+                    val callLive = TelecomCallBridge.currentCall != null || SipEngine.callActive
+                    if (pin.isNotBlank() && stoppedAt > 0L && !callLive && System.currentTimeMillis() - stoppedAt > 30_000L) unlocked = false
+                    stoppedAt = 0L
+                }
+                else -> {}
+            }
+        }
+        activity.lifecycle.addObserver(obs)
+        onDispose { activity.lifecycle.removeObserver(obs) }
+    }
     var pinInput by remember(appPin) { mutableStateOf("") }
 
     /* ---------- Back button: never leave the app, always step back one level ---------- */
@@ -7604,7 +7911,9 @@ private fun CallerXApp(activity: MainActivity) {
     val liveCall = TelecomCallBridge.currentCall != null || activity.callState.let {
         it.isNotBlank() && it != "Call ended" && !it.startsWith("Call failed")
     }
-    LaunchedEffect(liveCall, activity.resumeTick) {
+    /* keyed on the foreground tick, not resumeTick: deleting a call row or changing a setting during a call
+       bumps resumeTick and used to throw the user back onto the call screen. */
+    LaunchedEffect(liveCall, activity.foregroundTick) {
         if (liveCall && screen != "call") screen = "call"
     }
     /* A SIM call that failed before it ever connected (wrong SIM slot, no dialer role, radio
@@ -8022,7 +8331,7 @@ private fun CallerXApp(activity: MainActivity) {
                                 recents = recentCalls,
                                 contacts = contacts,
                                 photos = photoByNumber,
-                                blockedOf = { n -> blockedSnapshot.contains(canonicalDigits(n)) || blockedSnapshot.contains(n) },
+                                blockedOf = { n -> blockedSnapshot.isNotEmpty() && (blockedSnapshot.contains(canonicalDigits(n)) || blockedSnapshot.contains(n) || activity.isBlockedNumber(n)) },
                                 routeFor = { n -> activity.defaultRouteFor(n).orEmpty() },
                                 status = statusW,
                                 balance = balTextW,
@@ -8030,7 +8339,8 @@ private fun CallerXApp(activity: MainActivity) {
                                 accent = accentHex,
                                 sim1 = simOps.first,
                                 sim2 = simOps.second,
-                                sipAccounts = sipLinesJson
+                                sipAccounts = sipLinesJson,
+                                time24 = context.getSharedPreferences("callerx", Context.MODE_PRIVATE).getBoolean("setting:time24", false)
                             )
                         }
                         CallerXHomeWeb(
@@ -8080,7 +8390,14 @@ private fun CallerXApp(activity: MainActivity) {
                                             if (email.isNotBlank() && email != n) i.putExtra(android.provider.ContactsContract.Intents.Insert.NAME, email)
                                             context.startActivity(i)
                                         } else {
-                                            val digits = n.filter { it.isDigit() }
+                                            val raw = n.filter { it.isDigit() }
+                                            /* wa.me / t.me need the international form: 017… -> 880 17… */
+                                            val digits = when {
+                                                raw.startsWith("00") -> raw.drop(2)
+                                                raw.startsWith("880") -> raw
+                                                raw.startsWith("0") -> "880" + raw.drop(1)
+                                                else -> raw
+                                            }
                                             val uri = when (app) {
                                                 "whatsapp" -> "https://wa.me/$digits"
                                                 "telegram" -> "https://t.me/+$digits"
@@ -8569,7 +8886,11 @@ private fun CallerXApp(activity: MainActivity) {
                     showQrScanner = false
                     when (res) {
                         is QrParseResult.SipProvision -> {
-                            activity.upsertAccount(res.account, -1)
+                            /* scanning the same QR twice updates the account instead of adding a second copy */
+                            val dup = activity.accountsList().indexOfFirst {
+                                it.user.trim().equals(res.account.user.trim(), true) && it.domain.trim().equals(res.account.domain.trim(), true)
+                            }
+                            activity.upsertAccount(res.account, dup)
                             activity.errorMessage = lx("SIP account ${res.account.user}@${res.account.domain} imported!", "SIP অ্যাকাউন্ট ${res.account.user}@${res.account.domain} যোগ করা হয়েছে!")
                         }
                         is QrParseResult.ContactOrNumber -> {
@@ -9208,7 +9529,8 @@ private fun LockScreen(
 ) {
     val accent = MaterialTheme.colorScheme.primary
     Column(
-        Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)
+        Modifier.fillMaxSize().pointerInput(Unit) { /* swallow touches: nothing underneath may be tapped while locked */ }
+            .background(MaterialTheme.colorScheme.background)
             .statusBarsPadding().navigationBarsPadding().padding(horizontal = 28.dp),
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
@@ -9376,7 +9698,7 @@ private fun webDayGroup(ts: Long): String {
     val sameYear = now.get(java.util.Calendar.YEAR) == then.get(java.util.Calendar.YEAR)
     if (sameYear && now.get(java.util.Calendar.DAY_OF_YEAR) == then.get(java.util.Calendar.DAY_OF_YEAR)) return "TODAY"
     val y = java.util.Calendar.getInstance().apply { add(java.util.Calendar.DAY_OF_YEAR, -1) }
-    if (sameYear && y.get(java.util.Calendar.DAY_OF_YEAR) == then.get(java.util.Calendar.DAY_OF_YEAR)) return "YESTERDAY"
+    if (y.get(java.util.Calendar.YEAR) == then.get(java.util.Calendar.YEAR) && y.get(java.util.Calendar.DAY_OF_YEAR) == then.get(java.util.Calendar.DAY_OF_YEAR)) return "YESTERDAY"
     return java.text.SimpleDateFormat("dd MMM yyyy", java.util.Locale.US).format(java.util.Date(ts)).uppercase()
 }
 
@@ -9399,7 +9721,8 @@ private fun buildWebHomeState(
     accent: String,
     sim1: String,
     sim2: String,
-    sipAccounts: String = "[]"
+    sipAccounts: String = "[]",
+    time24: Boolean = false
 ): WebHomeState {
     /* One contact record per number (saved contacts first, then numbers that only exist in the
        call log), exactly in the shape the design's JS expects. */
@@ -9460,19 +9783,20 @@ private fun buildWebHomeState(
         val group = webDayGroup(p.ts)
         groups.add(group)
         val direction = when (p.callType) {
-            CallLog.Calls.MISSED_TYPE -> "missed"
+            CallLog.Calls.MISSED_TYPE, 5 /* rejected */, 6 /* blocked */ -> "missed"
             CallLog.Calls.OUTGOING_TYPE -> "outgoing"
             else -> "received"
         }
         val route = p.source.ifBlank { "SIP" }
         callsJson.put(JSONObject().apply {
             /* numeric - the page interpolates it unquoted (openItemMenu(3), Number(dataset.logId)) */
-            put("id", shown + 1)
+            /* stable per call (not the row position), so a data refresh can never make Delete hit another row */
+            put("id", if (p.ts > 0L) p.ts * 10L + (shown % 10) else (shown + 1).toLong())
             put("contactId", key)
             put("group", webDayGroup(p.ts))
             put("direction", direction)
             put("route", route)
-            put("time", if (p.ts > 0) java.text.SimpleDateFormat("h:mm a", java.util.Locale.US).format(java.util.Date(p.ts)) else "")
+            put("time", if (p.ts > 0) java.text.SimpleDateFormat(if (time24) "HH:mm" else "h:mm a", java.util.Locale.US).format(java.util.Date(p.ts)) else "")
             put("duration", webDuration(p.dur))
             put("number", p.number)
             put("ts", p.ts)
@@ -10184,7 +10508,7 @@ private fun CallSheetDialog(
     onDismiss: () -> Unit,
     onChoose: (String) -> Unit
 ) {
-    val sims = activity.simSlots()
+    val sims = remember { activity.simSlots() }   // a TelephonyManager call: once, not on every frame of the sheet drag
     /* Same live balance as the header chip, so this sheet never shows a stale number. */
     val balAcc = activity.activeSipAccount()
     val balKey = balAcc?.let { SipPortalStore.accountKey(it.user, it.domain) }.orEmpty()
@@ -10392,8 +10716,8 @@ private fun CallSheetDialog(
                             .nestedScroll(sheetNestedScroll)
                             .verticalScroll(listScrollState)
                     ) {
-                        val sipLinesSheet = activity.accountsList().withIndex()
-                            .filter { it.value.enabled && it.value.user.isNotBlank() && it.value.domain.isNotBlank() }
+                        val sipLinesSheet = remember(activity.accountsTick) { activity.accountsList().withIndex()
+                            .filter { it.value.enabled && it.value.user.isNotBlank() && it.value.domain.isNotBlank() } }
                         if (sipLinesSheet.isEmpty()) {
                             CallRouteTile(
                                 title = "SIP", pill = "No Account", pillStrong = false, pillWarn = false, pillDot = true,
@@ -10637,10 +10961,12 @@ private fun NativeCallScreen(
     val callerPhoto = remember(number) { activity.photoForNumber(number) }
     val sipCalls = if (isCell) emptyList() else activity.sipCallSummaries()
     val rawState = if (isCell) TelecomCallBridge.state else activity.callState
+    /* the contact lookup scans every contact: do it when the number changes, not on every animation frame */
+    val lookedUpName = remember(number, activity.resumeTick) { try { activity.contactNameForNumber(number) } catch (_: Throwable) { "" } }
     val name = if (isCell) {
-        activity.contactNameForNumber(number).ifBlank { "Phone call" }
+        lookedUpName.ifBlank { "Phone call" }
     } else {
-        activity.activeCallName.ifBlank { activity.contactNameForNumber(number) }.ifBlank { lx("Unknown caller", "অজানা কলার") }
+        activity.activeCallName.ifBlank { lookedUpName }.ifBlank { lx("Unknown caller", "অজানা কলার") }
     }
     val source = if (isCell) TelecomCallBridge.source else activity.activeCallSource
     val incoming = rawState.startsWith("Incoming", ignoreCase = true)
@@ -10714,7 +11040,7 @@ private fun NativeCallScreen(
 
     val quality = activity.callQuality()
     val qLabel = activity.qualityLabel(quality)
-    val netLabel = activity.networkTypeLabel()
+    val netLabel = remember(tick) { activity.networkTypeLabel() }   // a system call: once a second is plenty
     val rttMs = if (isCell) -1 else SipEngine.lastRttMs()
     val srtpLabel = if (isCell) "VoLTE" else SipEngine.lastSrtpLabel().ifBlank { "TLS · SRTP" }
     val sourceBadge = when {
@@ -11235,7 +11561,7 @@ private fun NativeCallScreen(
                                 Button(
                                     onClick = {
                                         val ok = TelecomCallBridge.answerWaiting()
-                                        if (ok) { hold = true; toastMsg = lx("Answered · first call on hold", "রিসিভ হলো · আগের কল হোল্ডে") }
+                                        if (ok) { toastMsg = lx("Answered · first call on hold", "রিসিভ হলো · আগের কল হোল্ডে") }
                                     },
                                     modifier = Modifier.weight(1f),
                                     colors = ButtonDefaults.buttonColors(containerColor = green)
@@ -11263,7 +11589,10 @@ private fun NativeCallScreen(
                             )
                             Row(Modifier.fillMaxWidth().padding(top = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                 Button(
-                                    onClick = { hold = true; activity.answerWaitingCall() },
+                                    onClick = {
+                                        /* the NEW call is the live one: only mark "on hold" when the answer failed would be wrong too */
+                                        if (activity.answerWaitingCall()) toastMsg = lx("Answered · first call on hold", "রিসিভ হলো · আগের কল হোল্ডে")
+                                    },
                                     modifier = Modifier.weight(1f),
                                     colors = ButtonDefaults.buttonColors(containerColor = green)
                                 ) { Text(lx("Answer & hold", "রিসিভ ও হোল্ড"), fontSize = 12.sp, color = Color.White) }
@@ -11920,10 +12249,10 @@ private fun NativeCallScreen(
                                                 }
                                                 OutlinedTextField(
                                                     value = addNumber,
-                                                    onValueChange = { addNumber = it.filter { c -> c.isDigit() || c == '+' || c == '*' || c == '#' } },
+                                                    onValueChange = { addNumber = it.filter { c -> !c.isWhitespace() } },   // SIP addresses have letters and @
                                                     singleLine = true,
                                                     placeholder = { Text(lx("Number or SIP address…", "নম্বর বা SIP ঠিকানা…"), fontSize = 12.5.sp) },
-                                                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Phone),
+                                                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
                                                     shape = RoundedCornerShape(14.dp),
                                                     modifier = Modifier.fillMaxWidth()
                                                 )
@@ -12233,7 +12562,10 @@ private fun NativeCallScreen(
                     try {
                         if (ContextCompat.checkSelfPermission(activity, Manifest.permission.SEND_SMS) == PackageManager.PERMISSION_GRANTED && number.any { it.isDigit() }) {
                             val sms = if (Build.VERSION.SDK_INT >= 31) activity.getSystemService(SmsManager::class.java) else SmsManager.getDefault()
-                            sms?.sendTextMessage(number.trim(), null, msg, null, null)
+                            if (sms != null) {
+                                val parts = sms.divideMessage(msg)
+                                if (parts.size > 1) sms.sendMultipartTextMessage(number.trim(), null, parts, null, null) else sms.sendTextMessage(number.trim(), null, msg, null, null)
+                            }
                             Toast.makeText(activity, lx("Message sent", "মেসেজ পাঠানো হয়েছে"), Toast.LENGTH_SHORT).show()
                         } else {
                             activity.openSmsWithText(number, msg)
@@ -12553,7 +12885,7 @@ private fun ContactDetailScreen(
     var contactEmail by remember { mutableStateOf("") }
     val photoUri = remember(person.number, person.photoUri) { person.photoUri.ifBlank { activity.photoForNumber(person.number) } }
     val blocked = activity.isBlockedNumber(person.number)
-    val history = remember(recents, norm) { recents.filter { digitsOnly(it.number) == digitsOnly(norm) } }
+    val history = remember(recents, norm) { recents.filter { canonicalDigits(it.number).ifBlank { digitsOnly(it.number) } == canonicalDigits(norm).ifBlank { digitsOnly(norm) } } }
     val totalSec = remember(history) { history.sumOf { it.dur } }
     val primary = MaterialTheme.colorScheme.primary
     val secondaryText = MaterialTheme.colorScheme.onSurfaceVariant
@@ -12756,7 +13088,7 @@ private fun SipNetworkScreen(activity: MainActivity, onBack: () -> Unit) {
     val ctx = LocalContext.current
     val prefs = remember { ctx.getSharedPreferences("callerx", Context.MODE_PRIVATE) }
     var stun by remember { mutableStateOf(prefs.getString("setting:stunServer", "") ?: "") }
-    var ice by remember { mutableStateOf(prefs.getBoolean("setting:ice", true)) }
+    var ice by remember { mutableStateOf(prefs.getBoolean("setting:ice", false)) }
     var tcp by remember { mutableStateOf(prefs.getBoolean("setting:sipForceTcp", false)) }
     var reload by remember { mutableStateOf(0) }
     var localIps by remember { mutableStateOf("Checking…") }
@@ -12855,9 +13187,9 @@ private fun SipNetworkScreen(activity: MainActivity, onBack: () -> Unit) {
                     TextButton(
                         onClick = {
                             stun = ""
-                            ice = true
+                            ice = false
                             tcp = false
-                            val ed = prefs.edit().remove("setting:stunServer").putBoolean("setting:ice", true).putBoolean("setting:sipForceTcp", false)
+                            val ed = prefs.edit().remove("setting:stunServer").putBoolean("setting:ice", false).putBoolean("setting:sipForceTcp", false)
                             prefs.all.keys.filter { it.startsWith("setting:transportByOp:") }.forEach { ed.remove(it) }
                             ed.apply()
                             activity.applyNetworkSettings()
@@ -13200,10 +13532,15 @@ private fun SipFormScreen(activity: MainActivity, editIndex: Int, onBack: () -> 
                         OutlinedTextField(port, { port = it }, Modifier.weight(0.8f), label = { Text("Port", fontSize = 12.sp) }, singleLine = true, shape = RoundedCornerShape(14.dp))
                     }
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        listOf("AUTO", "UDP", "TCP", "TLS", "WSS").forEach { t ->
+                        listOf("AUTO", "UDP", "TCP", "TLS").forEach { t ->
                             FilterChip(
                                 selected = transport.equals(t, ignoreCase = true),
-                                onClick = { transport = t },
+                                onClick = {
+                                    transport = t
+                                    /* TLS lives on 5061: a form that keeps 5060 never registered over TLS */
+                                    if (t == "TLS" && (port.isBlank() || port == "5060")) port = "5061"
+                                    else if (t != "TLS" && port == "5061") port = "5060"
+                                },
                                 label = { Text(if (t == "AUTO") lx("Auto", "অটো") else t, fontSize = 12.sp) },
                                 shape = RoundedCornerShape(10.dp)
                             )
@@ -13488,7 +13825,7 @@ private fun SettingsScreen(
         }
         if (showPinDialog) {
             AlertDialog(
-                onDismissRequest = { showPinDialog = false },
+                onDismissRequest = { pinDraft = prefs.getString("applock:pin", "") ?: ""; showPinDialog = false },
                 icon = { Icon(Icons.Filled.Pin, null, tint = MaterialTheme.colorScheme.primary) },
                 title = { Text("App lock PIN") },
                 text = {
@@ -13515,7 +13852,7 @@ private fun SettingsScreen(
                         Text(if (pinDraft.isBlank()) "Remove PIN" else "Save PIN")
                     }
                 },
-                dismissButton = { TextButton(onClick = { showPinDialog = false }) { Text("Cancel") } }
+                dismissButton = { TextButton(onClick = { pinDraft = prefs.getString("applock:pin", "") ?: ""; showPinDialog = false }) { Text("Cancel") } }
             )
         }
         if (showVibration) {
@@ -15349,8 +15686,8 @@ private fun DialerScreen(
 private fun highlightNumberAnnotated(text: String, query: String, primary: Color): AnnotatedString {
     val q = query.trim()
     if (q.isEmpty()) return AnnotatedString(text)
-    val idx = text.lowercase().indexOf(q.lowercase())
-    if (idx < 0) return AnnotatedString(text)
+    val idx = text.indexOf(q, ignoreCase = true)   // lowercase() can change the length (İ) and break substring()
+    if (idx < 0 || idx + q.length > text.length) return AnnotatedString(text)
     return buildAnnotatedString {
         append(text.substring(0, idx))
         withStyle(SpanStyle(color = primary, fontWeight = FontWeight.Bold, background = primary.copy(alpha = 0.13f))) {
@@ -15363,8 +15700,8 @@ private fun highlightNumberAnnotated(text: String, query: String, primary: Color
 private fun highlightT9NameAnnotated(name: String, query: String, primary: Color): AnnotatedString {
     val q = query.trim()
     if (q.isEmpty()) return AnnotatedString(name)
-    val directIdx = name.lowercase().indexOf(q.lowercase())
-    if (directIdx >= 0) {
+    val directIdx = name.indexOf(q, ignoreCase = true)
+    if (directIdx >= 0 && directIdx + q.length <= name.length) {
         return buildAnnotatedString {
             append(name.substring(0, directIdx))
             withStyle(SpanStyle(color = primary, fontWeight = FontWeight.Bold, background = primary.copy(alpha = 0.13f))) {
@@ -15783,7 +16120,7 @@ private fun ForwardingScreen(activity: MainActivity, onBack: () -> Unit) {
     var busy by remember { mutableStateOf(prefs.getString("fwd:busy", "") ?: "") }
     var noAnswer by remember { mutableStateOf(prefs.getString("fwd:noanswer", "") ?: "") }
     var delay by remember { mutableIntStateOf(prefs.getInt("fwd:delay", 20)) }
-    fun digitsOnly(value: String) = value.filter { it.isDigit() || it == '+' || it == '*' || it == '#' }
+    fun digitsOnly(value: String) = value.filter { !it.isWhitespace() }   // number or SIP address (letters, @ and . allowed)
 
     Column(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
         TopBar("Call forwarding", onBack)
@@ -15796,21 +16133,21 @@ private fun ForwardingScreen(activity: MainActivity, onBack: () -> Unit) {
             OutlinedTextField(
                 value = always, onValueChange = { always = digitsOnly(it) }, singleLine = true,
                 label = { Text("Forward all calls to") }, placeholder = { Text("e.g. 01712345678") },
-                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Phone),
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
                 shape = RoundedCornerShape(14.dp), modifier = Modifier.fillMaxWidth()
             )
             Spacer(Modifier.height(10.dp))
             OutlinedTextField(
                 value = busy, onValueChange = { busy = digitsOnly(it) }, singleLine = true,
                 label = { Text("When busy (already on a call)") }, placeholder = { Text("Number or SIP address") },
-                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Phone),
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
                 shape = RoundedCornerShape(14.dp), modifier = Modifier.fillMaxWidth()
             )
             Spacer(Modifier.height(10.dp))
             OutlinedTextField(
                 value = noAnswer, onValueChange = { noAnswer = digitsOnly(it) }, singleLine = true,
                 label = { Text("When unanswered") }, placeholder = { Text("Voicemail or another number") },
-                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Phone),
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
                 shape = RoundedCornerShape(14.dp), modifier = Modifier.fillMaxWidth()
             )
             Spacer(Modifier.height(16.dp))
@@ -15943,8 +16280,9 @@ private fun RecordingsScreen(activity: MainActivity, onBack: () -> Unit) {
 
     fun play(file: File) {
         stopPlayback()
+        var mp: MediaPlayer? = null
         try {
-            val mp = MediaPlayer()
+            mp = MediaPlayer()
             mp.setDataSource(file.absolutePath)
             mp.prepare()
             mp.start()
@@ -15955,6 +16293,7 @@ private fun RecordingsScreen(activity: MainActivity, onBack: () -> Unit) {
             durationMs = try { mp.duration.coerceAtLeast(0) } catch (_: Exception) { 0 }
             positionMs = 0
         } catch (e: Exception) {
+            try { mp?.release() } catch (_: Exception) { }   // a corrupt file used to leak the player
             stopPlayback()
             activity.errorMessage = "Could not play this recording: ${e.message ?: "unsupported file"}"
         }

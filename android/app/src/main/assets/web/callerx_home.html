@@ -838,8 +838,38 @@
         /* =========================================================
            UTILITY HELPERS
            ========================================================= */
+        /* Escaping helpers. Contact names, numbers and call-log fields come from the phone and can hold
+           anything (a vCard may name a contact <img onerror=...>), so nothing is ever put into the page
+           unescaped: cxH for text / attribute values, cxJs for a value inside an inline onclick="..." handler. */
+        function cxH(v) {
+            return String(v == null ? '' : v).replace(/[&<>"']/g, function (ch) {
+                return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[ch];
+            });
+        }
+        function cxJs(v) {
+            return cxH(JSON.stringify(String(v == null ? '' : v)));
+        }
+        function cxFallbackAvatar(name) {
+            var ch = String(name || '?').trim().charAt(0).toUpperCase() || '?';
+            var svg = '<svg xmlns="http://www.w3.org/2000/svg" width="100" height="100"><rect width="100" height="100" fill="#2563EB"/><text x="50" y="66" font-size="48" font-family="sans-serif" fill="#fff" text-anchor="middle">' + cxH(ch) + '</text></svg>';
+            return 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(svg);
+        }
+        /* message / WhatsApp / Telegram / Gmail buttons act on the contact directly (they used to
+           round-trip through toast text and could pick the wrong contact) */
+        function cxAct(kind, id) {
+            var c = getContactById(id);
+            if (!c || !c.number) return;
+            var b = window.AndroidBridge || window.NB;
+            if (!b) { try { showToast('Opening ' + kind + ' for ' + c.name); } catch (e) { } return; }
+            try {
+                if (kind === 'sms') b.sms(String(c.number || ''));
+                else b.openApp(kind, String(c.number || ''), String(c.email || ''));
+            } catch (e) { }
+        }
+
         function getContactById(id) {
-            return contacts.find(c => c.id === id) || contacts[0];
+            /* an unknown / private caller (blank number) must never be shown as the first contact */
+            return contacts.find(c => c.id === id) || { id: String(id == null ? '' : id), name: 'Unknown', number: '', initial: '?', blocked: false };
         }
 
         function getRouteLabel(route) {
@@ -909,7 +939,7 @@
 
         function renderAvatarHTML(contact, sizeClass = 'w-11 h-11', textClass = 'text-[16px]') {
             if (contact.photo) {
-                return `<img src="${contact.photo}" alt="${contact.name}" class="${sizeClass} rounded-full object-cover flex-shrink-0 ring-1 ring-slate-200 dark:ring-slate-700" onerror="this.src='https://placehold.co/100x100/2563EB/ffffff?text=${contact.name[0]}'">`;
+                return `<img src="${cxH(contact.photo)}" alt="${cxH(contact.name)}" class="${sizeClass} rounded-full object-cover flex-shrink-0 ring-1 ring-slate-200 dark:ring-slate-700" onerror="this.onerror=null;this.src=cxFallbackAvatar(${cxJs(contact.name)})">`;
             }
             if (contact.type === 'svg-friends') {
                 return `
@@ -922,7 +952,7 @@
             }
             return `
                 <div class="${sizeClass} rounded-full ${contact.bg || 'bg-slate-200 dark:bg-slate-700'} ${contact.text || 'text-slate-700 dark:text-slate-200'} flex items-center justify-center ${textClass} font-semibold flex-shrink-0">
-                    ${contact.initial || contact.name[0]}
+                    ${cxH(contact.initial || String(contact.name || '?')[0])}
                 </div>
             `;
         }
@@ -1116,12 +1146,12 @@
             freqSectionEl.classList.remove('hidden');
 
             freqListEl.innerHTML = filtered.map(contact => `
-                <button type="button" onclick="openContactProfile('${contact.id}')" class="flex flex-col items-center w-[64px] flex-shrink-0 group focus:outline-none">
+                <button type="button" onclick="openContactProfile(${cxJs(contact.id)})" class="flex flex-col items-center w-[64px] flex-shrink-0 group focus:outline-none">
                     <div class="transform group-active:scale-90 transition-transform duration-150">
                         ${renderAvatarHTML(contact, 'w-[52px] h-[52px]', 'text-[18px]')}
                     </div>
                     <span class="mt-2 text-[12px] font-medium text-slate-700 dark:text-slate-200 truncate w-full text-center">
-                        ${contact.name}
+                        ${cxH(contact.name)}
                     </span>
                 </button>
             `).join('');
@@ -1198,7 +1228,7 @@
                 html += `
                     <div class="mb-2">
                         <div class="px-4 py-1.5 text-[11px] font-bold tracking-wider uppercase text-slate-400 dark:text-slate-500">
-                            ${groupName}
+                            ${cxH(groupName)}
                         </div>
                         <div class="divide-y divide-slate-100/90 dark:divide-slate-800/60">
                             ${items.map(item => {
@@ -1206,7 +1236,7 @@
                                 const contact = item.contact;
                                 const typeLabel = log.direction === 'outgoing' ? 'Outgoing' : (log.direction === 'missed' ? 'Missed' : 'Incoming');
                                 return `
-                                    <div class="swipe-row-wrapper" data-log-id="${log.id}" data-contact-id="${contact.id}" data-log-key="${item.key}">
+                                    <div class="swipe-row-wrapper" data-log-id="${Number(log.id) || 0}" data-contact-id="${cxH(contact.id)}" data-log-key="${cxH(item.key)}">
                                         <!-- Swipe Background Actions -->
                                         <div class="absolute inset-0 flex items-center justify-between">
                                             <div class="swipe-bg-call flex items-center gap-2 pl-5 w-1/2 h-full">
@@ -1221,14 +1251,14 @@
                                         <div class="swipe-row-content bg-white dark:bg-[#0B1120] px-4 py-3 flex items-center justify-between gap-2.5 hover:bg-slate-50/90 dark:hover:bg-[#151E32]/60">
                                             <div class="flex items-center gap-3.5 min-w-0 flex-1">
                                                 <!-- Avatar -> Opens Contact Profile Sheet -->
-                                                <button type="button" onclick="openContactProfile('${contact.id}')" class="relative focus:outline-none active:scale-90 transition-transform" aria-label="View ${contact.name} profile">
+                                                <button type="button" onclick="openContactProfile(${cxJs(contact.id)})" class="relative focus:outline-none active:scale-90 transition-transform" aria-label="View ${cxH(contact.name)} profile">
                                                     ${renderAvatarHTML(contact, 'w-11 h-11', 'text-[16px]')}
                                                     ${contact.blocked ? `<span class="absolute -bottom-0.5 -right-0.5 w-4 h-4 rounded-full bg-rose-500 text-white flex items-center justify-center text-[9px] font-bold border border-white dark:border-[#0B1120]">!</span>` : ''}
                                                 </button>
 
-                                                <div class="min-w-0 flex-1 cursor-pointer" onclick="openContactProfile('${contact.id}')">
+                                                <div class="min-w-0 flex-1 cursor-pointer" onclick="openContactProfile(${cxJs(contact.id)})">
                                                     <div class="flex items-center gap-1.5">
-                                                        <span class="text-[14.5px] font-semibold text-slate-900 dark:text-slate-100 truncate">${contact.name}</span>
+                                                        <span class="text-[14.5px] font-semibold text-slate-900 dark:text-slate-100 truncate">${cxH(contact.name)}</span>
                                                         ${item.count > 1 ? `<span class="px-1.5 py-0.5 rounded-full text-[9.5px] font-bold bg-slate-100 dark:bg-slate-800 text-slate-500 dark:text-slate-400 flex-shrink-0 tabular-nums">${item.count}</span>` : ''}
                                                         ${contact.defaultRoute ? `<span class="px-1.5 py-0.5 rounded text-[9.5px] font-bold bg-blue-50 dark:bg-blue-500/20 text-[#2563EB] dark:text-blue-300 flex-shrink-0">${cxEsc(getRouteLabel(contact.defaultRoute))}</span>` : ''}
                                                     </div>
@@ -1237,24 +1267,24 @@
                                                         <span class="truncate">${typeLabel} · ${cxEsc(getRouteLabel(log.route))}</span>
                                                     </div>
                                                     <div class="text-[11.5px] text-slate-400 dark:text-slate-500 mt-0.5 tabular-nums">
-                                                        ${contact.number}
+                                                        ${cxH(contact.number)}
                                                     </div>
                                                 </div>
                                             </div>
 
                                             <div class="flex items-center gap-1 flex-shrink-0">
                                                 <div class="text-right mr-1">
-                                                    <div class="text-[11.5px] font-medium text-slate-400 dark:text-slate-500 tabular-nums">${log.time}</div>
-                                                    ${log.duration ? `<div class="text-[11px] font-semibold text-slate-600 dark:text-slate-300 mt-0.5 tabular-nums">${log.duration}</div>` : ''}
+                                                    <div class="text-[11.5px] font-medium text-slate-400 dark:text-slate-500 tabular-nums">${cxH(log.time)}</div>
+                                                    ${log.duration ? `<div class="text-[11px] font-semibold text-slate-600 dark:text-slate-300 mt-0.5 tabular-nums">${cxH(log.duration)}</div>` : ''}
                                                 </div>
                                                 <!-- Call Icon Button -->
-                                                <button type="button" onclick="initiateCallFlow('${contact.id}', false)" aria-label="Call ${contact.name}" class="w-9 h-9 rounded-full flex items-center justify-center text-[#2563EB] dark:text-blue-400 hover:bg-blue-50 dark:hover:bg-blue-950/50 active:scale-90 transition-all">
+                                                <button type="button" onclick="initiateCallFlow(${cxJs(contact.id)}, false)" aria-label="Call ${cxH(contact.name)}" class="w-9 h-9 rounded-full flex items-center justify-center text-[#2563EB] dark:text-blue-400 hover:bg-blue-50 dark:hover:bg-blue-950/50 active:scale-90 transition-all">
                                                     <svg class="w-[18px] h-[18px]" fill="currentColor" viewBox="0 0 24 24">
                                                         <path d="M6.62 10.79a15.05 15.05 0 006.59 6.59l2.2-2.2a1 1 0 011.01-.24c1.12.37 2.33.57 3.58.57a1 1 0 011 1V20a1 1 0 01-1 1C10.61 21 3 13.39 3 4a1 1 0 011-1h3.5a1 1 0 011 1c0 1.25.2 2.46.57 3.58a1 1 0 01-.25 1.01l-2.2 2.2z"/>
                                                     </svg>
                                                 </button>
                                                 <!-- 3-Dot Action Sheet Trigger -->
-                                                <button type="button" onclick="openItemMenu(${log.id})" aria-label="More options" class="w-8 h-8 rounded-full flex items-center justify-center text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 active:scale-90 transition-all">
+                                                <button type="button" onclick="openItemMenu(${Number(log.id) || 0})" aria-label="More options" class="w-8 h-8 rounded-full flex items-center justify-center text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 active:scale-90 transition-all">
                                                     <svg class="w-4 h-4" fill="currentColor" viewBox="0 0 24 24">
                                                         <circle cx="12" cy="5.5" r="1.7"/><circle cx="12" cy="12" r="1.7"/><circle cx="12" cy="18.5" r="1.7"/>
                                                     </svg>
@@ -1571,13 +1601,13 @@
 
         function startSimulatedCall(contact, route) {
             const overlay = document.getElementById('calling-overlay');
-            document.getElementById('calling-route-pill').innerHTML = `<span class="w-2 h-2 rounded-full bg-emerald-400 animate-pulse"></span> Calling via ${getRouteLabel(route)}`;
+            document.getElementById('calling-route-pill').innerHTML = `<span class="w-2 h-2 rounded-full bg-emerald-400 animate-pulse"></span> Calling via ${cxH(getRouteLabel(route))}`;
             document.getElementById('calling-name').textContent = contact.name;
             document.getElementById('calling-number').textContent = contact.number;
             document.getElementById('calling-timer').textContent = 'Connecting...';
             document.getElementById('calling-avatar').innerHTML = contact.photo
-                ? `<img src="${contact.photo}" class="w-full h-full object-cover">`
-                : `<span>${contact.initial || contact.name[0]}</span>`;
+                ? `<img src="${cxH(contact.photo)}" class="w-full h-full object-cover" onerror="this.onerror=null;this.src=cxFallbackAvatar(${cxJs(contact.name)})">`
+                : `<span>${cxH(contact.initial || String(contact.name || '?')[0])}</span>`;
 
             overlay.classList.remove('hidden');
 
@@ -1637,18 +1667,18 @@
                     <form id="edit-contact-form" class="space-y-4">
                         <div>
                             <label class="block text-[11.5px] font-semibold uppercase tracking-wider text-slate-400 mb-1">Full Name</label>
-                            <input id="edit-name" type="text" value="${contact.name}" class="w-full px-3.5 py-2.5 rounded-xl bg-slate-50 dark:bg-[#151E32] border border-slate-200 dark:border-slate-700 text-[14px] text-slate-900 dark:text-white focus:outline-none focus:border-[#2563EB]">
+                            <input id="edit-name" type="text" value="${cxH(contact.name)}" class="w-full px-3.5 py-2.5 rounded-xl bg-slate-50 dark:bg-[#151E32] border border-slate-200 dark:border-slate-700 text-[14px] text-slate-900 dark:text-white focus:outline-none focus:border-[#2563EB]">
                         </div>
                         <div>
                             <label class="block text-[11.5px] font-semibold uppercase tracking-wider text-slate-400 mb-1">Phone Number</label>
-                            <input id="edit-number" type="text" value="${contact.number}" class="w-full px-3.5 py-2.5 rounded-xl bg-slate-50 dark:bg-[#151E32] border border-slate-200 dark:border-slate-700 text-[14px] text-slate-900 dark:text-white tabular-nums focus:outline-none focus:border-[#2563EB]">
+                            <input id="edit-number" type="text" value="${cxH(contact.number)}" class="w-full px-3.5 py-2.5 rounded-xl bg-slate-50 dark:bg-[#151E32] border border-slate-200 dark:border-slate-700 text-[14px] text-slate-900 dark:text-white tabular-nums focus:outline-none focus:border-[#2563EB]">
                         </div>
                         <div>
                             <label class="block text-[11.5px] font-semibold uppercase tracking-wider text-slate-400 mb-1">Gmail / Email</label>
-                            <input id="edit-email" type="email" value="${contact.email || ''}" class="w-full px-3.5 py-2.5 rounded-xl bg-slate-50 dark:bg-[#151E32] border border-slate-200 dark:border-slate-700 text-[14px] text-slate-900 dark:text-white focus:outline-none focus:border-[#2563EB]">
+                            <input id="edit-email" type="email" value="${cxH(contact.email || '')}" class="w-full px-3.5 py-2.5 rounded-xl bg-slate-50 dark:bg-[#151E32] border border-slate-200 dark:border-slate-700 text-[14px] text-slate-900 dark:text-white focus:outline-none focus:border-[#2563EB]">
                         </div>
                         <div class="flex gap-2.5 pt-2">
-                            <button type="button" onclick="isProfileEditing=false; renderContactProfileContent(getContactById('${contact.id}'))" class="flex-1 py-2.5 rounded-xl bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 text-[13.5px] font-semibold">Cancel</button>
+                            <button type="button" onclick="isProfileEditing=false; renderContactProfileContent(getContactById(${cxJs(contact.id)}))" class="flex-1 py-2.5 rounded-xl bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 text-[13.5px] font-semibold">Cancel</button>
                             <button type="submit" class="flex-1 py-2.5 rounded-xl bg-[#2563EB] text-white text-[13.5px] font-semibold shadow-md shadow-blue-500/25">Save</button>
                         </div>
                     </form>
@@ -1675,11 +1705,11 @@
                         ${renderAvatarHTML(contact, 'w-[82px] h-[82px]', 'text-[30px]')}
                         ${contact.blocked ? `<span class="absolute bottom-0 right-0 px-2 py-0.5 rounded-full bg-rose-500 text-white text-[10px] font-bold shadow">Blocked</span>` : ''}
                     </div>
-                    <h2 class="text-[21px] font-bold text-slate-900 dark:text-white mt-3 tracking-tight">${contact.name}</h2>
-                    <p class="text-[14px] font-medium text-slate-500 dark:text-slate-400 mt-0.5 tabular-nums">${contact.number}</p>
+                    <h2 class="text-[21px] font-bold text-slate-900 dark:text-white mt-3 tracking-tight">${cxH(contact.name)}</h2>
+                    <p class="text-[14px] font-medium text-slate-500 dark:text-slate-400 mt-0.5 tabular-nums">${cxH(contact.number)}</p>
                     <div class="mt-2.5">
-                        <button type="button" onclick="initiateCallFlow('${contact.id}', true)" class="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-[11.5px] font-semibold bg-blue-50 dark:bg-blue-500/15 text-[#2563EB] dark:text-blue-300 border border-blue-200/70 dark:border-blue-500/30 active:scale-95 transition-all">
-                            <span>${contact.defaultRoute ? `Default: ${getRouteLabel(contact.defaultRoute)}` : 'Default line: Ask every time'}</span>
+                        <button type="button" onclick="initiateCallFlow(${cxJs(contact.id)}, true)" class="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-[11.5px] font-semibold bg-blue-50 dark:bg-blue-500/15 text-[#2563EB] dark:text-blue-300 border border-blue-200/70 dark:border-blue-500/30 active:scale-95 transition-all">
+                            <span>${contact.defaultRoute ? `Default: ${cxH(getRouteLabel(contact.defaultRoute))}` : 'Default line: Ask every time'}</span>
                             <svg class="w-3 h-3" fill="none" stroke="currentColor" stroke-width="2.4" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M19 9l-7 7-7-7"/></svg>
                         </button>
                     </div>
@@ -1687,15 +1717,15 @@
 
                 <!-- Primary Quick Actions: Call, Message, Edit -->
                 <div class="grid grid-cols-3 gap-2.5 mb-5">
-                    <button type="button" onclick="initiateCallFlow('${contact.id}', true)" class="flex flex-col items-center gap-1.5 py-3 rounded-2xl bg-blue-50 dark:bg-blue-500/15 text-[#2563EB] dark:text-blue-300 hover:bg-blue-100/80 active:scale-95 transition-all">
+                    <button type="button" onclick="initiateCallFlow(${cxJs(contact.id)}, true)" class="flex flex-col items-center gap-1.5 py-3 rounded-2xl bg-blue-50 dark:bg-blue-500/15 text-[#2563EB] dark:text-blue-300 hover:bg-blue-100/80 active:scale-95 transition-all">
                         <svg class="w-5 h-5" fill="currentColor" viewBox="0 0 24 24"><path d="M6.62 10.79a15.05 15.05 0 006.59 6.59l2.2-2.2a1 1 0 011.01-.24c1.12.37 2.33.57 3.58.57a1 1 0 011 1V20a1 1 0 01-1 1C10.61 21 3 13.39 3 4a1 1 0 011-1h3.5a1 1 0 011 1c0 1.25.2 2.46.57 3.58a1 1 0 01-.25 1.01l-2.2 2.2z"/></svg>
                         <span class="text-[12px] font-semibold">Call</span>
                     </button>
-                    <button type="button" onclick="showToast('Opening SMS to ${contact.name}')" class="flex flex-col items-center gap-1.5 py-3 rounded-2xl bg-slate-100/90 dark:bg-[#151E32] text-slate-700 dark:text-slate-200 hover:bg-slate-200/70 active:scale-95 transition-all">
+                    <button type="button" onclick="cxAct('sms', ${cxJs(contact.id)})" class="flex flex-col items-center gap-1.5 py-3 rounded-2xl bg-slate-100/90 dark:bg-[#151E32] text-slate-700 dark:text-slate-200 hover:bg-slate-200/70 active:scale-95 transition-all">
                         <svg class="w-5 h-5" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M7.5 8.25h9m-9 3H12m-9.75 1.51c0 1.6 1.123 2.994 2.707 3.227 1.129.166 2.27.293 3.423.379.35.026.67.21.865.501L12 21l2.755-4.133a1.14 1.14 0 01.865-.501 48.172 48.172 0 003.423-.379c1.584-.233 2.707-1.626 2.707-3.228V6.741c0-1.602-1.123-2.995-2.707-3.228A48.394 48.394 0 0012 3c-2.392 0-4.744.175-7.043.513C3.373 3.746 2.25 5.14 2.25 6.741v6.018z"/></svg>
                         <span class="text-[12px] font-semibold">Message</span>
                     </button>
-                    <button type="button" onclick="isProfileEditing=true; renderContactProfileContent(getContactById('${contact.id}'))" class="flex flex-col items-center gap-1.5 py-3 rounded-2xl bg-slate-100/90 dark:bg-[#151E32] text-slate-700 dark:text-slate-200 hover:bg-slate-200/70 active:scale-95 transition-all">
+                    <button type="button" onclick="isProfileEditing=true; renderContactProfileContent(getContactById(${cxJs(contact.id)}))" class="flex flex-col items-center gap-1.5 py-3 rounded-2xl bg-slate-100/90 dark:bg-[#151E32] text-slate-700 dark:text-slate-200 hover:bg-slate-200/70 active:scale-95 transition-all">
                         <svg class="w-5 h-5" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M16.862 4.487l1.687-1.688a1.875 1.875 0 112.652 2.652L10.582 16.07a4.5 4.5 0 01-1.897 1.13L6 18l.8-2.685a4.5 4.5 0 011.13-1.897l8.932-8.931z"/></svg>
                         <span class="text-[12px] font-semibold">Edit</span>
                     </button>
@@ -1705,19 +1735,19 @@
                 <div class="mb-6">
                     <h3 class="text-[11px] font-bold uppercase tracking-wider text-slate-400 dark:text-slate-500 mb-2 px-1">Messaging & Apps</h3>
                     <div class="grid grid-cols-3 gap-2.5">
-                        <button type="button" onclick="showToast('Opening WhatsApp for ${contact.name}')" class="flex flex-col items-center gap-2 p-3 rounded-2xl bg-slate-50 dark:bg-[#151E32] border border-slate-200/80 dark:border-slate-800 hover:border-emerald-400/60 active:scale-95 transition-all">
+                        <button type="button" onclick="cxAct('whatsapp', ${cxJs(contact.id)})" class="flex flex-col items-center gap-2 p-3 rounded-2xl bg-slate-50 dark:bg-[#151E32] border border-slate-200/80 dark:border-slate-800 hover:border-emerald-400/60 active:scale-95 transition-all">
                             <span class="w-9 h-9 rounded-full bg-emerald-500 text-white flex items-center justify-center shadow-sm">
                                 <svg class="w-5 h-5" fill="currentColor" viewBox="0 0 24 24"><path d="M12.03 2a9.93 9.93 0 00-8.46 15.17L2 22l4.98-1.52A9.94 9.94 0 1012.03 2zm5.79 14.12c-.24.68-1.41 1.3-1.95 1.38-.51.08-1.15.11-1.86-.12-.44-.14-1-.33-1.72-.64-3.03-1.31-5-4.38-5.15-4.58-.15-.2-1.23-1.64-1.23-3.13 0-1.49.78-2.22 1.06-2.52.28-.3.61-.38.81-.38h.58c.19 0 .44-.07.69.52.25.6.86 2.1.93 2.25.08.15.13.33.03.53-.1.2-.15.33-.3.5-.15.18-.32.4-.45.54-.15.15-.31.32-.13.62.18.3.79 1.3 1.7 2.11 1.17 1.04 2.16 1.37 2.46 1.52.3.15.48.13.66-.08.18-.2.76-.88.96-1.18.2-.3.4-.25.68-.15.28.1 1.76.83 2.06.98.3.15.5.23.58.35.08.13.08.73-.16 1.41z"/></svg>
                             </span>
                             <span class="text-[12px] font-semibold text-slate-700 dark:text-slate-200">WhatsApp</span>
                         </button>
-                        <button type="button" onclick="showToast('Opening Telegram for ${contact.name}')" class="flex flex-col items-center gap-2 p-3 rounded-2xl bg-slate-50 dark:bg-[#151E32] border border-slate-200/80 dark:border-slate-800 hover:border-sky-400/60 active:scale-95 transition-all">
+                        <button type="button" onclick="cxAct('telegram', ${cxJs(contact.id)})" class="flex flex-col items-center gap-2 p-3 rounded-2xl bg-slate-50 dark:bg-[#151E32] border border-slate-200/80 dark:border-slate-800 hover:border-sky-400/60 active:scale-95 transition-all">
                             <span class="w-9 h-9 rounded-full bg-sky-500 text-white flex items-center justify-center shadow-sm">
                                 <svg class="w-[18px] h-[18px]" fill="currentColor" viewBox="0 0 24 24"><path d="M9.78 18.65l.28-4.23 7.68-6.92c.34-.31-.07-.46-.52-.19L7.74 13.3 3.64 12c-.88-.25-.89-.86.2-1.3l15.97-6.16c.73-.33 1.43.18 1.15 1.3l-2.72 12.81c-.19.91-.74 1.13-1.5.71L12.6 16.3l-1.99 1.93c-.23.23-.42.42-.83.42z"/></svg>
                             </span>
                             <span class="text-[12px] font-semibold text-slate-700 dark:text-slate-200">Telegram</span>
                         </button>
-                        <button type="button" onclick="showToast('Opening Gmail to ${contact.email || 'contact@gmail.com'}')" class="flex flex-col items-center gap-2 p-3 rounded-2xl bg-slate-50 dark:bg-[#151E32] border border-slate-200/80 dark:border-slate-800 hover:border-rose-400/60 active:scale-95 transition-all">
+                        <button type="button" onclick="cxAct('gmail', ${cxJs(contact.id)})" class="flex flex-col items-center gap-2 p-3 rounded-2xl bg-slate-50 dark:bg-[#151E32] border border-slate-200/80 dark:border-slate-800 hover:border-rose-400/60 active:scale-95 transition-all">
                             <span class="w-9 h-9 rounded-full bg-rose-500 text-white flex items-center justify-center shadow-sm">
                                 <svg class="w-[18px] h-[18px]" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M21.75 6.75v10.5a2.25 2.25 0 01-2.25 2.25h-15a2.25 2.25 0 01-2.25-2.25V6.75m19.5 0A2.25 2.25 0 0019.5 4.5h-15a2.25 2.25 0 00-2.25 2.25m19.5 0v.243a2.25 2.25 0 01-1.07 1.916l-7.5 4.615a2.25 2.25 0 01-2.36 0L3.32 8.91a2.25 2.25 0 01-1.07-1.916V6.75"/></svg>
                             </span>
@@ -1740,7 +1770,7 @@
                                     </div>
                                 </div>
                                 <span class="text-[12px] font-semibold tabular-nums ${h.direction === 'missed' ? 'text-rose-500' : 'text-slate-600 dark:text-slate-300'}">
-                                    ${h.direction === 'missed' ? 'Missed' : (h.duration || '00s')}
+                                    ${h.direction === 'missed' ? 'Missed' : cxH(h.duration || '00s')}
                                 </span>
                             </div>
                         `).join('') : `<div class="px-4 py-4 text-center text-[12.5px] text-slate-400">No recent call history</div>`}
@@ -1749,15 +1779,15 @@
 
                 <!-- Secondary Actions -->
                 <div class="space-y-2">
-                    <button type="button" onclick="copyToClipboard('${contact.number}')" class="w-full px-4 py-3 rounded-2xl bg-slate-100/90 dark:bg-[#151E32] text-slate-700 dark:text-slate-200 text-[13.5px] font-semibold flex items-center gap-3 hover:bg-slate-200/70 transition-colors">
+                    <button type="button" onclick="copyToClipboard(${cxJs(contact.number)})" class="w-full px-4 py-3 rounded-2xl bg-slate-100/90 dark:bg-[#151E32] text-slate-700 dark:text-slate-200 text-[13.5px] font-semibold flex items-center gap-3 hover:bg-slate-200/70 transition-colors">
                         <svg class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M8 16H6a2 2 0 01-2-2V6a2 2 0 012-2h8a2 2 0 012 2v2m-6 12h8a2 2 0 002-2v-8a2 2 0 00-2-2h-8a2 2 0 00-2 2v8a2 2 0 002 2z"/></svg>
                         Copy Number
                     </button>
-                    <button type="button" onclick="toggleBlockContact('${contact.id}')" class="w-full px-4 py-3 rounded-2xl bg-rose-50 dark:bg-rose-950/35 text-rose-600 dark:text-rose-400 text-[13.5px] font-semibold flex items-center gap-3 hover:bg-rose-100/80 transition-colors">
+                    <button type="button" onclick="toggleBlockContact(${cxJs(contact.id)})" class="w-full px-4 py-3 rounded-2xl bg-rose-50 dark:bg-rose-950/35 text-rose-600 dark:text-rose-400 text-[13.5px] font-semibold flex items-center gap-3 hover:bg-rose-100/80 transition-colors">
                         <svg class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M18.364 18.364A9 9 0 005.636 5.636m12.728 12.728A9 9 0 015.636 5.636m12.728 12.728L5.636 5.636"/></svg>
                         ${contact.blocked ? 'Unblock Number' : 'Block / Report Spam'}
                     </button>
-                    <button type="button" onclick="deleteContactHistory('${contact.id}')" class="w-full px-4 py-3 rounded-2xl bg-rose-50 dark:bg-rose-950/35 text-rose-600 dark:text-rose-400 text-[13.5px] font-semibold flex items-center gap-3 hover:bg-rose-100/80 transition-colors">
+                    <button type="button" onclick="deleteContactHistory(${cxJs(contact.id)})" class="w-full px-4 py-3 rounded-2xl bg-rose-50 dark:bg-rose-950/35 text-rose-600 dark:text-rose-400 text-[13.5px] font-semibold flex items-center gap-3 hover:bg-rose-100/80 transition-colors">
                         <svg class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16"/></svg>
                         Delete Contact History
                     </button>
@@ -1801,41 +1831,41 @@
                 <div class="px-3 pb-3 mb-1.5 border-b border-slate-100 dark:border-slate-800 flex items-center gap-3">
                     ${renderAvatarHTML(contact, 'w-10 h-10', 'text-[15px]')}
                     <div class="min-w-0">
-                        <div class="text-[15px] font-bold text-slate-900 dark:text-white truncate">${contact.name}</div>
-                        <div class="text-[12.5px] text-slate-500 dark:text-slate-400 tabular-nums">${contact.number}</div>
+                        <div class="text-[15px] font-bold text-slate-900 dark:text-white truncate">${cxH(contact.name)}</div>
+                        <div class="text-[12.5px] text-slate-500 dark:text-slate-400 tabular-nums">${cxH(contact.number)}</div>
                     </div>
                 </div>
                 <div class="space-y-0.5 text-[13.5px] font-medium">
-                    <button type="button" onclick="closeItemMenu(); initiateCallFlow('${contact.id}', true)" class="w-full px-3 py-2.5 rounded-xl flex items-center gap-3 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800">
+                    <button type="button" onclick="closeItemMenu(); initiateCallFlow(${cxJs(contact.id)}, true)" class="w-full px-3 py-2.5 rounded-xl flex items-center gap-3 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800">
                         <svg class="w-[18px] h-[18px] text-emerald-500" fill="currentColor" viewBox="0 0 24 24"><path d="M6.62 10.79a15.05 15.05 0 006.59 6.59l2.2-2.2a1 1 0 011.01-.24c1.12.37 2.33.57 3.58.57a1 1 0 011 1V20a1 1 0 01-1 1C10.61 21 3 13.39 3 4a1 1 0 011-1h3.5a1 1 0 011 1c0 1.25.2 2.46.57 3.58a1 1 0 01-.25 1.01l-2.2 2.2z"/></svg>
                         Call (Choose SIP / SIM)
                     </button>
-                    <button type="button" onclick="closeItemMenu(); showToast('Opening SMS to ${contact.name}')" class="w-full px-3 py-2.5 rounded-xl flex items-center gap-3 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800">
+                    <button type="button" onclick="closeItemMenu(); cxAct('sms', ${cxJs(contact.id)})" class="w-full px-3 py-2.5 rounded-xl flex items-center gap-3 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800">
                         <svg class="w-[18px] h-[18px] text-sky-500" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M7.5 8.25h9m-9 3H12m-9.75 1.51c0 1.6 1.123 2.994 2.707 3.227 1.129.166 2.27.293 3.423.379.35.026.67.21.865.501L12 21l2.755-4.133a1.14 1.14 0 01.865-.501 48.172 48.172 0 003.423-.379c1.584-.233 2.707-1.626 2.707-3.228V6.741c0-1.602-1.123-2.995-2.707-3.228A48.394 48.394 0 0012 3c-2.392 0-4.744.175-7.043.513C3.373 3.746 2.25 5.14 2.25 6.741v6.018z"/></svg>
                         Send SMS
                     </button>
-                    <button type="button" onclick="closeItemMenu(); openContactProfile('${contact.id}')" class="w-full px-3 py-2.5 rounded-xl flex items-center gap-3 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800">
+                    <button type="button" onclick="closeItemMenu(); openContactProfile(${cxJs(contact.id)})" class="w-full px-3 py-2.5 rounded-xl flex items-center gap-3 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800">
                         <svg class="w-[18px] h-[18px] text-indigo-500" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M15.75 6a3.75 3.75 0 11-7.5 0 3.75 3.75 0 017.5 0zM4.501 20.118a7.5 7.5 0 0114.998 0A17.933 17.933 0 0112 21.75c-2.676 0-5.216-.584-7.499-1.632z"/></svg>
                         View Profile
                     </button>
-                    <button type="button" onclick="closeItemMenu(); copyToClipboard('${contact.number}')" class="w-full px-3 py-2.5 rounded-xl flex items-center gap-3 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800">
+                    <button type="button" onclick="closeItemMenu(); copyToClipboard(${cxJs(contact.number)})" class="w-full px-3 py-2.5 rounded-xl flex items-center gap-3 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800">
                         <svg class="w-[18px] h-[18px] text-slate-500" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M8 16H6a2 2 0 01-2-2V6a2 2 0 012-2h8a2 2 0 012 2v2m-6 12h8a2 2 0 002-2v-8a2 2 0 00-2-2h-8a2 2 0 00-2 2v8a2 2 0 002 2z"/></svg>
                         Copy Number
                     </button>
-                    <button type="button" onclick="closeItemMenu(); openDialpadWithNumber('${contact.number}')" class="w-full px-3 py-2.5 rounded-xl flex items-center gap-3 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800">
+                    <button type="button" onclick="closeItemMenu(); openDialpadWithNumber(${cxJs(contact.number)})" class="w-full px-3 py-2.5 rounded-xl flex items-center gap-3 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800">
                         <svg class="w-[18px] h-[18px] text-slate-500" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M16.862 4.487l1.687-1.688a1.875 1.875 0 112.652 2.652L10.582 16.07a4.5 4.5 0 01-1.897 1.13L6 18l.8-2.685a4.5 4.5 0 011.13-1.897l8.932-8.931z"/></svg>
                         Edit Number Before Call
                     </button>
-                    <button type="button" onclick="closeItemMenu(); openContactProfile('${contact.id}', true)" class="w-full px-3 py-2.5 rounded-xl flex items-center gap-3 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800">
+                    <button type="button" onclick="closeItemMenu(); openContactProfile(${cxJs(contact.id)}, true)" class="w-full px-3 py-2.5 rounded-xl flex items-center gap-3 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800">
                         <svg class="w-[18px] h-[18px] text-slate-500" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M19 7.5v3m0 0v3m0-3h3m-3 0h-3m-2.25-4.125a3.375 3.375 0 11-6.75 0 3.375 3.375 0 016.75 0zM4 19.235v-.11a6.375 6.375 0 0112.75 0v.109A12.318 12.318 0 0110.374 21c-2.331 0-4.512-.645-6.374-1.766z"/></svg>
                         Add / Edit Contact
                     </button>
                     <div class="my-1 border-t border-slate-100 dark:border-slate-800"></div>
-                    <button type="button" onclick="closeItemMenu(); toggleBlockContact('${contact.id}')" class="w-full px-3 py-2.5 rounded-xl flex items-center gap-3 text-rose-600 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/40">
+                    <button type="button" onclick="closeItemMenu(); toggleBlockContact(${cxJs(contact.id)})" class="w-full px-3 py-2.5 rounded-xl flex items-center gap-3 text-rose-600 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/40">
                         <svg class="w-[18px] h-[18px]" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M18.364 18.364A9 9 0 005.636 5.636m12.728 12.728A9 9 0 015.636 5.636m12.728 12.728L5.636 5.636"/></svg>
                         ${contact.blocked ? 'Unblock Number' : 'Block / Spam'}
                     </button>
-                    <button type="button" onclick="closeItemMenu(); deleteCallLog(${log.id})" class="w-full px-3 py-2.5 rounded-xl flex items-center gap-3 text-rose-600 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/40">
+                    <button type="button" onclick="closeItemMenu(); deleteCallLog(${Number(log.id) || 0})" class="w-full px-3 py-2.5 rounded-xl flex items-center gap-3 text-rose-600 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/40">
                         <svg class="w-[18px] h-[18px]" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16"/></svg>
                         Delete from Call Log
                     </button>
@@ -2168,6 +2198,11 @@
             }
             set('route-sim1-btn', s1);
             set('route-sim2-btn', s2);
+            /* route labels in the rows and the profile read these two */
+            var changed = window.__cxSim1Op !== (s1 || '') || window.__cxSim2Op !== (s2 || '');
+            window.__cxSim1Op = s1 || '';
+            window.__cxSim2Op = s2 || '';
+            if (changed) { try { renderCallLogs(); } catch (e) { } }
         };
         window.CX_setAccent = function (hex) {
             if (!hex) { return; }
@@ -2237,23 +2272,28 @@
             if (!batch) return;
             lastDeletedLog = batch;
             renderCallLogs();
-            pendingDelete = batch.items.slice();
+            /* each delete owns its own list and timer: two quick deletes no longer cancel each other */
+            var mine = batch.items.slice();
+            var settled = false;
             var commit = function () {
-                if (!pendingDelete.length) return;
-                pendingDelete.forEach(function (r) {
-                    try { NB.deleteCall(String(r.item.number || ''), Number(r.item.ts || 0)); } catch (e) { }
+                if (settled) return;
+                settled = true;
+                mine.forEach(function (r) {
+                    try { NB.deleteCall(String(r.item.number || ''), String(r.item.ts || 0)); } catch (e) { }
                 });
-                pendingDelete = [];
             };
             var timer = setTimeout(commit, 4300);
             showToast('Call log deleted', function () {
+                if (settled) return;
+                settled = true;
                 clearTimeout(timer);
-                if (pendingDelete.length) {
-                    pendingDelete.forEach(function (r) { callLogs.splice(r.index, 0, r.item); });
-                    pendingDelete = [];
-                    lastDeletedLog = null;
-                    renderCallLogs();
-                }
+                mine.forEach(function (r) {
+                    /* a data push may already have rebuilt the list: never insert the same call twice */
+                    var dup = callLogs.some(function (l) { return String(l.ts) === String(r.item.ts) && String(l.number) === String(r.item.number); });
+                    if (!dup) callLogs.splice(Math.min(r.index, callLogs.length), 0, r.item);
+                });
+                lastDeletedLog = null;
+                renderCallLogs();
             });
         };
 
@@ -2275,7 +2315,7 @@
         window.showToast = function (message, undoCallback) {
             var msg = String(message || '');
             if (msg.indexOf('Opening SMS to ') === 0) {
-                var c = contactByName(msg.substring(16)) || profileContact();
+                var c = contactByName(msg.substring(15)) || profileContact();
                 if (c) { try { NB.sms(String(c.number)); } catch (e) { } return; }
             }
             if (msg.indexOf('Opening WhatsApp for ') === 0) {
@@ -2327,6 +2367,7 @@
             }
             var editBtn = e.target && e.target.closest ? e.target.closest('#profile-edit-toggle-btn') : null;
             if (editBtn) {
+                e.stopPropagation(); e.preventDefault();
                 var pc = profileContact();
                 if (pc) { try { NB.openApp('contact', String(pc.number || ''), String(pc.name || '')); } catch (err) { } }
                 return;
@@ -2391,7 +2432,7 @@
         function cxResultRow(contact, subLine, rightText, extraHtml) {
             var name = contact.name || contact.number || '';
             return '<div class="flex items-center justify-between gap-2.5 px-4 py-3 bg-white dark:bg-[#0B1120]">' +
-                '<button type="button" onclick="openContactProfile(\'' + cxEsc(contact.id) + '\')" class="flex items-center gap-3.5 min-w-0 flex-1 text-left focus:outline-none">' +
+                '<button type="button" onclick="openContactProfile(' + cxJs(contact.id) + ')" class="flex items-center gap-3.5 min-w-0 flex-1 text-left focus:outline-none">' +
                     renderAvatarHTML(contact, 'w-11 h-11', 'text-[16px]') +
                     '<span class="min-w-0 flex-1">' +
                         '<span class="block text-[14.5px] font-semibold text-slate-900 dark:text-slate-100 truncate">' + cxEsc(name) + '</span>' +
@@ -2400,7 +2441,7 @@
                     '</span>' +
                 '</button>' +
                 (rightText ? '<span class="text-[11.5px] font-medium text-slate-400 dark:text-slate-500 tabular-nums flex-shrink-0">' + cxEsc(rightText) + '</span>' : '') +
-                '<button type="button" onclick="initiateCallFlow(\'' + cxEsc(contact.id) + '\', false)" aria-label="Call" class="w-9 h-9 rounded-full flex items-center justify-center text-[#2563EB] dark:text-blue-400 hover:bg-blue-50 dark:hover:bg-blue-950/50 active:scale-90 transition-all flex-shrink-0">' +
+                '<button type="button" onclick="initiateCallFlow(' + cxJs(contact.id) + ', false)" aria-label="Call" class="w-9 h-9 rounded-full flex items-center justify-center text-[#2563EB] dark:text-blue-400 hover:bg-blue-50 dark:hover:bg-blue-950/50 active:scale-90 transition-all flex-shrink-0">' +
                     cxPhoneSvg('w-[18px] h-[18px]') +
                 '</button>' +
             '</div>';
@@ -2747,10 +2788,30 @@
                 });
             }
 
+            /* hold 0 for "+" (the key shows a "+" sub-label, as on every dialer) */
+            var plusTimer = 0, plusFired = false;
+            function plusStart(ev) {
+                var b = ev.target && ev.target.closest ? ev.target.closest('.cx-key') : null;
+                if (!b || b.getAttribute('data-digit') !== '0') return;
+                plusFired = false;
+                clearTimeout(plusTimer);
+                plusTimer = setTimeout(function () {
+                    plusFired = true;
+                    setValue(input.value + '+');
+                    try { if (navigator.vibrate) navigator.vibrate(15); } catch (e) { }
+                }, 450);
+            }
+            function plusStop() { clearTimeout(plusTimer); }
+            grid.addEventListener('touchstart', plusStart, { passive: true });
+            grid.addEventListener('mousedown', plusStart);
+            ['touchend', 'touchmove', 'touchcancel', 'mouseup', 'mouseleave'].forEach(function (n) { grid.addEventListener(n, plusStop, { passive: true }); });
+            grid.addEventListener('contextmenu', function (ev) { ev.preventDefault(); });
+
             grid.addEventListener('click', function (ev) {
                 var btn = ev.target && ev.target.closest ? ev.target.closest('.cx-key') : null;
                 if (!btn) return;
                 ev.preventDefault();
+                if (plusFired && btn.getAttribute('data-digit') === '0') { plusFired = false; return; }
                 setValue(input.value + btn.getAttribute('data-digit'));
             });
 

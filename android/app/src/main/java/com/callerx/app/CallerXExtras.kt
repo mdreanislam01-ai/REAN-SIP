@@ -190,6 +190,15 @@ object ReminderStore {
         }
     }
 
+    /** Alarms are wiped by a reboot / app update: schedule every saved reminder again. */
+    fun rearmAll(context: Context) {
+        val am = context.getSystemService(AlarmManager::class.java) ?: return
+        val now = System.currentTimeMillis()
+        all(context).filter { it.triggerAtMs > now }.forEach { r ->
+            try { am.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, r.triggerAtMs, pendingIntent(context, r)) } catch (_: Throwable) { }
+        }
+    }
+
     private fun pendingIntent(context: Context, r: CallReminder): PendingIntent {
         val intent = Intent(context, CallerXReminderReceiver::class.java).apply {
             putExtra("id", r.id)
@@ -1210,7 +1219,7 @@ object SipPortalStore {
             SipPortalConfig(
                 portalUrl = o.optString("portalUrl"),
                 portalUser = o.optString("portalUser"),
-                portalPass = o.optString("portalPass"),
+                portalPass = SecretBox.decrypt(o.optString("portalPass")),
                 balanceApiUrl = o.optString("balanceApiUrl"),
                 currencyHint = o.optString("currencyHint")
             )
@@ -1222,7 +1231,7 @@ object SipPortalStore {
         val o = JSONObject().apply {
             put("portalUrl", normalizePortalUrl(cfg.portalUrl))
             put("portalUser", cfg.portalUser.trim())
-            put("portalPass", cfg.portalPass)
+            put("portalPass", SecretBox.encrypt(cfg.portalPass))
             put("balanceApiUrl", cfg.balanceApiUrl.trim())
             put("currencyHint", cfg.currencyHint.trim())
         }

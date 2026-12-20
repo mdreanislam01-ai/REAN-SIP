@@ -39,6 +39,7 @@ jobs:
           node scripts/test-callerx-home.js
       - name: Unit tests
         run: |
+          set -o pipefail
           gradle --no-daemon :app:testDebugUnitTest --console=plain 2>&1 | tee test.log
           tail -n 15 test.log
       - name: Build debug APK
@@ -86,6 +87,7 @@ jobs:
           cd android/app/build/outputs/apk/release
           if [ -f app-universal-release.apk ]; then cp app-universal-release.apk "CallerX-v${VER}.apk"; fi
           if [ -f app-arm64-v8a-release.apk ]; then cp app-arm64-v8a-release.apk "CallerX-v${VER}-arm64-v8a.apk"; fi
+          for f in CallerX-v*.apk; do sha256sum "$f" | cut -d' ' -f1 > "$f.sha256"; done
           ls -l
           if [ -f "CallerX-v${VER}.apk" ]; then
             "${ANDROID_HOME:-/usr/local/lib/android/sdk}/build-tools/35.0.0/apksigner" verify --print-certs "CallerX-v${VER}.apk" | head -n 12
@@ -96,6 +98,7 @@ jobs:
           name: CallerX-apk
           path: |
             android/app/build/outputs/apk/release/CallerX-v*.apk
+            android/app/build/outputs/apk/release/CallerX-v*.apk.sha256
           if-no-files-found: error
 
       # ---- Signed release APK + Play-ready AAB ----
@@ -129,13 +132,39 @@ jobs:
             android/app/build/outputs/bundle/release/*.aab
           if-no-files-found: ignore
       - name: Publish installable APK download
+        if: github.ref == 'refs/heads/main'
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: callerx-v1.5.109
-          name: CallerX Android APK v1.5.109
+          tag_name: callerx-v1.5.110
+          name: CallerX Android APK v1.5.110
           target_commitish: ${{ github.sha }}
           body: |
             Installable CallerX Android APK.
+
+            v1.5.110 — "ringing but nothing arrives" fixed, crashes on older phones fixed, safer and faster:
+            - Callers who rang while another call was ringing were never shown after the first call ended
+              (the caller kept hearing ringing, nothing happened here). The next waiting caller now rings at once.
+            - A waiting caller hanging up no longer resets the live call (timer, audio, notification, locks).
+            - The first time a SIP account is active, CallerX asks once to be exempt from battery optimisation —
+              a sleeping phone was the other reason SIP calls rang at the caller but not here. The Settings →
+              Power button now really opens that dialog (the permission was missing from the manifest).
+            - Keep-alive service no longer crashes on Android 6-7 and on Android 15 after a reboot;
+              the SIP line comes online after every reboot / update.
+            - Bluetooth / wired / USB audio route no longer crashes on Android 6-11; engine starts on Android 6.
+            - Security: contact names and numbers can no longer run code in the Calls page; the page cannot be
+              navigated away; SIP and portal passwords are stored encrypted (Android Keystore); backups placed in
+              Downloads carry no passwords unless a backup password is set; in-app updates are also checked
+              against the SHA-256 published with the release; the update installer only accepts files CallerX
+              downloaded itself. The signing key is unchanged, so updating in place keeps working.
+            - Blocked-number wildcards (+88017*, 017*) match again; Unblock removes numbers saved in any format;
+              the call screener no longer blocks your own outgoing calls.
+            - Settings: codec priority applies at once, TLS uses port 5061, ICE default matches the engine,
+              the second-call and forwarding fields accept SIP addresses, call-forwarding "*" and "#" codes dial,
+              low-balance limit saves as you type, auto-answer works while the phone is silent, reminders survive
+              a reboot, long / Bangla auto-reply SMS are sent, PIN lock covers the whole screen and locks again.
+            - Call log: Delete always hits the row you chose, two quick deletes both work, private numbers are no
+              longer shown as your first contact, hold 0 types "+", rejected calls show as missed.
+            - Smoother: contact lookups, SIM queries and installer copying moved off the call screen / UI thread.
 
             v1.5.109 — call audio, part 2: the earpiece works again, Bluetooth connects by itself:
             - v1.5.108 named the SIP engine's own "Earpiece" card for automatic calls. On this phone
@@ -1341,4 +1370,5 @@ jobs:
               that only appears when there is a number to delete.
           files: |
             android/app/build/outputs/apk/release/CallerX-v*.apk
+            android/app/build/outputs/apk/release/CallerX-v*.apk.sha256
           overwrite_files: true

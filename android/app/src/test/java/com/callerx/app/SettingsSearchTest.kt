@@ -79,7 +79,7 @@ class SettingsSearchTest {
     fun englishWordsFindTheirRow() {
         assertTrue("ring must find the ringtone row", match(entries, "ring").any { it.titleEn.contains("Ringtone") })
         assertTrue("ring must also find the louder ringtone row", match(entries, "ring").any { it.titleEn.contains("Louder") })
-        assertTrue("sip must find the SIP account row", match(entries, "sip").any { it.titleEn == "SIP account" })
+        assertTrue("sip must find the SIP account row", match(entries, "sip").any { it.titleEn.startsWith("SIP account") })
         assertTrue("tls must find the encrypted transport row", match(entries, "tls").any { it.titleEn.contains("TLS") })
         assertTrue("block must find a blocked-number row", match(entries, "block").any { it.titleEn.contains("Block") })
     }

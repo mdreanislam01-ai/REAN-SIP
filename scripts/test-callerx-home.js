@@ -283,6 +283,68 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
     win.close();
   }
 
+  /* ---------- 5. contact data from the phone can never become markup or script ---------- */
+  {
+    const seen = [];
+    const rec = (n) => (...a) => seen.push([n, ...a]);
+    const { win, errors } = boot({
+      ready() {}, balance() {}, copy() {}, dialer() {}, sip() {}, favorites() {}, analytics() {}, theme() {},
+      pasteNumber() { return ''; }, chooseLine: rec('chooseLine'), callRoute: rec('callRoute'),
+      sms: rec('sms'), openApp: rec('openApp'), block: rec('block'), deleteCall: rec('deleteCall'), deleteHistory: rec('deleteHistory')
+    });
+    await sleep(250);
+    const evil = '<img src=x onerror="window.__pwn=1">';
+    const quote = "');window.__pwn=2;//";
+    const contacts = [
+      { id: 'a1', name: evil, number: '01711111111', initial: 'E', bg: 'bg-slate-200', text: 'text-slate-700', blocked: false, frequent: true },
+      { id: quote, name: quote, number: '01722222222', initial: 'Q', bg: 'bg-slate-200', text: 'text-slate-700', blocked: false, frequent: false },
+      { id: '01733333333', name: 'Real Alice', number: '01733333333', initial: 'R', bg: 'bg-slate-200', text: 'text-slate-700', blocked: false, frequent: false }
+    ];
+    const calls = [
+      { id: 1, contactId: 'a1', group: 'TODAY', direction: 'received', route: 'SIM 1', time: '1:00 PM', duration: '5s', number: '01711111111', ts: 1700000000001 },
+      { id: 2, contactId: quote, group: 'TODAY', direction: 'missed', route: 'SIM 1', time: '2:00 PM', duration: '', number: '01722222222', ts: 1700000000002 },
+      { id: 3, contactId: '', group: 'TODAY', direction: 'received', route: 'SIM 1', time: '3:00 PM', duration: '', number: '', ts: 1700000000003 }
+    ];
+    win.CX_setData(JSON.stringify(contacts), JSON.stringify(calls), JSON.stringify(['TODAY']));
+    await sleep(120);
+    const doc = win.document;
+    check('a hostile contact name is shown as text, not injected as markup', () => {
+      expect(doc.querySelectorAll('img[src="x"]').length === 0, 'an <img> from a contact name was injected');
+      expect(!win.__pwn, 'script from a contact name ran');
+    });
+    check('a call-log row without a number is not shown as the first contact', () => {
+      const row = doc.querySelector('.swipe-row-wrapper[data-contact-id=""]');
+      expect(!!row, 'the private-number row did not render');
+      expect(row.textContent.indexOf('Unknown') !== -1, 'private caller row shows: ' + row.textContent.replace(/\s+/g, ' ').trim().slice(0, 80));
+      expect(row.textContent.indexOf('<img') === -1, 'markup leaked into the row');
+    });
+    /* click every button that carries an inline handler: none of them may execute injected code */
+    Array.from(doc.querySelectorAll('[onclick]')).forEach((el) => { try { el.click(); } catch (e) { /* page errors are fine here */ } });
+    await sleep(60);
+    check('inline handlers built from contact data cannot run injected code', () => expect(!win.__pwn, 'injected code ran: ' + win.__pwn));
+    win.close();
+  }
+
+  /* ---------- 6. hold 0 types "+" ---------- */
+  {
+    const { win } = boot({
+      ready() {}, balance() {}, copy() {}, sms() {}, dialer() {}, sip() {}, favorites() {}, analytics() {}, theme() {},
+      openApp() {}, block() {}, deleteCall() {}, deleteHistory() {}, pasteNumber() { return ''; }, callRoute() {}, chooseLine() {}
+    });
+    await sleep(250);
+    const doc = win.document;
+    const zero = doc.querySelector('.cx-key[data-digit="0"]');
+    const input = doc.getElementById('cx-key-input');
+    zero.dispatchEvent(new win.Event('touchstart', { bubbles: true }));
+    await sleep(600);
+    zero.dispatchEvent(new win.Event('touchend', { bubbles: true }));
+    zero.click();
+    check('holding the 0 key types a plus sign and not a zero', () => expect(input && input.value === '+', 'value was ' + (input && input.value)));
+    zero.click();
+    check('a normal tap on 0 still types a zero', () => expect(input.value === '+0', 'value was ' + input.value));
+    win.close();
+  }
+
   let failed = 0;
   for (const [ok, name] of results) {
     console.log(`${ok ? 'ok  ' : 'FAIL'}  ${name}`);

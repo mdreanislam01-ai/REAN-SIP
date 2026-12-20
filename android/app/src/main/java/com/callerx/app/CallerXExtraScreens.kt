@@ -1222,7 +1222,7 @@ fun SipLogViewerScreen(onBack: () -> Unit) {
         SipEngine.setVerboseLogging(true)
         onDispose { SipEngine.setVerboseLogging(false) }
     }
-    val visible = remember(logs.size, filter) {
+    val visible = remember(logs.size, logs.firstOrNull()?.ts, filter) {
         when (filter) {
             "SIP" -> logs.filter { it.domain.contains("sip", true) || it.message.contains("REGISTER", true) || it.message.contains("INVITE", true) || it.message.contains("belle-sip", true) }
             "Errors" -> logs.filter { it.level.equals("Error", true) || it.level.equals("Warning", true) }

@@ -35,6 +35,21 @@ class NumberRulesTest {
     }
 
     @Test
+    fun blockedWildcards_internationalAndLocalHeads() {
+        // "+88017*", "88017*" and "017*" are the same prefix in every written form of the number
+        assertTrue(blockedEntryMatches("+88017*", "+8801799999999"))
+        assertTrue(blockedEntryMatches("88017*", "01799999999"))
+        assertTrue(blockedEntryMatches("017*", "+8801799999999"))
+        assertFalse(blockedEntryMatches("017*", "01812345678"))
+        // a foreign "+1*" rule must not swallow every Bangladeshi 01… number
+        assertFalse(blockedEntryMatches("+1*", "01712345678"))
+        assertTrue(blockedEntryMatches("+1*", "+12025550123"))
+        // suffix rule
+        assertTrue(blockedEntryMatches("*5678", "01712345678"))
+        assertFalse(blockedEntryMatches("*5679", "01712345678"))
+    }
+
+    @Test
     fun resolveSmartRoute_matchesPrefixesRangesAndSip() {
         val rules = listOf(
             RoutingRule("1", "100-199", "SIP"),
