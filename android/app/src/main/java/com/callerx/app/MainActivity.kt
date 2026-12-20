@@ -528,15 +528,26 @@ private fun matchesQuery(name: String, number: String, rawQuery: String): Boolea
 }
 
 /* ---------- SIP accounts + blocked numbers: shared by Activity, engine and boot receiver ---------- */
+/* Parsed once per change: this is called for every visible call row (account labels), and each password
+   is a Keystore decryption, which must not repeat on every recomposition. SharedPreferences hands back the
+   same String instance until the value changes. */
+@Volatile private var sipAccountsRawCache: String? = null
+@Volatile private var sipAccountsCache: List<SipAccount> = emptyList()
+
 internal fun loadSipAccounts(context: Context): List<SipAccount> {
     return try {
-        val arr = JSONArray(context.getSharedPreferences("callerx", Context.MODE_PRIVATE).getString("sip_accounts", "[]") ?: "[]")
-        (0 until arr.length()).map { i ->
+        val raw = context.getSharedPreferences("callerx", Context.MODE_PRIVATE).getString("sip_accounts", "[]") ?: "[]"
+        if (raw === sipAccountsRawCache) return sipAccountsCache
+        val arr = JSONArray(raw)
+        val parsed = (0 until arr.length()).map { i ->
             val o = arr.getJSONObject(i)
             SipAccount(o.optString("name"), o.optString("user"), SecretBox.decrypt(o.optString("pass")), o.optString("domain"),
                 o.optString("port", "5060"), o.optString("transport", "UDP"), o.optString("proxy"), o.optString("displayName"),
                 o.optBoolean("autoBoot", true), o.optBoolean("enabled", true), o.optBoolean("default", false))
         }
+        sipAccountsCache = parsed
+        sipAccountsRawCache = raw
+        parsed
     } catch (_: Exception) { emptyList() }
 }
 
