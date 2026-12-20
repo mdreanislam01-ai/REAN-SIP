@@ -361,6 +361,15 @@ class CallerXInCallService : InCallService() {
         } catch (_: Throwable) { }
     }
 
+    /** Volume / power key: silence the ringer (we ring ourselves because of IN_CALL_SERVICE_RINGING). */
+    override fun onSilenceRinger() {
+        try { super.onSilenceRinger() } catch (_: Throwable) { }
+        CallerXRingtone.stop(ringTone)
+        ringTone = null
+        try { ringingVibrator?.cancel() } catch (_: Throwable) { }
+        ringingVibrator = null
+    }
+
     private fun stopRinging() {
         CallerXRingtone.stop(ringTone)
         ringTone = null
@@ -435,7 +444,8 @@ class CallerXInCallService : InCallService() {
                 Call.STATE_RINGING -> "Incoming cellular call"
                 Call.STATE_CONNECTING, Call.STATE_DIALING -> "Calling…"
                 Call.STATE_ACTIVE -> "Connected"
-                Call.STATE_DISCONNECTED -> "Call ended"
+                Call.STATE_HOLDING -> "On hold"
+                Call.STATE_DISCONNECTING, Call.STATE_DISCONNECTED -> "Call ended"
                 else -> "Connecting…"
             }
             /* v1.5.92: mirror the cellular call into the Activity fields the ongoing-call

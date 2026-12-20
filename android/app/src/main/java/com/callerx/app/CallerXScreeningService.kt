@@ -15,6 +15,11 @@ class CallerXScreeningService : CallScreeningService() {
         val response = CallResponse.Builder()
         try {
             val prefs = getSharedPreferences("callerx", MODE_PRIVATE)
+            /* Outgoing calls are screened too on Android 10+: never block the user's own dial-out. */
+            if (android.os.Build.VERSION.SDK_INT >= 29 && callDetails.callDirection != Call.Details.DIRECTION_INCOMING) {
+                respondToCall(callDetails, response.build())
+                return
+            }
             val enabled = prefs.getBoolean("setting:screening", true)
             val number = callDetails.handle?.schemeSpecificPart.orEmpty()
             if (!enabled || number.isBlank()) {

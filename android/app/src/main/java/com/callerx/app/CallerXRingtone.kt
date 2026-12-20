@@ -41,6 +41,7 @@ internal object CallerXRingtone {
                 .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
                 .build()
             if (Build.VERSION.SDK_INT >= 28) ringtone.isLooping = true
+            else startSoftLoop(ringtone)
             /* Settings -> Audio: ringtone volume. Same level for SIP and SIM. */
             val louder = prefs(context).getBoolean("setting:ringLouder", false)
             try { ringtone.volume = if (louder) 1f else 0.6f } catch (_: Throwable) { }
@@ -51,7 +52,26 @@ internal object CallerXRingtone {
         }
     }
 
+    /* Ringtone.isLooping needs Android 9: older phones rang once and went quiet, so play it again until stopped. */
+    private val loopHandler = android.os.Handler(android.os.Looper.getMainLooper())
+    private val loopers = java.util.WeakHashMap<Ringtone, Runnable>()
+
+    private fun startSoftLoop(ringtone: Ringtone) {
+        val r = object : Runnable {
+            override fun run() {
+                try { if (!ringtone.isPlaying) ringtone.play() } catch (_: Throwable) { }
+                loopHandler.postDelayed(this, 700L)
+            }
+        }
+        synchronized(loopers) { loopers[ringtone] = r }
+        loopHandler.postDelayed(r, 1500L)
+    }
+
     fun stop(ringtone: Ringtone?) {
+        if (ringtone != null) {
+            val r = synchronized(loopers) { loopers.remove(ringtone) }
+            if (r != null) loopHandler.removeCallbacks(r)
+        }
         try { ringtone?.stop() } catch (_: Throwable) { }
     }
 

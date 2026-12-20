@@ -190,6 +190,15 @@ object ReminderStore {
         }
     }
 
+    /** Alarms are wiped by a reboot / app update: schedule every saved reminder again. */
+    fun rearmAll(context: Context) {
+        val am = context.getSystemService(AlarmManager::class.java) ?: return
+        val now = System.currentTimeMillis()
+        all(context).filter { it.triggerAtMs > now }.forEach { r ->
+            try { am.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, r.triggerAtMs, pendingIntent(context, r)) } catch (_: Throwable) { }
+        }
+    }
+
     private fun pendingIntent(context: Context, r: CallReminder): PendingIntent {
         val intent = Intent(context, CallerXReminderReceiver::class.java).apply {
             putExtra("id", r.id)

@@ -258,9 +258,36 @@ object UpdateChecker {
 
     private fun ByteArray.toHex(): String = joinToString("") { "%02x".format(it) }
 
+    /** SHA-256 published next to the APK by the release workflow, or null for older releases that have none. */
+    private fun publishedSha256(info: UpdateInfo): String? {
+        var conn: HttpURLConnection? = null
+        return try {
+            conn = http(info.apkUrl + ".sha256", 10000)
+            if (conn.responseCode != 200) return null
+            val text = conn.inputStream.bufferedReader().use { it.readText() }.trim()
+            Regex("(?i)\\b[0-9a-f]{64}\\b").find(text)?.value?.lowercase()
+        } catch (_: Exception) { null } finally {
+            try { conn?.disconnect() } catch (_: Exception) { }
+        }
+    }
+
+    private fun fileSha256(f: File): String {
+        val md = MessageDigest.getInstance("SHA-256")
+        f.inputStream().use { input ->
+            val buf = ByteArray(64 * 1024)
+            while (true) { val n = input.read(buf); if (n <= 0) break; md.update(buf, 0, n) }
+        }
+        return md.digest().toHex()
+    }
+
     /** Rejects anything that is not our own package, not newer, or signed with another key. */
     fun verify(context: Context, apk: File, info: UpdateInfo): String? {
         if (!apk.exists() || apk.length() < 1024 * 1024) return "The downloaded file looks incomplete."
+        val expected = publishedSha256(info)
+        if (expected != null && !fileSha256(apk).equals(expected, ignoreCase = true)) {
+            try { apk.delete() } catch (_: Exception) { }
+            return "The downloaded file does not match the checksum published with the release, so it was deleted. Try again."
+        }
         val archive = try {
             context.packageManager.getPackageArchiveInfo(apk.absolutePath, 0)
         } catch (_: Exception) { null } ?: return "The downloaded file is not a valid APK."
@@ -292,6 +319,8 @@ object UpdateChecker {
      * only one that reliably shows the system installer on 14/15/16. Returns false when the
      * session could not be created (the caller then falls back to the classic intent).
      */
+    @Volatile private var sessionToAbandon = -1
+
     fun installViaSession(context: Context, apk: File): Boolean {
         return try {
             val pm = context.packageManager
@@ -301,6 +330,7 @@ object UpdateChecker {
                 try { setInstallLocation(PackageInfo.INSTALL_LOCATION_AUTO) } catch (_: Exception) { }
             }
             val sessionId = installer.createSession(params)
+            sessionToAbandon = sessionId
             installer.openSession(sessionId).use { session ->
                 apk.inputStream().use { input ->
                     session.openWrite("callerx.apk", 0, apk.length()).use { out ->
@@ -315,8 +345,11 @@ object UpdateChecker {
                 val pending = PendingIntent.getBroadcast(context, sessionId, callback, flags)
                 session.commit(pending.intentSender)
             }
+            sessionToAbandon = -1
             true
         } catch (e: Exception) {
+            try { if (sessionToAbandon >= 0) context.packageManager.packageInstaller.abandonSession(sessionToAbandon) } catch (_: Exception) { }
+            sessionToAbandon = -1
             UpdateInstallState.lastStatus = "session: ${e.message ?: "failed"}"
             false
         }

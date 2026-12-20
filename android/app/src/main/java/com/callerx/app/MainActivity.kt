@@ -238,7 +238,7 @@ private fun loadCallLog(context: Context): List<Person> {
     context.contentResolver.query(CallLog.Calls.CONTENT_URI, arrayOf(CallLog.Calls.CACHED_NAME, CallLog.Calls.NUMBER, CallLog.Calls.DATE, CallLog.Calls.TYPE, CallLog.Calls.PHONE_ACCOUNT_ID, CallLog.Calls.DURATION), null, null, CallLog.Calls.DATE + " DESC")?.use { c ->
         while (c.moveToNext()) {
             val name = c.getString(0).orEmpty(); val number = c.getString(1).orEmpty(); val date = c.getLong(2); val accountId = c.getString(4).orEmpty(); val dur = c.getLong(5)
-            val source = subSlots[accountId]?.let { "SIM $it" } ?: if (accountId.isNotBlank() && accountId.toIntOrNull() == null) "SIP" else "SIM 1"
+            val source = subSlots[accountId]?.let { "SIM $it" } ?: if (accountId.isNotBlank() && !accountId.all { it.isDigit() }) "SIP" else "SIM 1"
             result.add(Person(name.ifBlank { number }, number, name.firstOrNull()?.toString() ?: "?", time = callLogTime(context, date), callType = c.getInt(3), source = source, dur = dur, ts = date))
         }
     }
@@ -255,7 +255,7 @@ private fun loadSms(context: Context): List<Pair<String,String>> {
     if (ContextCompat.checkSelfPermission(context, Manifest.permission.READ_SMS) != PackageManager.PERMISSION_GRANTED) return emptyList()
     val rows = mutableListOf<Pair<String,String>>()
     try {
-        context.contentResolver.query(Telephony.Sms.Inbox.CONTENT_URI, arrayOf(Telephony.Sms.ADDRESS, Telephony.Sms.BODY), null, null, Telephony.Sms.DATE + " DESC")?.use { c -> while (c.moveToNext()) rows.add((c.getString(0).orEmpty()) to c.getString(1).orEmpty()) }
+        context.contentResolver.query(Telephony.Sms.Inbox.CONTENT_URI, arrayOf(Telephony.Sms.ADDRESS, Telephony.Sms.BODY), null, null, Telephony.Sms.DATE + " DESC")?.use { c -> while (c.moveToNext() && rows.size < 1500) rows.add((c.getString(0).orEmpty()) to c.getString(1).orEmpty()) }
     } catch (_: SecurityException) { }
     return rows
 }
@@ -633,11 +633,15 @@ internal fun blockedEntryMatches(rule: String, number: String): Boolean {
     if (entry.isEmpty()) return false
     return try {
         if (entry.contains('*')) {
-            val regex = StringBuilder("^")
-            for (ch in entry) { if (ch == '*') regex.append(".*") else if (ch.isDigit() || ch == '+') regex.append(ch) }
-            regex.append("$")
-            val rx = Regex(regex.toString())
-            rx.matches(norm) || (canon.isNotEmpty() && rx.matches(canon))
+            /* "+88017*", "88017*" and "017*" all mean the same prefix: compare on the canonical form
+               (the old regex copied a leading '+' into the pattern, where it is a quantifier). */
+            val parts = entry.split('*')
+            val headRaw = parts.first()
+            val headCanon = canonicalDigits(headRaw)
+            val tail = digitsOnly(parts.last())
+            val headOk = headRaw.isBlank() || (headCanon.isNotEmpty() && canon.startsWith(headCanon))
+            val tailOk = tail.isEmpty() || digitsOnly(norm).endsWith(tail)
+            (headRaw.isNotBlank() || tail.isNotEmpty()) && headOk && tailOk
         } else {
             val digits = entry.filter { it.isDigit() }
             digits.isNotEmpty() && (norm.endsWith(digits) || norm == entry || (canon.isNotEmpty() && canon == canonicalDigits(entry)))
@@ -679,6 +683,8 @@ class CallNotificationReceiver : BroadcastReceiver() {
    without the user having to open CallerX first. */
 class SipBootReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
+        /* alarms do not survive a reboot or an app update: set the callback reminders again */
+        try { ReminderStore.rearmAll(context) } catch (_: Throwable) { }
         try {
             if (loadSipAccounts(context).none { it.enabled }) return
             val i = Intent(context, SipKeepAliveService::class.java)
@@ -1153,8 +1159,8 @@ object SipEngine {
                                     /* A blocked caller and a silenced phone stay silent here too. */
                                     val silent = smartCtx?.getSystemService(android.media.AudioManager::class.java)
                                         ?.ringerMode == android.media.AudioManager.RINGER_MODE_SILENT
-                                    if (smartCtx != null && !silent && !isBlockedNumber(smartCtx, remoteNumber)) {
-                                        VoiceAnnounce.announce(smartCtx, remoteName, remoteNumber)
+                                    if (smartCtx != null && !isBlockedNumber(smartCtx, remoteNumber)) {
+                                        if (!silent) VoiceAnnounce.announce(smartCtx, remoteName, remoteNumber)
                                         if (!waiting && AutoAnswer.matches(smartCtx, remoteNumber)) {
                                             mainHandler.postDelayed({
                                                 try {
@@ -3009,6 +3015,7 @@ object SipEngine {
                 "capture=1",
                 ""
             ).toMutableList()
+            codecOrderInEngine = SipCodecConfig.order(ctx).joinToString(",")
             SipCodecConfig.order(ctx).forEachIndexed { idx, mime ->
                 val rate = if (mime == "opus") "16000" else "8000"
                 lines += listOf("[audio_codec_$idx]", "mime=$mime", "rate=$rate", "channels=1", "enabled=1", "")
@@ -3036,6 +3043,8 @@ object SipEngine {
         }
     }
 
+    @Volatile private var codecOrderInEngine = ""
+
     fun applyCodecSettings() {
         val c = core ?: return
         val ctx = appContext ?: return
@@ -3050,12 +3059,13 @@ object SipEngine {
                     try { pt.normalBitrate = if (lowBw) 16 else 32 } catch (_: Exception) { }
                 }
             }
-            /* Settings → Codec priority: the saved order is applied now, not only after a restart. */
-            try {
-                val all = c.audioPayloadTypes.toList()
-                val sorted = all.sortedBy { pt -> wanted.indexOfFirst { it.equals(pt.mimeType, true) }.let { if (it < 0) wanted.size else it } }
-                if (sorted.map { it.mimeType } != all.map { it.mimeType }) c.audioPayloadTypes = sorted.toTypedArray()
-            } catch (_: Throwable) { }
+            /* Settings → Codec priority: liblinphone only reads the order when the engine is created,
+               so a changed order rebuilds the engine (never during a call) instead of waiting for a restart. */
+            val orderKey = wanted.joinToString(",")
+            if (codecOrderInEngine.isNotEmpty() && codecOrderInEngine != orderKey && !callActive) {
+                codecOrderInEngine = orderKey
+                mainHandler.postDelayed({ if (!callActive) hardResetCore() }, 400L)
+            }
             c.isVideoCaptureEnabled = true
             c.isVideoDisplayEnabled = true
             applyVoiceProfile()
@@ -5477,6 +5487,8 @@ class MainActivity : FragmentActivity() {
     }
 
     var resumeTick by mutableIntStateOf(0)
+    /** bumped only when the Activity returns to the foreground (not by ordinary data refreshes) */
+    var foregroundTick by mutableIntStateOf(0)
     var accountsTick by mutableIntStateOf(0)
     private var pendingCellNumber = ""
     private var pendingCellSlot = 0
@@ -5580,14 +5592,22 @@ class MainActivity : FragmentActivity() {
         if (refreshJob?.isActive == true) { scheduleDataRefresh(500); return }
         refreshJob = lifecycleScope.launch {
             dataLoading = true
-            val data = withContext(Dispatchers.IO) {
-                val ctx = this@MainActivity
-                Triple(loadContacts(ctx), mergeCallLogs(loadCallLog(ctx), loadSipLog(ctx)), loadSms(ctx))
+            try {
+                /* a provider that fails (permission revoked mid-query, OEM bug) keeps the previous list instead of crashing */
+                val data = withContext(Dispatchers.IO) {
+                    val ctx = this@MainActivity
+                    Triple(
+                        try { loadContacts(ctx) } catch (_: Throwable) { contactsCache },
+                        try { mergeCallLogs(loadCallLog(ctx), loadSipLog(ctx)) } catch (_: Throwable) { callsCache },
+                        try { loadSms(ctx) } catch (_: Throwable) { smsCache }
+                    )
+                }
+                contactsCache = data.first
+                callsCache = data.second
+                smsCache = data.third
+            } finally {
+                dataLoading = false
             }
-            contactsCache = data.first
-            callsCache = data.second
-            smsCache = data.third
-            dataLoading = false
         }
     }
 
@@ -6058,7 +6078,9 @@ class MainActivity : FragmentActivity() {
             errorMessage = "No speed dial on $slot yet. Long-press a recent call's ⋮ menu to set one."
             return
         }
-        startCellCall(num, 0)
+        /* goes through the same route logic as a normal tap (SIP, SIM 1 or SIM 2, per-contact default),
+           instead of always forcing SIM 1 */
+        widgetRequest = "call:$num|$num"
     }
 
     /** Deletes every call-log row of one number (grouped rows in the Calls tab). */
@@ -6486,7 +6508,7 @@ class MainActivity : FragmentActivity() {
         val list = blockedNumbers().toMutableList()
         val norm = number.filter { it.isDigit() || it == '+' }
         if (blocked && !list.contains(norm)) list.add(norm)
-        if (!blocked) list.removeAll { !it.contains('*') && (it == norm || canonicalDigits(it) == canonicalDigits(norm)) }
+        if (!blocked) list.removeAll { it == number || it == norm || (!it.contains('*') && canonicalDigits(it) == canonicalDigits(norm)) }
         prefs().edit().putString("blocked", JSONArray(list.toList()).toString()).apply()
         resumeTick++
     }
@@ -6617,6 +6639,8 @@ class MainActivity : FragmentActivity() {
         if (normalized.isDefault || list.size == 1) {
             val idx = if (editIndex in list.indices) editIndex else list.size - 1
             for (i in list.indices) list[i] = list[i].copy(isDefault = i == idx)
+        } else if (list.none { it.isDefault }) {
+            list[0] = list[0].copy(isDefault = true)   // un-ticking "default" must never leave no default line
         }
         saveAccounts(list)
         SipEngine.clearRememberedDialFormat(SipPortalStore.accountKey(normalized.user, normalized.domain))
@@ -6918,7 +6942,7 @@ class MainActivity : FragmentActivity() {
     }
 
     override fun onResume() {
-        super.onResume(); resumeTick++; CallBridge.activity = this; scheduleDataRefresh(150); SipEngine.refreshRegisters()
+        super.onResume(); resumeTick++; foregroundTick++; CallBridge.activity = this; scheduleDataRefresh(150); SipEngine.refreshRegisters()
         try { maybeCheckForUpdates() } catch (_: Exception) { }
         /* Coming back to the app while a call runs (notification tap, recents, unlock) must
            land on the call screen instead of the last tab. */
@@ -6953,7 +6977,9 @@ class MainActivity : FragmentActivity() {
         val path = intent?.getStringExtra("installApk").orEmpty()
         if (path.isBlank()) return
         val f = File(path)
-        if (!f.exists() || f.length() < 1_000_000L) return
+        /* this activity is exported: only ever offer an APK that CallerX itself downloaded and verified */
+        val inUpdateDir = try { f.canonicalPath.startsWith(UpdateChecker.updateDir(this).canonicalPath + File.separator) } catch (_: Exception) { false }
+        if (!inUpdateDir || !f.exists() || f.length() < 1_000_000L) return
         updateReadyApk = path
         updateStatus = "Downloaded · tap Install"
         mainHandler.postDelayed({
@@ -6986,7 +7012,7 @@ class MainActivity : FragmentActivity() {
     }
 
     fun answerCall() { SipEngine.answerCall() }
-    fun answerWaitingCall() { SipEngine.answerWaitingCall() }
+    fun answerWaitingCall(): Boolean = SipEngine.answerWaitingCall()
     fun declineWaitingCall() { SipEngine.declineWaitingCall() }
     fun answerCellCall() { try { TelecomCallBridge.currentCall?.answer(0) } catch (e: Exception) { errorMessage = "Could not answer call: ${e.message}" } }
     fun endCellCall() { try { TelecomCallBridge.currentCall?.disconnect() } catch (e: Exception) { errorMessage = "Could not end call: ${e.message}" } }
@@ -7143,7 +7169,10 @@ class MainActivity : FragmentActivity() {
         if (updateBusy || updateDownloading) return
         /* Download even before "install unknown apps" is granted: the APK is then ready and
            only the permission tap is left when the owner presses Install. */
-        if (updateReadyApk.isNotBlank() && File(updateReadyApk).exists()) return
+        if (updateReadyApk.isNotBlank() && File(updateReadyApk).exists()) {
+            if (File(updateReadyApk).name == "callerx-${info.version}.apk") return
+            updateReadyApk = ""   // an older download: a newer release is out
+        }
         updateDownloading = true
         updateProgress = 0f
         lifecycleScope.launch {
@@ -7200,17 +7229,17 @@ class MainActivity : FragmentActivity() {
     /** Hands an already verified APK to the system installer (session first, intent fallback). */
     fun launchInstaller(apk: File) {
         UpdateInstallState.lastStatus = ""
-        val sessionStarted = try { UpdateChecker.installViaSession(this, apk) } catch (_: Exception) { false }
-        if (sessionStarted) {
-            updateStatus = "Opening the Android installer…"
-            return
-        }
-        try {
-            startActivity(UpdateChecker.installIntent(this, apk))
-            updateStatus = "Opening the Android installer…"
-        } catch (e: Exception) {
-            updateStatus = ""
-            errorMessage = "Could not open the installer: ${e.message}. Use “Release page” to install manually."
+        updateStatus = "Opening the Android installer…"
+        lifecycleScope.launch {
+            /* copying a 40 MB APK into the installer session must not run on the UI thread */
+            val sessionStarted = withContext(Dispatchers.IO) { try { UpdateChecker.installViaSession(this@MainActivity, apk) } catch (_: Exception) { false } }
+            if (sessionStarted) return@launch
+            try {
+                startActivity(UpdateChecker.installIntent(this@MainActivity, apk))
+            } catch (e: Exception) {
+                updateStatus = ""
+                errorMessage = "Could not open the installer: ${e.message}. Use “Release page” to install manually."
+            }
         }
     }
 
@@ -7219,7 +7248,8 @@ class MainActivity : FragmentActivity() {
         updateBusy = true
         lifecycleScope.launch {
             val found = withContext(Dispatchers.IO) { try { UpdateChecker.check(this@MainActivity) } catch (_: Exception) { null } }
-            prefs().edit().putLong("update:lastCheck", System.currentTimeMillis()).apply()
+            /* a failed (offline) check must not postpone the next automatic check */
+            if (found != null || UpdateChecker.lastError.isBlank()) prefs().edit().putLong("update:lastCheck", System.currentTimeMillis()).apply()
             updateBusy = false
             updateDiag = UpdateChecker.lastError
             if (found == null) {
@@ -7263,7 +7293,7 @@ class MainActivity : FragmentActivity() {
         val ready = updateReadyApk
         if (ready.isNotBlank()) {
             val f = File(ready)
-            if (f.exists() && f.length() > 1_000_000L) { launchInstaller(f); return }
+            if (f.exists() && f.length() > 1_000_000L && f.name == "callerx-${info.version}.apk") { launchInstaller(f); return }
             updateReadyApk = ""
         }
         updateDownloading = true
@@ -7587,7 +7617,26 @@ private fun CallerXApp(activity: MainActivity) {
     val prefs = remember { context.getSharedPreferences("callerx", Context.MODE_PRIVATE) }
     /* Optional PIN lock: when a PIN is saved the whole UI stays behind a lock screen. */
     val appPin = prefs.getString("applock:pin", "") ?: ""
-    var unlocked by remember(appPin) { mutableStateOf(appPin.isBlank()) }
+    /* not keyed on the PIN: saving or changing the PIN in Settings must not lock you out of that very screen */
+    var unlocked by remember { mutableStateOf(appPin.isBlank()) }
+    /* lock again when the app has been in the background for a while (not for a file picker or a permission prompt) */
+    DisposableEffect(activity) {
+        var stoppedAt = 0L
+        val obs = androidx.lifecycle.LifecycleEventObserver { _, event ->
+            when (event) {
+                androidx.lifecycle.Lifecycle.Event.ON_STOP -> stoppedAt = System.currentTimeMillis()
+                androidx.lifecycle.Lifecycle.Event.ON_START -> {
+                    val pin = prefs.getString("applock:pin", "") ?: ""
+                    val callLive = TelecomCallBridge.currentCall != null || SipEngine.callActive
+                    if (pin.isNotBlank() && stoppedAt > 0L && !callLive && System.currentTimeMillis() - stoppedAt > 30_000L) unlocked = false
+                    stoppedAt = 0L
+                }
+                else -> {}
+            }
+        }
+        activity.lifecycle.addObserver(obs)
+        onDispose { activity.lifecycle.removeObserver(obs) }
+    }
     var pinInput by remember(appPin) { mutableStateOf("") }
 
     /* ---------- Back button: never leave the app, always step back one level ---------- */
@@ -7756,7 +7805,9 @@ private fun CallerXApp(activity: MainActivity) {
     val liveCall = TelecomCallBridge.currentCall != null || activity.callState.let {
         it.isNotBlank() && it != "Call ended" && !it.startsWith("Call failed")
     }
-    LaunchedEffect(liveCall, activity.resumeTick) {
+    /* keyed on the foreground tick, not resumeTick: deleting a call row or changing a setting during a call
+       bumps resumeTick and used to throw the user back onto the call screen. */
+    LaunchedEffect(liveCall, activity.foregroundTick) {
         if (liveCall && screen != "call") screen = "call"
     }
     /* A SIM call that failed before it ever connected (wrong SIM slot, no dialer role, radio
@@ -8721,7 +8772,11 @@ private fun CallerXApp(activity: MainActivity) {
                     showQrScanner = false
                     when (res) {
                         is QrParseResult.SipProvision -> {
-                            activity.upsertAccount(res.account, -1)
+                            /* scanning the same QR twice updates the account instead of adding a second copy */
+                            val dup = activity.accountsList().indexOfFirst {
+                                it.user.trim().equals(res.account.user.trim(), true) && it.domain.trim().equals(res.account.domain.trim(), true)
+                            }
+                            activity.upsertAccount(res.account, dup)
                             activity.errorMessage = lx("SIP account ${res.account.user}@${res.account.domain} imported!", "SIP অ্যাকাউন্ট ${res.account.user}@${res.account.domain} যোগ করা হয়েছে!")
                         }
                         is QrParseResult.ContactOrNumber -> {
@@ -9360,7 +9415,8 @@ private fun LockScreen(
 ) {
     val accent = MaterialTheme.colorScheme.primary
     Column(
-        Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)
+        Modifier.fillMaxSize().pointerInput(Unit) { /* swallow touches: nothing underneath may be tapped while locked */ }
+            .background(MaterialTheme.colorScheme.background)
             .statusBarsPadding().navigationBarsPadding().padding(horizontal = 28.dp),
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
@@ -9528,7 +9584,7 @@ private fun webDayGroup(ts: Long): String {
     val sameYear = now.get(java.util.Calendar.YEAR) == then.get(java.util.Calendar.YEAR)
     if (sameYear && now.get(java.util.Calendar.DAY_OF_YEAR) == then.get(java.util.Calendar.DAY_OF_YEAR)) return "TODAY"
     val y = java.util.Calendar.getInstance().apply { add(java.util.Calendar.DAY_OF_YEAR, -1) }
-    if (sameYear && y.get(java.util.Calendar.DAY_OF_YEAR) == then.get(java.util.Calendar.DAY_OF_YEAR)) return "YESTERDAY"
+    if (y.get(java.util.Calendar.YEAR) == then.get(java.util.Calendar.YEAR) && y.get(java.util.Calendar.DAY_OF_YEAR) == then.get(java.util.Calendar.DAY_OF_YEAR)) return "YESTERDAY"
     return java.text.SimpleDateFormat("dd MMM yyyy", java.util.Locale.US).format(java.util.Date(ts)).uppercase()
 }
 
@@ -10789,10 +10845,12 @@ private fun NativeCallScreen(
     val callerPhoto = remember(number) { activity.photoForNumber(number) }
     val sipCalls = if (isCell) emptyList() else activity.sipCallSummaries()
     val rawState = if (isCell) TelecomCallBridge.state else activity.callState
+    /* the contact lookup scans every contact: do it when the number changes, not on every animation frame */
+    val lookedUpName = remember(number, activity.resumeTick) { try { activity.contactNameForNumber(number) } catch (_: Throwable) { "" } }
     val name = if (isCell) {
-        activity.contactNameForNumber(number).ifBlank { "Phone call" }
+        lookedUpName.ifBlank { "Phone call" }
     } else {
-        activity.activeCallName.ifBlank { activity.contactNameForNumber(number) }.ifBlank { lx("Unknown caller", "অজানা কলার") }
+        activity.activeCallName.ifBlank { lookedUpName }.ifBlank { lx("Unknown caller", "অজানা কলার") }
     }
     val source = if (isCell) TelecomCallBridge.source else activity.activeCallSource
     val incoming = rawState.startsWith("Incoming", ignoreCase = true)
@@ -10866,7 +10924,7 @@ private fun NativeCallScreen(
 
     val quality = activity.callQuality()
     val qLabel = activity.qualityLabel(quality)
-    val netLabel = activity.networkTypeLabel()
+    val netLabel = remember(tick) { activity.networkTypeLabel() }   // a system call: once a second is plenty
     val rttMs = if (isCell) -1 else SipEngine.lastRttMs()
     val srtpLabel = if (isCell) "VoLTE" else SipEngine.lastSrtpLabel().ifBlank { "TLS · SRTP" }
     val sourceBadge = when {
@@ -11387,7 +11445,7 @@ private fun NativeCallScreen(
                                 Button(
                                     onClick = {
                                         val ok = TelecomCallBridge.answerWaiting()
-                                        if (ok) { hold = true; toastMsg = lx("Answered · first call on hold", "রিসিভ হলো · আগের কল হোল্ডে") }
+                                        if (ok) { toastMsg = lx("Answered · first call on hold", "রিসিভ হলো · আগের কল হোল্ডে") }
                                     },
                                     modifier = Modifier.weight(1f),
                                     colors = ButtonDefaults.buttonColors(containerColor = green)
@@ -11415,7 +11473,10 @@ private fun NativeCallScreen(
                             )
                             Row(Modifier.fillMaxWidth().padding(top = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                 Button(
-                                    onClick = { hold = true; activity.answerWaitingCall() },
+                                    onClick = {
+                                        /* the NEW call is the live one: only mark "on hold" when the answer failed would be wrong too */
+                                        if (activity.answerWaitingCall()) toastMsg = lx("Answered · first call on hold", "রিসিভ হলো · আগের কল হোল্ডে")
+                                    },
                                     modifier = Modifier.weight(1f),
                                     colors = ButtonDefaults.buttonColors(containerColor = green)
                                 ) { Text(lx("Answer & hold", "রিসিভ ও হোল্ড"), fontSize = 12.sp, color = Color.White) }
@@ -12072,10 +12133,10 @@ private fun NativeCallScreen(
                                                 }
                                                 OutlinedTextField(
                                                     value = addNumber,
-                                                    onValueChange = { addNumber = it.filter { c -> c.isDigit() || c == '+' || c == '*' || c == '#' } },
+                                                    onValueChange = { addNumber = it.filter { c -> !c.isWhitespace() } },   // SIP addresses have letters and @
                                                     singleLine = true,
                                                     placeholder = { Text(lx("Number or SIP address…", "নম্বর বা SIP ঠিকানা…"), fontSize = 12.5.sp) },
-                                                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Phone),
+                                                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
                                                     shape = RoundedCornerShape(14.dp),
                                                     modifier = Modifier.fillMaxWidth()
                                                 )
@@ -12708,7 +12769,7 @@ private fun ContactDetailScreen(
     var contactEmail by remember { mutableStateOf("") }
     val photoUri = remember(person.number, person.photoUri) { person.photoUri.ifBlank { activity.photoForNumber(person.number) } }
     val blocked = activity.isBlockedNumber(person.number)
-    val history = remember(recents, norm) { recents.filter { digitsOnly(it.number) == digitsOnly(norm) } }
+    val history = remember(recents, norm) { recents.filter { canonicalDigits(it.number).ifBlank { digitsOnly(it.number) } == canonicalDigits(norm).ifBlank { digitsOnly(norm) } } }
     val totalSec = remember(history) { history.sumOf { it.dur } }
     val primary = MaterialTheme.colorScheme.primary
     val secondaryText = MaterialTheme.colorScheme.onSurfaceVariant
@@ -12911,7 +12972,7 @@ private fun SipNetworkScreen(activity: MainActivity, onBack: () -> Unit) {
     val ctx = LocalContext.current
     val prefs = remember { ctx.getSharedPreferences("callerx", Context.MODE_PRIVATE) }
     var stun by remember { mutableStateOf(prefs.getString("setting:stunServer", "") ?: "") }
-    var ice by remember { mutableStateOf(prefs.getBoolean("setting:ice", true)) }
+    var ice by remember { mutableStateOf(prefs.getBoolean("setting:ice", false)) }
     var tcp by remember { mutableStateOf(prefs.getBoolean("setting:sipForceTcp", false)) }
     var reload by remember { mutableStateOf(0) }
     var localIps by remember { mutableStateOf("Checking…") }
@@ -13012,7 +13073,7 @@ private fun SipNetworkScreen(activity: MainActivity, onBack: () -> Unit) {
                             stun = ""
                             ice = true
                             tcp = false
-                            val ed = prefs.edit().remove("setting:stunServer").putBoolean("setting:ice", true).putBoolean("setting:sipForceTcp", false)
+                            val ed = prefs.edit().remove("setting:stunServer").putBoolean("setting:ice", false).putBoolean("setting:sipForceTcp", false)
                             prefs.all.keys.filter { it.startsWith("setting:transportByOp:") }.forEach { ed.remove(it) }
                             ed.apply()
                             activity.applyNetworkSettings()
@@ -13355,10 +13416,15 @@ private fun SipFormScreen(activity: MainActivity, editIndex: Int, onBack: () -> 
                         OutlinedTextField(port, { port = it }, Modifier.weight(0.8f), label = { Text("Port", fontSize = 12.sp) }, singleLine = true, shape = RoundedCornerShape(14.dp))
                     }
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        listOf("AUTO", "UDP", "TCP", "TLS", "WSS").forEach { t ->
+                        listOf("AUTO", "UDP", "TCP", "TLS").forEach { t ->
                             FilterChip(
                                 selected = transport.equals(t, ignoreCase = true),
-                                onClick = { transport = t },
+                                onClick = {
+                                    transport = t
+                                    /* TLS lives on 5061: a form that keeps 5060 never registered over TLS */
+                                    if (t == "TLS" && (port.isBlank() || port == "5060")) port = "5061"
+                                    else if (t != "TLS" && port == "5061") port = "5060"
+                                },
                                 label = { Text(if (t == "AUTO") lx("Auto", "অটো") else t, fontSize = 12.sp) },
                                 shape = RoundedCornerShape(10.dp)
                             )
@@ -13643,7 +13709,7 @@ private fun SettingsScreen(
         }
         if (showPinDialog) {
             AlertDialog(
-                onDismissRequest = { showPinDialog = false },
+                onDismissRequest = { pinDraft = prefs.getString("applock:pin", "") ?: ""; showPinDialog = false },
                 icon = { Icon(Icons.Filled.Pin, null, tint = MaterialTheme.colorScheme.primary) },
                 title = { Text("App lock PIN") },
                 text = {
@@ -13670,7 +13736,7 @@ private fun SettingsScreen(
                         Text(if (pinDraft.isBlank()) "Remove PIN" else "Save PIN")
                     }
                 },
-                dismissButton = { TextButton(onClick = { showPinDialog = false }) { Text("Cancel") } }
+                dismissButton = { TextButton(onClick = { pinDraft = prefs.getString("applock:pin", "") ?: ""; showPinDialog = false }) { Text("Cancel") } }
             )
         }
         if (showVibration) {
@@ -15504,8 +15570,8 @@ private fun DialerScreen(
 private fun highlightNumberAnnotated(text: String, query: String, primary: Color): AnnotatedString {
     val q = query.trim()
     if (q.isEmpty()) return AnnotatedString(text)
-    val idx = text.lowercase().indexOf(q.lowercase())
-    if (idx < 0) return AnnotatedString(text)
+    val idx = text.indexOf(q, ignoreCase = true)   // lowercase() can change the length (İ) and break substring()
+    if (idx < 0 || idx + q.length > text.length) return AnnotatedString(text)
     return buildAnnotatedString {
         append(text.substring(0, idx))
         withStyle(SpanStyle(color = primary, fontWeight = FontWeight.Bold, background = primary.copy(alpha = 0.13f))) {
@@ -15518,8 +15584,8 @@ private fun highlightNumberAnnotated(text: String, query: String, primary: Color
 private fun highlightT9NameAnnotated(name: String, query: String, primary: Color): AnnotatedString {
     val q = query.trim()
     if (q.isEmpty()) return AnnotatedString(name)
-    val directIdx = name.lowercase().indexOf(q.lowercase())
-    if (directIdx >= 0) {
+    val directIdx = name.indexOf(q, ignoreCase = true)
+    if (directIdx >= 0 && directIdx + q.length <= name.length) {
         return buildAnnotatedString {
             append(name.substring(0, directIdx))
             withStyle(SpanStyle(color = primary, fontWeight = FontWeight.Bold, background = primary.copy(alpha = 0.13f))) {
@@ -15938,7 +16004,7 @@ private fun ForwardingScreen(activity: MainActivity, onBack: () -> Unit) {
     var busy by remember { mutableStateOf(prefs.getString("fwd:busy", "") ?: "") }
     var noAnswer by remember { mutableStateOf(prefs.getString("fwd:noanswer", "") ?: "") }
     var delay by remember { mutableIntStateOf(prefs.getInt("fwd:delay", 20)) }
-    fun digitsOnly(value: String) = value.filter { it.isDigit() || it == '+' || it == '*' || it == '#' }
+    fun digitsOnly(value: String) = value.filter { !it.isWhitespace() }   // number or SIP address (letters, @ and . allowed)
 
     Column(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
         TopBar("Call forwarding", onBack)
@@ -15951,21 +16017,21 @@ private fun ForwardingScreen(activity: MainActivity, onBack: () -> Unit) {
             OutlinedTextField(
                 value = always, onValueChange = { always = digitsOnly(it) }, singleLine = true,
                 label = { Text("Forward all calls to") }, placeholder = { Text("e.g. 01712345678") },
-                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Phone),
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
                 shape = RoundedCornerShape(14.dp), modifier = Modifier.fillMaxWidth()
             )
             Spacer(Modifier.height(10.dp))
             OutlinedTextField(
                 value = busy, onValueChange = { busy = digitsOnly(it) }, singleLine = true,
                 label = { Text("When busy (already on a call)") }, placeholder = { Text("Number or SIP address") },
-                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Phone),
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
                 shape = RoundedCornerShape(14.dp), modifier = Modifier.fillMaxWidth()
             )
             Spacer(Modifier.height(10.dp))
             OutlinedTextField(
                 value = noAnswer, onValueChange = { noAnswer = digitsOnly(it) }, singleLine = true,
                 label = { Text("When unanswered") }, placeholder = { Text("Voicemail or another number") },
-                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Phone),
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
                 shape = RoundedCornerShape(14.dp), modifier = Modifier.fillMaxWidth()
             )
             Spacer(Modifier.height(16.dp))

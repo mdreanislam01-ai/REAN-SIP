@@ -30,6 +30,7 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import kotlinx.coroutines.launch
 import org.json.JSONArray
 import org.json.JSONObject
 import java.util.Locale
@@ -159,9 +160,9 @@ object VoiceAnnounce {
         if (!on) try { tts?.stop() } catch (_: Exception) { }
     }
 
-    fun announce(context: Context, name: String, number: String) {
+    fun announce(context: Context, name: String, number: String, force: Boolean = false) {
         try {
-            if (!enabled(context)) return
+            if (!force && !enabled(context)) return
             if (context.getSystemService(android.media.AudioManager::class.java)?.ringerMode ==
                 android.media.AudioManager.RINGER_MODE_SILENT) return
             val label = name.ifBlank { number }
@@ -191,6 +192,7 @@ object VoiceAnnounce {
                 tts = TextToSpeech(context.applicationContext) { status ->
                     ready = status == TextToSpeech.SUCCESS
                     if (ready) speak()
+                    else { try { tts?.shutdown() } catch (_: Throwable) { }; tts = null }   // try again next time
                 }
             } else speak()
         } catch (_: Throwable) { }
@@ -198,10 +200,7 @@ object VoiceAnnounce {
 
     /** A short sample for the toggle in the settings screen. */
     fun sample(context: Context) {
-        val was = enabled(context)
-        setEnabled(context, true)
-        announce(context, lx("CallerX test", "কলারএক্স পরীক্ষা"), "")
-        if (!was) setEnabled(context, false)
+        announce(context, lx("CallerX test", "কলারএক্স পরীক্ষা"), "", force = true)
     }
 
     /** Answering or declining stops the sentence mid-way. */
@@ -253,8 +252,8 @@ object AutoAnswer {
                 when {
                     entry.isEmpty() -> false
                     entry.endsWith("*") -> {
-                        val prefix = entry.dropLast(1).filter { it.isDigit() }
-                        prefix.isNotBlank() && digits.startsWith(prefix)
+                        val prefix = canonicalDigits(entry.dropLast(1))
+                        prefix.isNotBlank() && canonicalDigits(number).startsWith(prefix)
                     }
                     else -> entry.filter { it.isDigit() } == digits ||
                         /* +8801… and 01… must both match */
@@ -376,7 +375,9 @@ fun SmartFeaturesScreen(activity: MainActivity, onBack: () -> Unit) {
     var autoList by remember(tick) { mutableStateOf(AutoAnswer.entries(context)) }
     var autoDraft by remember { mutableStateOf("") }
     var syncOn by remember(tick) { mutableStateOf(CloudSyncHelper.autoSyncEnabled(context)) }
-    var folderLabel by remember(tick) { mutableStateOf(activity.autoBackupFolderLabel()) }
+    var folderLabel by remember(tick) { mutableStateOf("…") }
+    LaunchedEffect(tick) { folderLabel = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { activity.autoBackupFolderLabel() } }
+    val backupScope = rememberCoroutineScope()
     var quality by remember(tick) { mutableStateOf(CallQualityStore.all(context)) }
     val contacts = activity.accountsList()
 
@@ -414,7 +415,10 @@ fun SmartFeaturesScreen(activity: MainActivity, onBack: () -> Unit) {
                     Spacer(Modifier.height(6.dp))
                     OutlinedTextField(
                         value = lowLimit,
-                        onValueChange = { v -> lowLimit = v.filter { c -> c.isDigit() || c == '.' }.take(8) },
+                        onValueChange = { v ->
+                            lowLimit = v.filter { c -> c.isDigit() || c == '.' }.take(8)
+                            LowBalanceAlert.setLimit(context, lowLimit)   // saved as you type, not only by "Save & test"
+                        },
                         label = { Text(lx("Warning level", "সতর্কতার সীমা"), fontSize = 12.sp) },
                         placeholder = { Text("20", fontSize = 13.sp) },
                         singleLine = true,
@@ -532,9 +536,14 @@ fun SmartFeaturesScreen(activity: MainActivity, onBack: () -> Unit) {
                         Text(lx("Choose folder", "ফোল্ডার বাছুন"), fontSize = 12.5.sp)
                     }
                     Button(onClick = {
-                        activity.autoBackupToChosenFolder()
-                        folderLabel = activity.autoBackupFolderLabel()
-                        activity.errorMessage = lx("Backup copied to the chosen folder.", "ব্যাকআপ নির্বাচিত ফোল্ডারে কপি হয়েছে।")
+                        backupScope.launch(kotlinx.coroutines.Dispatchers.IO) {
+                            val ok = try { activity.autoBackupToChosenFolder() } catch (_: Throwable) { false }
+                            val label = try { activity.autoBackupFolderLabel() } catch (_: Throwable) { "" }
+                            kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) {
+                                folderLabel = label
+                                if (ok) activity.errorMessage = lx("Backup copied to the chosen folder.", "ব্যাকআপ নির্বাচিত ফোল্ডারে কপি হয়েছে।")
+                            }
+                        }
                     }, shape = RoundedCornerShape(12.dp)) {
                         Text(lx("Back up now", "এখনই ব্যাকআপ"), fontSize = 12.5.sp)
                     }
@@ -546,6 +555,7 @@ fun SmartFeaturesScreen(activity: MainActivity, onBack: () -> Unit) {
                 prefs.all.entries
                     .filter { it.key.startsWith("route:") && it.key != "route:default" }
                     .mapNotNull { e -> (e.value as? String)?.takeIf { it.isNotBlank() }?.let { e.key.removePrefix("route:") to it } }
+                    .distinctBy { canonicalDigits(it.first).ifBlank { it.first } }
             }
             SmartCard(
                 icon = Icons.Filled.AltRoute,

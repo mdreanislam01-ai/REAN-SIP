@@ -83,6 +83,7 @@ fun SipOnboardingScreen(
     var showPass by remember { mutableStateOf(false) }
     var editServer by remember { mutableStateOf(false) }
     var pendingKey by remember { mutableStateOf("") }
+    var pendingExisted by remember { mutableStateOf(false) }
     var savedTransport by remember { mutableStateOf("") }
     var error by remember { mutableStateOf("") }
 
@@ -120,6 +121,10 @@ fun SipOnboardingScreen(
             return
         }
         error = ""
+        val existingList = activity.accountsList()
+        val already = existingList.indexOfFirst {
+            it.user.trim().equals(cleanUser, true) && it.domain.trim().equals(cleanServer, true)
+        }
         val entry = SipAccount(
             name = provider?.name?.takeIf { it.isNotBlank() } ?: cleanUser,
             user = cleanUser,
@@ -131,11 +136,9 @@ fun SipOnboardingScreen(
             displayName = "",
             autoBoot = true,
             enabled = true,
-            isDefault = activity.accountsList().isEmpty()
+            isDefault = existingList.isEmpty() || (already >= 0 && existingList[already].isDefault)
         )
-        val already = activity.accountsList().indexOfFirst {
-            it.user.trim().equals(cleanUser, true) && it.domain.trim().equals(cleanServer, true)
-        }
+        pendingExisted = already >= 0
         activity.upsertAccount(entry, if (already >= 0) already else -1)
         val normalized = normalizeSipAccount(entry)
         val key = SipPortalStore.accountKey(normalized.user, normalized.domain)
@@ -159,9 +162,12 @@ fun SipOnboardingScreen(
 
     fun leaveDetection() {
         try {
-            val idx = activity.accountsList().indexOfFirst { SipPortalStore.accountKey(it.user, it.domain) == pendingKey }
-            if (idx >= 0) activity.removeAccount(idx)
-            if (pendingKey.isNotBlank()) SipPortalStore.clear(context, pendingKey)
+            /* going back must not delete an account the user already had before this wizard run */
+            if (!pendingExisted) {
+                val idx = activity.accountsList().indexOfFirst { SipPortalStore.accountKey(it.user, it.domain) == pendingKey }
+                if (idx >= 0) activity.removeAccount(idx)
+                if (pendingKey.isNotBlank()) SipPortalStore.clear(context, pendingKey)
+            }
         } catch (_: Throwable) { }
         pendingKey = ""
         step = "credentials"

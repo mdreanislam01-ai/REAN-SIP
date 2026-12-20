@@ -39,6 +39,7 @@ jobs:
           node scripts/test-callerx-home.js
       - name: Unit tests
         run: |
+          set -o pipefail
           gradle --no-daemon :app:testDebugUnitTest --console=plain 2>&1 | tee test.log
           tail -n 15 test.log
       - name: Build debug APK
@@ -86,6 +87,7 @@ jobs:
           cd android/app/build/outputs/apk/release
           if [ -f app-universal-release.apk ]; then cp app-universal-release.apk "CallerX-v${VER}.apk"; fi
           if [ -f app-arm64-v8a-release.apk ]; then cp app-arm64-v8a-release.apk "CallerX-v${VER}-arm64-v8a.apk"; fi
+          for f in CallerX-v*.apk; do sha256sum "$f" | cut -d' ' -f1 > "$f.sha256"; done
           ls -l
           if [ -f "CallerX-v${VER}.apk" ]; then
             "${ANDROID_HOME:-/usr/local/lib/android/sdk}/build-tools/35.0.0/apksigner" verify --print-certs "CallerX-v${VER}.apk" | head -n 12
@@ -96,6 +98,7 @@ jobs:
           name: CallerX-apk
           path: |
             android/app/build/outputs/apk/release/CallerX-v*.apk
+            android/app/build/outputs/apk/release/CallerX-v*.apk.sha256
           if-no-files-found: error
 
       # ---- Signed release APK + Play-ready AAB ----
@@ -1342,4 +1345,5 @@ jobs:
               that only appears when there is a number to delete.
           files: |
             android/app/build/outputs/apk/release/CallerX-v*.apk
+            android/app/build/outputs/apk/release/CallerX-v*.apk.sha256
           overwrite_files: true
