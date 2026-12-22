@@ -131,15 +131,39 @@ jobs:
             android/app/build/outputs/apk/release/*.apk
             android/app/build/outputs/bundle/release/*.aab
           if-no-files-found: ignore
+      - name: Read app version for the release tag
+        id: version
+        run: echo "ver=$(grep -oP 'versionName\s*=\s*"\K[^"]+' android/app/build.gradle.kts)" >> "$GITHUB_OUTPUT"
       - name: Publish installable APK download
         if: github.ref == 'refs/heads/main'
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: callerx-v1.5.110
-          name: CallerX Android APK v1.5.110
+          tag_name: callerx-v${{ steps.version.outputs.ver }}
+          name: CallerX Android APK v${{ steps.version.outputs.ver }}
           target_commitish: ${{ github.sha }}
           body: |
             Installable CallerX Android APK.
+
+            v1.5.111 — automatic in-app updates + 40+ new customization options:
+            - Automatic updates now work without opening GitHub or the Settings screen: the keep-alive
+              service checks the release feed every 30 minutes (and every app open), downloads + verifies
+              the newer APK in the background and installs it. On a rooted phone the install is completely
+              silent (`su -c pm install -r`); on a normal phone CallerX asks once for "Install unknown apps"
+              and then opens the Android installer by itself as soon as the download is ready (only Android's
+              own Install confirmation remains, which sideloaded apps cannot skip).
+            - Downloads resume/reuse an already verified APK across restarts; a downloaded update survives
+              app restarts, shows a notification and installs automatically when CallerX is next opened.
+            - Settings → More options: dialer haptics, compact keypad, last-dialed preview, app font,
+              avatar shape, hide contact photos, call-timer toggle, start tab, hide Favorites/Messages tabs,
+              any hex accent + Material You, ring volume + increasing ring, 3 extra vibration patterns,
+              quiet-hour days + exceptions, caller-announce tuning, auto-answer delay/headset, time-based
+              routing, dial prefix/suffix + +880 assist, SIP caller-name hide, registration expiry,
+              outgoing block / call warning / daily limit / end vibration, Wi-Fi-only or mobile-only SIP,
+              volume-up answer, whitelist mode, private-number block, incognito calls, lock timeout,
+              screenshot protection, auto-delete, call log + notes CSV export, Work/Personal profiles,
+              backup interval and notification privacy.
+            - Fixed: the FileProvider fallback installer path now exposes the folder where updates are
+              stored, and the release tag follows the app version automatically.
 
             v1.5.110 — "ringing but nothing arrives" fixed, crashes on older phones fixed, safer and faster:
             - Callers who rang while another call was ringing were never shown after the first call ended

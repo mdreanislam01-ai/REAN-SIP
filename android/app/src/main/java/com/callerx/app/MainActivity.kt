@@ -313,6 +313,8 @@ internal fun appendSipLog(
 ) {
     val clean = number.filter { it.isDigit() || it == '+' }
     if (clean.isBlank()) return
+    /* More options → incognito calls are not written to the SIP history. */
+    if (MoreOpt.incognito(context)) return
     try {
         val prefs = context.getSharedPreferences("callerx", Context.MODE_PRIVATE)
         val arr = JSONArray(prefs.getString("sip_log", "[]") ?: "[]")
@@ -347,6 +349,8 @@ internal fun beginSipLog(
 ): Long {
     val clean = number.filter { it.isDigit() || it == '+' }
     if (clean.isBlank()) return 0L
+    /* More options → incognito calls: leave no row in the SIP history. */
+    if (MoreOpt.incognito(context)) return 0L
     return try {
         val prefs = context.getSharedPreferences("callerx", Context.MODE_PRIVATE)
         val arr = JSONArray(prefs.getString("sip_log", "[]") ?: "[]")
@@ -977,12 +981,15 @@ object SipEngine {
     var callConnected by mutableStateOf(false)
     var callStartedAt by mutableLongStateOf(0L)
     private var connectedVibrationFired = false
+    private var endVibrationFired = false
     var voicemailCount = 0
     /* When the current call actually connected; mirrored so a recreated Activity keeps the
        running clock instead of restarting at 00:00. */
     var callStartedAtMirror = 0L
     /* A re-register that was requested while a call was up: runs once the call has ended. */
     private var refreshPending = false
+    /* Most recent result of the "SIP network policy" (Wi-Fi only / mobile data only). */
+    private var sipPolicyAllowed = true
 
     private val refreshRunnable = Runnable {
         /* Never send a REGISTER while a call is established: on several SIP providers that
@@ -990,10 +997,28 @@ object SipEngine {
            while its own signalling thread is busy — one of the ways a call used to die. */
         if (callActive) { refreshPending = true }
         else try {
-            /* Re-declare the network as reachable so liblinphone re-binds its SIP sockets to
-               the new Wi-Fi/mobile interface before registering again. */
-            try { core?.setNetworkReachable(true) } catch (_: Exception) { }
-            core?.refreshRegisters()
+            val ctx = appContext
+            val allowed = try { ctx?.let { More2.sipAllowedNow(it) } ?: true } catch (_: Throwable) { true }
+            if (!allowed) {
+                /* More options → SIP network policy pauses SIP on the disallowed transport. */
+                sipPolicyAllowed = false
+                try { core?.setNetworkReachable(false) } catch (_: Exception) { }
+                isRegistered = false
+                regFailCount = 0
+                val msg = try { ctx?.let { More2.networkPolicyPausedLabel(it) } } ?: "SIP Offline"
+                lastRegistrationMessage = msg
+                CallBridge.activity?.registered = false
+                CallBridge.activity?.registrationMessage = msg
+            } else {
+                /* Re-declare the network as reachable so liblinphone re-binds its SIP sockets to
+                   the new Wi-Fi/mobile interface before registering again. */
+                try { core?.setNetworkReachable(true) } catch (_: Exception) { }
+                if (!sipPolicyAllowed) {
+                    sipPolicyAllowed = true
+                    /* Accounts were added while the policy blocked registration: rebuild them now. */
+                    ctx?.let { applyAccounts(it) }
+                } else core?.refreshRegisters()
+            }
         } catch (_: Exception) { }
     }
     private fun scheduleRefresh(delayMs: Long) {
@@ -1025,8 +1050,15 @@ object SipEngine {
                 lastRegistrationMessage = "Waiting for internet…"
             }
         }
-        /* onLost intentionally does nothing: refreshing on lost only causes
-           register flapping when switching between Wi-Fi and mobile data. */
+        /* onLost intentionally does nothing for normal use: refreshing on lost only causes
+           register flapping when switching between Wi-Fi and mobile data. When a SIP network
+           policy is active, re-check shortly so SIP pauses the moment its allowed network is gone. */
+        override fun onLost(network: Network) {
+            try {
+                val policy = appContext?.let { More2.networkPolicy(it) } ?: 0
+                if (policy != 0 && !callActive) scheduleRefresh(2500)
+            } catch (_: Throwable) { }
+        }
     }
 
     /** True when the phone currently has a usable internet connection. */
@@ -1160,8 +1192,12 @@ object SipEngine {
                         val callKey = try { call.callLog?.callId.orEmpty() } catch (_: Throwable) { "" }
                         when (state) {
                             Call.State.IncomingReceived -> {
-                                val remoteName = call.remoteAddress?.displayName?.takeIf { it.isNotBlank() } ?: "Incoming caller"
                                 val remoteNumber = call.remoteAddress?.username ?: call.remoteAddressAsString.orEmpty()
+                                /* More options → can hide the provider's display name and show the number only. */
+                                val sipNameOn = appContext?.let { More2.showSipName(it) } ?: true
+                                val remoteName = if (sipNameOn) {
+                                    call.remoteAddress?.displayName?.takeIf { it.isNotBlank() } ?: remoteNumber.ifBlank { "Incoming caller" }
+                                } else remoteNumber.ifBlank { "Incoming caller" }
                                 /* Call waiting: a second call arriving during an established call must not
                                    overwrite the details of the call already on the screen. */
                                 val others = try { core.calls.count { it != call && it.state != Call.State.End && it.state != Call.State.Released } } catch (_: Exception) { 0 }
@@ -1189,9 +1225,13 @@ object SipEngine {
                                     /* A blocked caller and a silenced phone stay silent here too. */
                                     val silent = smartCtx?.getSystemService(android.media.AudioManager::class.java)
                                         ?.ringerMode == android.media.AudioManager.RINGER_MODE_SILENT
-                                    if (smartCtx != null && !isBlockedNumber(smartCtx, remoteNumber)) {
+                                    val moreAllowed = smartCtx != null && !isBlockedNumber(smartCtx, remoteNumber) &&
+                                        (!MoreOpt.whitelistOn(smartCtx) || MoreOpt.whitelistAllows(smartCtx, remoteNumber, contactNameFor(remoteNumber))) &&
+                                        !(MoreOpt.blockPrivate(smartCtx) && remoteNumber.filter { it.isDigit() }.isBlank())
+                                    if (smartCtx != null && moreAllowed) {
                                         if (!silent) VoiceAnnounce.announce(smartCtx, remoteName, remoteNumber)
-                                        if (!waiting && AutoAnswer.matches(smartCtx, remoteNumber)) {
+                                        val autoHeadsetOk = !MoreOpt.autoAnswerHeadsetOnly(smartCtx) || MoreOpt.headsetConnected(smartCtx)
+                                        if (!waiting && autoHeadsetOk && AutoAnswer.matches(smartCtx, remoteNumber)) {
                                             mainHandler.postDelayed({
                                                 try {
                                                     if (call.state == Call.State.IncomingReceived) {
@@ -1199,7 +1239,7 @@ object SipEngine {
                                                         answerCall()
                                                     }
                                                 } catch (_: Throwable) { }
-                                            }, 1500L)
+                                            }, MoreOpt.autoAnswerDelayMs(smartCtx))
                                         }
                                     }
                                 } catch (_: Throwable) { }
@@ -1230,6 +1270,7 @@ object SipEngine {
                                     callConnected = false
                                     callStartedAt = 0L
                                     connectedVibrationFired = false
+                                    endVibrationFired = false
                                     /* v1.5.108 — a fresh call, a fresh route decision. */
                                     activeRouteKey = ""
                                     resetRouteKeeper()
@@ -1244,10 +1285,20 @@ object SipEngine {
                                 /* Settings → Security: silence unknown callers. Numbers that are not
                                    in the phone's contacts are declined and get the auto-reply SMS. */
                                 val unknownCaller = sipPrefBool("setting:blockUnknown", false) && contactNameFor(remoteNumber).isBlank()
+                                /* More options → whitelist mode / private-number block. */
+                                val moreBlocked = ctx != null && (
+                                    (MoreOpt.blockPrivate(ctx) && remoteNumber.filter { it.isDigit() }.isBlank()) ||
+                                    (MoreOpt.whitelistOn(ctx) && !MoreOpt.whitelistAllows(ctx, remoteNumber, contactNameFor(remoteNumber)))
+                                )
                                 /* Settings → Calling: call waiting off means a second call is refused. */
                                 val waitingRefused = waiting && !sipPrefBool("setting:callWaiting", true)
                                 when {
                                     ctx != null && isBlockedNumber(ctx, remoteNumber) -> {
+                                        incomingCallerNumber = ""
+                                        missedReplyDone = true
+                                        try { call.decline(Reason.Busy) } catch (_: Exception) { }
+                                    }
+                                    moreBlocked -> {
                                         incomingCallerNumber = ""
                                         missedReplyDone = true
                                         try { call.decline(Reason.Busy) } catch (_: Exception) { }
@@ -1276,7 +1327,8 @@ object SipEngine {
                                         val isFavCaller = ctx != null && normIn.isNotBlank() &&
                                             ctx.getSharedPreferences("callerx", Context.MODE_PRIVATE).getBoolean("fav:$normIn", false)
                                         val allowFavQuiet = sipPrefBool("setting:quietFavs", true) && isFavCaller
-                                        if (quietHoursActive() && !allowFavQuiet) {
+                                        val allowAlwaysQuiet = ctx != null && MoreOpt.isQuietAlways(ctx, remoteNumber)
+                                        if (quietHoursActive() && !allowFavQuiet && !allowAlwaysQuiet) {
                                             stopIncomingVibration()
                                             CallBridge.activity?.errorMessage = "Quiet hours · ringing muted for $remoteNumber."
                                         } else {
@@ -1332,6 +1384,7 @@ object SipEngine {
                                 callConnected = false
                                 callStartedAt = 0L
                                 connectedVibrationFired = false
+                                endVibrationFired = false
                                 callStartedAtMirror = 0L
                                 if (a != null) { a.callConnected = false; a.muted = false; a.speaker = false; a.callStartedAt = 0L; a.recording = false; a.videoActive = false }
                                 sipCallIncoming = false; sipCallLogged = false
@@ -1449,6 +1502,10 @@ object SipEngine {
                                 cancelForwardTimer()
                                 val startedTs = callStartedAt.takeIf { it > 0L } ?: callStartedAtMirror.takeIf { it > 0L } ?: a?.callStartedAt ?: 0L
                                 val wasConnected = callConnected || (a?.callConnected == true)
+                                if (wasConnected && !endVibrationFired) {
+                                    endVibrationFired = true
+                                    appContext?.let { c -> if (MoreOpt.vibrateOnEnd(c)) MoreOpt.endVibrate(c) }
+                                }
                                 /* ---------- outgoing dial plan retry ----------
                                    The provider rejected this number format (typical when a trunk
                                    only routes 880…/0…/00…). Nothing was logged for this attempt:
@@ -1843,6 +1900,12 @@ object SipEngine {
            being sent immediately (see refreshRunnable). */
         if (callActive) { refreshPending = true; return }
         scheduleRefresh(800)
+    }
+
+    /** More options → SIP network policy changed: pause or resume SIP right away. */
+    fun applyNetworkPolicy() {
+        if (callActive) { refreshPending = true; return }
+        scheduleRefresh(120)
     }
 
     fun startService(context: Context) {
@@ -2868,6 +2931,9 @@ object SipEngine {
             applyPending = true
             return
         }
+        val policyOk = try { More2.sipAllowedNow(context) } catch (_: Throwable) { true }
+        sipPolicyAllowed = policyOk
+        try { c.setNetworkReachable(policyOk) } catch (_: Exception) { }
         try {
             c.clearAccounts()
             c.clearAllAuthInfo()
@@ -2937,9 +3003,9 @@ object SipEngine {
                 }
                 /* Every ENABLED account must stay registered, otherwise it can never receive
                    an incoming call (multi-account: all lines online at the same time). */
-                params.setRegisterEnabled(a.enabled)
+                params.setRegisterEnabled(a.enabled && policyOk)
                 /* 120 s keeps mobile 4G+ CGNAT bindings warm so incoming INVITEs reach the phone. */
-                try { params.setExpires(120) } catch (_: Exception) { }
+                try { params.setExpires(More2.sipExpirySec(context)) } catch (_: Exception) { }
                 if (nat != null) try { params.natPolicy = nat } catch (_: Exception) { }
                 /* Media encryption is negotiated per call (see startSipCall / answerCall). */
                 val account = c.createAccount(params) ?: continue
@@ -2963,7 +3029,11 @@ object SipEngine {
             c.defaultAccount = default ?: c.accountList.firstOrNull()
             isRegistered = false
             regFailCount = 0
-            lastRegistrationMessage = if (c.accountList.isNotEmpty()) "Registering…" else "SIP Offline"
+            lastRegistrationMessage = when {
+                !policyOk -> More2.networkPolicyPausedLabel(context)
+                c.accountList.isNotEmpty() -> "Registering…"
+                else -> "SIP Offline"
+            }
             CallBridge.activity?.registered = false
             CallBridge.activity?.registrationMessage = lastRegistrationMessage
             if (c.accountList.isNotEmpty()) startService(context)
@@ -3322,12 +3392,7 @@ object SipEngine {
             if (!vibrator.hasVibrator()) return
             /* Settings → Audio: stop vibrating while an existing call is up. */
             if (ctx.getSharedPreferences("callerx", Context.MODE_PRIVATE).getBoolean("setting:silentDuringCall", false) && callActive) return
-            val style = ctx.getSharedPreferences("callerx", Context.MODE_PRIVATE).getInt("setting:vibration", 1)
-            val pattern = when (style) {
-                0 -> longArrayOf(0, 400)            // short buzz
-                2 -> longArrayOf(0, 1400)           // long buzz
-                else -> longArrayOf(0, 800, 600)    // double buzz (default)
-            }
+            val pattern = MoreOpt.vibrationPattern(ctx)
             val attrs = AudioAttributes.Builder()
                 .setUsage(AudioAttributes.USAGE_NOTIFICATION_RINGTONE)
                 .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
@@ -3833,6 +3898,13 @@ object SipEngine {
         a?.activeCallSource = "SIP VOIP · HD AUDIO"
         val clean = asciiDigits(number.trim()).replace(" ", "").replace("-", "")
         if (clean.isEmpty()) { a?.errorMessage = "Enter a phone number or SIP address first."; return false }
+        if (!rescue && uriNumber.isBlank()) {
+            val policyCtx: Context? = appContext ?: a
+            if (policyCtx != null && !More2.sipAllowedNow(policyCtx)) {
+                a?.errorMessage = More2.networkPolicyBlockedMessage(policyCtx)
+                return false
+            }
+        }
         if (core == null) {
             (appContext ?: a?.applicationContext)?.let { ensureStarted(it) }
         }
@@ -3896,6 +3968,7 @@ object SipEngine {
             callConnected = false
             callStartedAt = 0L
             connectedVibrationFired = false
+            endVibrationFired = false
             sipCallIncoming = false
             speakerPreferred = video
             speakerChosenByUser = video
@@ -4921,7 +4994,10 @@ object SipEngine {
         val start = sipPrefInt("setting:quietStart", 22).coerceIn(0, 23)
         val end = sipPrefInt("setting:quietEnd", 7).coerceIn(0, 23)
         if (start == end) return false
-        val hour = java.util.Calendar.getInstance().get(java.util.Calendar.HOUR_OF_DAY)
+        val cal = java.util.Calendar.getInstance()
+        /* More options → quiet-day selection (defaults to every day). */
+        appContext?.let { ctx -> if (!MoreOpt.quietDayEnabled(ctx, cal)) return false }
+        val hour = cal.get(java.util.Calendar.HOUR_OF_DAY)
         return if (start < end) hour in start until end else (hour >= start || hour < end)
     }
 
@@ -5105,21 +5181,27 @@ object SipEngine {
                 flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP
             }
             val pi = PendingIntent.getActivity(ctx, 9101, open, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
+            val privateNotif = More2.notifPrivacy(ctx)
             val builder = androidx.core.app.NotificationCompat.Builder(ctx, "callerx_missed")
                 .setSmallIcon(android.R.drawable.sym_call_missed)
-                .setContentTitle(if (count > 1) "$count missed calls" else "Missed call · ${name.ifBlank { number }}")
+                .setContentTitle(
+                    if (privateNotif) (if (count > 1) "$count missed calls" else "Missed call")
+                    else if (count > 1) "$count missed calls" else "Missed call · ${name.ifBlank { number }}"
+                )
                 .setContentText(
-                    buildString {
+                    if (privateNotif) "Tap to open CallerX"
+                    else buildString {
                         if (count > 1) append("Last: ${name.ifBlank { number }} · ")
                         append(number)
                         if (accountLabel.isNotBlank()) append(" · ").append(accountLabel)
                     }
                 )
-                .setSubText(if (accountLabel.isNotBlank()) accountLabel else null)
+                .setSubText(if (accountLabel.isNotBlank() && !privateNotif) accountLabel else null)
                 .setContentIntent(pi)
                 .setAutoCancel(true)
                 .setNumber(count)
                 .setPriority(androidx.core.app.NotificationCompat.PRIORITY_DEFAULT)
+            if (privateNotif) builder.setVisibility(androidx.core.app.NotificationCompat.VISIBILITY_SECRET)
             nm.notify(9101, builder.build())
             CallBridge.activity?.resumeTick?.let { CallBridge.activity?.resumeTick = it + 1 }
         } catch (_: Exception) { }
@@ -5209,6 +5291,7 @@ class SipKeepAliveService : android.app.Service() {
     private val keepAliveRunnable = object : Runnable {
         override fun run() {
             try { SipEngine.keepAliveTick() } catch (_: Exception) { }
+            try { AutoUpdate.tick(this@SipKeepAliveService.applicationContext) } catch (_: Throwable) { }
             keepAliveHandler.postDelayed(this, 60_000L)
         }
     }
@@ -5257,6 +5340,7 @@ class SipKeepAliveService : android.app.Service() {
             }
         } catch (_: Throwable) { }
         try { SipEngine.ensureStarted(this) } catch (_: Exception) { }
+        try { AutoUpdate.tick(applicationContext) } catch (_: Throwable) { }
         keepAliveHandler.removeCallbacks(keepAliveRunnable)
         keepAliveHandler.postDelayed(keepAliveRunnable, 60_000L)
         return START_STICKY
@@ -6030,13 +6114,19 @@ class MainActivity : FragmentActivity() {
         }
     }
 
-    /* Runs on every start: refresh the snapshot at most once every 6 hours. */
+    /* Runs on start and resume: writes a snapshot once per chosen interval (More options). */
+    @Volatile private var folderBackupInFlight = false
     private fun maybeFolderAutoBackup() {
         try {
+            if (folderBackupInFlight) return
             val last = callerxPrefs().getLong("backup:lastFolder", 0L)
-            if (System.currentTimeMillis() - last < 10L * 60 * 1000) return
+            val everyMs = More2.backupHours(callerxPrefs()) * 3_600_000L
+            if (System.currentTimeMillis() - last < everyMs) return
             if (folderDocument() == null) return
-            lifecycleScope.launch(Dispatchers.IO) { try { autoBackupToChosenFolder() } catch (_: Exception) { } }
+            folderBackupInFlight = true
+            lifecycleScope.launch(Dispatchers.IO) {
+                try { autoBackupToChosenFolder() } catch (_: Exception) { } finally { folderBackupInFlight = false }
+            }
         } catch (_: Exception) { }
     }
 
@@ -6682,6 +6772,8 @@ class MainActivity : FragmentActivity() {
     fun routeFor(number: String): String? {
         val p = prefs()
         defaultRouteFor(number)?.let { return it }
+        /* More options → time-based call route (a per-number saved route still wins). */
+        MoreOpt.scheduledRouteNow(this)?.takeIf { routeAvailable(it) }?.let { return it }
         resolveSmartRoute(number, RoutingRuleStore.all(this))?.takeIf { routeAvailable(it) }?.let { return it }
         if (!p.getBoolean("setting:Ask before each call", false)) {
             p.getString("route:default", null)?.takeIf { routeAvailable(it) }?.let { return it }
@@ -7022,6 +7114,8 @@ class MainActivity : FragmentActivity() {
         maybeCheckForUpdates()
         offerPendingUpdateInstall(intent)
         uiFontScale = prefs().getFloat("font:scale", 1f)
+        /* More options → auto-delete old recordings and SIP history on launch. */
+        Thread { try { MoreOpt.cleanupOldData(applicationContext) } catch (_: Throwable) { } }.start()
         registerDataObservers()
         refreshData()
         setContent {
@@ -7048,8 +7142,10 @@ class MainActivity : FragmentActivity() {
 
     override fun onResume() {
         super.onResume(); resumeTick++; foregroundTick++; CallBridge.activity = this; scheduleDataRefresh(150); SipEngine.refreshRegisters()
+        try { restoreReadyUpdate() } catch (_: Exception) { }
         try { maybeCheckForUpdates() } catch (_: Exception) { }
         try { maybePromptBatteryExemption() } catch (_: Exception) { }
+        try { maybeFolderAutoBackup() } catch (_: Exception) { }
         /* Coming back to the app while a call runs (notification tap, recents, unlock) must
            land on the call screen instead of the last tab. */
         if (SipEngine.callActive) {
@@ -7067,6 +7163,22 @@ class MainActivity : FragmentActivity() {
 
     override fun onPause() {
         super.onPause()
+    }
+
+    /* More options → press Volume-up while a call is ringing to answer it (SIP or SIM). */
+    override fun dispatchKeyEvent(event: android.view.KeyEvent): Boolean {
+        try {
+            if (event.action == android.view.KeyEvent.ACTION_DOWN &&
+                event.keyCode == android.view.KeyEvent.KEYCODE_VOLUME_UP && event.repeatCount == 0 &&
+                More2.volumeAnswer(this)
+            ) {
+                val sipRinging = SipEngine.callActive && !SipEngine.callConnected && SipEngine.lastCallState == "Incoming SIP call"
+                val cellRinging = TelecomCallBridge.currentCall != null && TelecomCallBridge.state == "Incoming cellular call"
+                if (sipRinging) { answerCall(); return true }
+                if (cellRinging) { answerCellCall(); return true }
+            }
+        } catch (_: Throwable) { }
+        return super.dispatchKeyEvent(event)
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -7087,9 +7199,9 @@ class MainActivity : FragmentActivity() {
         val inUpdateDir = try { f.canonicalPath.startsWith(UpdateChecker.updateDir(this).canonicalPath + File.separator) } catch (_: Exception) { false }
         if (!inUpdateDir || !f.exists() || f.length() < 1_000_000L) return
         updateReadyApk = path
-        updateStatus = "Downloaded · tap Install"
+        updateStatus = "Downloaded · opening the installer…"
         mainHandler.postDelayed({
-            if (!UpdateChecker.canInstall(this)) updateNeedsPermission = true else launchInstaller(f)
+            try { autoInstallAt = 0L; autoInstallReady() } catch (_: Throwable) { }
         }, 900L)
     }
 
@@ -7257,11 +7369,11 @@ class MainActivity : FragmentActivity() {
 
     fun installedVersion(): String = UpdateChecker.currentVersion(this)
 
-    /** Every app start / resume, at most once per 30 minutes; the manual row always checks. */
+    /** Every app start / resume, at most once per 10 minutes; the manual row always checks. */
     fun maybeCheckForUpdates() {
         if (!autoUpdateEnabled()) return
         val last = prefs().getLong("update:lastCheck", 0L)
-        if (System.currentTimeMillis() - last < 30L * 60 * 1000) return
+        if (System.currentTimeMillis() - last < 10L * 60 * 1000) return
         checkForUpdates(manual = false)
     }
 
@@ -7271,32 +7383,127 @@ class MainActivity : FragmentActivity() {
      * is posted and the dialog offers Install. Only the final Android install confirmation is
      * left for the owner - that one tap cannot be automated for a sideloaded app.
      */
+    /* Automatic installer state: one automatic attempt per 10 minutes, and an immediate
+       attempt once "install unknown apps" has just been granted. */
+    private var autoInstallAt = 0L
+    private var installBlockedByPermission = false
+    private var permissionPromptedAuto = false
+
+    private fun persistReadyUpdate(version: String, path: String) {
+        try { prefs().edit().putString("update:readyApk", path).putString("update:readyVersion", version).apply() } catch (_: Throwable) { }
+    }
+
+    /**
+     * Installs the already downloaded + verified APK with no navigation: silently through root
+     * when the phone is rooted, otherwise the Android installer is opened right away (one
+     * system confirmation tap, the most Android allows for a sideloaded app).
+     */
+    fun autoInstallReady() {
+        try {
+            if (updateDownloading) return
+            val path = updateReadyApk.ifBlank { prefs().getString("update:readyApk", "").orEmpty() }
+            if (path.isBlank()) return
+            val f = File(path)
+            val inDir = try { f.canonicalPath.startsWith(UpdateChecker.updateDir(this).canonicalPath + File.separator) } catch (_: Exception) { false }
+            if (!inDir || !f.exists() || f.length() < 1_000_000L) { updateReadyApk = ""; return }
+            updateReadyApk = path
+            if (!UpdateChecker.canInstall(this)) {
+                installBlockedByPermission = true
+                updateStatus = "Allow “Install unknown apps” — the update continues by itself"
+                /* Ask automatically once per app session; the Updates row can always re-open it. */
+                if (!updateNeedsPermission && !permissionPromptedAuto) {
+                    permissionPromptedAuto = true
+                    showUpdateDialog = false
+                    updateNeedsPermission = true
+                }
+                return
+            }
+            if (installBlockedByPermission) { installBlockedByPermission = false; autoInstallAt = 0L }
+            updateNeedsPermission = false
+            val now = System.currentTimeMillis()
+            if (now - autoInstallAt < 10L * 60 * 1000) return
+            autoInstallAt = now
+            updateStatus = "Opening the Android installer…"
+            lifecycleScope.launch {
+                val silent = withContext(Dispatchers.IO) { try { AutoUpdate.rootInstall(this@MainActivity, f) } catch (_: Throwable) { false } }
+                if (!silent) {
+                    if (updateStatus == "Opening the Android installer…") updateStatus = "Downloaded · confirm Install"
+                    showUpdateDialog = false
+                    launchInstaller(f)
+                }
+            }
+        } catch (_: Throwable) { }
+    }
+
+    /** Picks up an APK that the background updater downloaded in an earlier session. */
+    private fun restoreReadyUpdate() {
+        try {
+            val path = prefs().getString("update:readyApk", "").orEmpty()
+            val ver = prefs().getString("update:readyVersion", "").orEmpty()
+            if (path.isBlank()) return
+            val f = File(path)
+            val inDir = try { f.canonicalPath.startsWith(UpdateChecker.updateDir(this).canonicalPath + File.separator) } catch (_: Exception) { false }
+            if (!inDir || !f.exists() || f.length() < 1_000_000L || ver.isBlank() || !UpdateChecker.isNewer(ver, installedVersion())) {
+                /* stale: already installed or removed by prune() */
+                prefs().edit().remove("update:readyApk").remove("update:readyVersion").apply()
+                if (updateReadyApk == path) updateReadyApk = ""
+                return
+            }
+            updateReadyApk = path
+            if (updateInfo == null || updateInfo?.version != ver) {
+                updateInfo = UpdateInfo(
+                    version = ver,
+                    tag = "callerx-v$ver",
+                    notes = "",
+                    apkUrl = "",
+                    apkName = "",
+                    apkSize = 0L,
+                    pageUrl = "https://github.com/mdreanislam01-ai/REAN-SIP/releases/tag/callerx-v$ver"
+                )
+            }
+            if (updateStatus.isBlank()) updateStatus = "Downloaded · installing automatically"
+            mainHandler.postDelayed({
+                try { if (!SipEngine.callActive) autoInstallReady() } catch (_: Throwable) { }
+            }, 900L)
+        } catch (_: Throwable) { }
+    }
+
     fun autoDownloadUpdate(info: UpdateInfo) {
         if (updateBusy || updateDownloading) return
         /* Download even before "install unknown apps" is granted: the APK is then ready and
-           only the permission tap is left when the owner presses Install. */
+           only the permission tap is left — after which the install starts by itself. */
         if (updateReadyApk.isNotBlank() && File(updateReadyApk).exists()) {
-            if (File(updateReadyApk).name == "callerx-${info.version}.apk") return
+            if (File(updateReadyApk).name == "callerx-${info.version}.apk") {
+                persistReadyUpdate(info.version, updateReadyApk)
+                autoInstallReady()
+                return
+            }
             updateReadyApk = ""   // an older download: a newer release is out
         }
+        if (!AutoUpdate.begin()) return
         updateDownloading = true
         updateProgress = 0f
         lifecycleScope.launch {
-            val path = withContext(Dispatchers.IO) {
-                try {
-                    UpdateChecker.prune(this@MainActivity)
-                    val file = UpdateChecker.download(this@MainActivity, info) { p -> updateProgress = p }
-                    val problem = UpdateChecker.verify(this@MainActivity, file, info)
-                    if (problem == null) file.absolutePath else ""
-                } catch (_: Exception) { "" }
-            }
+            val path = try {
+                withContext(Dispatchers.IO) {
+                    try {
+                        UpdateChecker.prune(this@MainActivity)
+                        val file = UpdateChecker.download(this@MainActivity, info) { p -> updateProgress = p }
+                        val problem = UpdateChecker.verify(this@MainActivity, file, info)
+                        if (problem == null) file.absolutePath else ""
+                    } catch (_: Exception) { "" }
+                }
+            } finally { AutoUpdate.end() }
             updateDownloading = false
             if (path.isNotBlank()) {
                 updateReadyApk = path
                 updateProgress = 1f
-                updateStatus = "Downloaded · tap Install"
+                persistReadyUpdate(info.version, path)
+                updateStatus = "Downloaded · opening the installer…"
                 notifyUpdateReady(info.version)
-                if (!showUpdateDialog) showUpdateDialog = true
+                showUpdateDialog = true
+                /* Hands-free: open the installer on its own once the download finishes. */
+                mainHandler.postDelayed({ try { autoInstallReady() } catch (_: Throwable) { } }, 800L)
             }
         }
     }
@@ -7386,6 +7593,8 @@ class MainActivity : FragmentActivity() {
 
     /** Permission screen for "install unknown apps" (Android 8+ always asks once). */
     fun openInstallPermission() {
+        /* Coming back from this screen re-checks the permission, so reset the one-time auto prompt. */
+        permissionPromptedAuto = false
         try { startActivity(UpdateChecker.installPermissionIntent(this)) } catch (_: Exception) {
             errorMessage = "Open Settings → Apps → CallerX → Install unknown apps to allow updates."
         }
@@ -7399,29 +7608,34 @@ class MainActivity : FragmentActivity() {
         val ready = updateReadyApk
         if (ready.isNotBlank()) {
             val f = File(ready)
-            if (f.exists() && f.length() > 1_000_000L && f.name == "callerx-${info.version}.apk") { launchInstaller(f); return }
+            if (f.exists() && f.length() > 1_000_000L && f.name == "callerx-${info.version}.apk") { autoInstallAt = 0L; autoInstallReady(); return }
             updateReadyApk = ""
         }
+        if (!AutoUpdate.begin()) return
         updateDownloading = true
         updateProgress = 0f
         lifecycleScope.launch {
-            val result = withContext(Dispatchers.IO) {
-                try {
-                    UpdateChecker.prune(this@MainActivity)
-                    val file = UpdateChecker.download(this@MainActivity, info) { p -> updateProgress = p }
-                    val problem = UpdateChecker.verify(this@MainActivity, file, info)
-                    if (problem != null) problem else file.absolutePath
-                } catch (e: Exception) {
-                    "Update download failed: ${e.message ?: "network error"}"
+            val result = try {
+                withContext(Dispatchers.IO) {
+                    try {
+                        UpdateChecker.prune(this@MainActivity)
+                        val file = UpdateChecker.download(this@MainActivity, info) { p -> updateProgress = p }
+                        val problem = UpdateChecker.verify(this@MainActivity, file, info)
+                        if (problem != null) problem else file.absolutePath
+                    } catch (e: Exception) {
+                        "Update download failed: ${e.message ?: "network error"}"
+                    }
                 }
-            }
+            } finally { AutoUpdate.end() }
             updateDownloading = false
             if (result.endsWith(".apk")) {
                 updateProgress = 1f
                 updateReadyApk = result
+                persistReadyUpdate(info.version, result)
+                val silent = withContext(Dispatchers.IO) { try { AutoUpdate.rootInstall(this@MainActivity, java.io.File(result)) } catch (_: Throwable) { false } }
                 /* PackageInstaller session first: it is the supported path on Android 12+ and
                    the one that actually shows the install screen on 14/15/16. */
-                launchInstaller(java.io.File(result))
+                if (!silent) { showUpdateDialog = false; launchInstaller(java.io.File(result)) }
             } else {
                 updateStatus = ""
                 errorMessage = result.removePrefix("KEY_MIGRATION:")
@@ -7666,7 +7880,7 @@ class MainActivity : FragmentActivity() {
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun CallerXApp(activity: MainActivity) {
-    var tab by rememberSaveable { mutableStateOf("Calls") }
+    var tab by rememberSaveable { mutableStateOf(More2.startTab(activity)) }
     var screen by rememberSaveable { mutableStateOf("home") }
     /* v1.5.102 — first run: one Zoiper-style screen that adds the SIP account, instead of an
        empty dialler with no account and a call that silently fails. */
@@ -7734,7 +7948,7 @@ private fun CallerXApp(activity: MainActivity) {
                 androidx.lifecycle.Lifecycle.Event.ON_START -> {
                     val pin = prefs.getString("applock:pin", "") ?: ""
                     val callLive = TelecomCallBridge.currentCall != null || SipEngine.callActive
-                    if (pin.isNotBlank() && stoppedAt > 0L && !callLive && System.currentTimeMillis() - stoppedAt > 30_000L) unlocked = false
+                    if (pin.isNotBlank() && stoppedAt > 0L && !callLive && System.currentTimeMillis() - stoppedAt >= MoreOpt.lockTimeoutMs(prefs)) unlocked = false
                     stoppedAt = 0L
                 }
                 else -> {}
@@ -7826,18 +8040,24 @@ private fun CallerXApp(activity: MainActivity) {
                 val num = payload.substringBefore("|")
                 val nm = payload.substringAfter("|", num).ifBlank { num }
                 if (num.isNotBlank()) {
-                    val route = activity.routeFor(num)
-                    if (route != null) {
-                        when {
-                            route == "SIP" || route.startsWith("SIP#") -> {
-                                activity.activeNumber = num; activity.activeCallName = nm
-                                if (activity.startSipCall(num, nm, route.removePrefix("SIP#").toIntOrNull() ?: -1)) screen = "call"
-                            }
-                            route == "SIM 1" -> activity.startCellCall(num, 0)
-                            route == "SIM 2" -> activity.startCellCall(num, 1)
-                        }
+                    val blockedRule = MoreOpt.outgoingBlocked(activity, num)
+                    if (blockedRule != null) {
+                        activity.errorMessage = lx("Outgoing calls matching “$blockedRule” are blocked (More options).", "“$blockedRule” এর সাথে মিলে যাওয়া কল ব্লক করা আছে (আরও অপশন)।")
                     } else {
-                        number = num; screen = "dialer"
+                        val routed = MoreOpt.applyDialRules(activity, num)
+                        val route = activity.routeFor(routed)
+                        if (route != null) {
+                            when {
+                                route == "SIP" || route.startsWith("SIP#") -> {
+                                    activity.activeNumber = routed; activity.activeCallName = nm
+                                    if (activity.startSipCall(routed, nm, route.removePrefix("SIP#").toIntOrNull() ?: -1)) screen = "call"
+                                }
+                                route == "SIM 1" -> activity.startCellCall(routed, 0)
+                                route == "SIM 2" -> activity.startCellCall(routed, 1)
+                            }
+                        } else {
+                            number = routed; screen = "dialer"
+                        }
                     }
                 }
             }
@@ -7958,7 +8178,14 @@ private fun CallerXApp(activity: MainActivity) {
         }
     }
 
-    val color = Palette[accent.coerceIn(Palette.indices)]
+    /* More options → custom accent colour, Material You (Android 12+) and app font. */
+    val uiRev = More2.uiTick
+    val customAccent = MoreOpt.customAccent(context)
+    val dynamicColorOn = MoreOpt.dynamicColor(context)
+    val color = if (customAccent != 0) Color(customAccent) else Palette[accent.coerceIn(Palette.indices)]
+    val appFont = More2.fontFamily(context)
+    val baseTypography = MaterialTheme.typography
+    val typography = remember(appFont, uiRev, baseTypography) { More2.applyFont(baseTypography, appFont) }
     /* AMOLED: pure black background so OLED pixels switch off (Settings → AMOLED black). */
     var amoled by remember { mutableStateOf(prefs.getBoolean("theme:amoled", false)) }
     /* "White" theme: pure white surfaces everywhere (the light counterpart of AMOLED black). */
@@ -7968,8 +8195,14 @@ private fun CallerXApp(activity: MainActivity) {
        A new ColorScheme object is a new value for MaterialTheme, so the old code invalidated
        every Text/Icon on screen whenever any root state changed (typing in the search box, the
        clock, an error message) — that was the main reason the UI felt slow. */
-    val scheme = remember(dark, amoled, pureWhite, color) {
-        if (dark && amoled) darkColorScheme(primary = color, onPrimary = Color.White, secondary = color, background = Color.Black, surface = Color(0xFF0B0B0D), surfaceVariant = Color(0xFF16171A), onSurface = Color(0xFFF2F5F8), onSurfaceVariant = Color(0xFF9AA6B2), outlineVariant = Color(0xFF2A2D33))
+    val scheme = remember(dark, amoled, pureWhite, color, dynamicColorOn) {
+        if (dynamicColorOn && Build.VERSION.SDK_INT >= 31) {
+            val dyn = if (dark) dynamicDarkColorScheme(context) else dynamicLightColorScheme(context)
+            if (dark && amoled) dyn.copy(background = Color.Black, surface = Color(0xFF0B0B0D), surfaceVariant = Color(0xFF16171A))
+            else if (pureWhite) dyn.copy(background = Color.White, surface = Color.White)
+            else dyn
+        }
+        else if (dark && amoled) darkColorScheme(primary = color, onPrimary = Color.White, secondary = color, background = Color.Black, surface = Color(0xFF0B0B0D), surfaceVariant = Color(0xFF16171A), onSurface = Color(0xFFF2F5F8), onSurfaceVariant = Color(0xFF9AA6B2), outlineVariant = Color(0xFF2A2D33))
         else if (dark) darkColorScheme(primary = color, onPrimary = Color.White, secondary = color, background = Color(0xFF0F1115), surface = Color(0xFF191D24), surfaceVariant = Color(0xFF232A33), onSurface = Color(0xFFF2F5F8), onSurfaceVariant = Color(0xFF9AA6B2), outlineVariant = Color(0xFF333A45))
         else if (pureWhite) lightColorScheme(primary = color, onPrimary = Color.White, secondary = color, background = Color.White, surface = Color.White, surfaceVariant = Color(0xFFF7F9FC), onSurface = Color(0xFF101828), onSurfaceVariant = Color(0xFF64748B), outlineVariant = Color(0xFFE6EBF1))
         else lightColorScheme(primary = color, onPrimary = Color.White, secondary = color, background = Color(0xFFF1F5F9), surface = Color.White, surfaceVariant = Color(0xFFF1F5F9), onSurface = Color(0xFF141A21), onSurfaceVariant = Color(0xFF64748B), outlineVariant = Color(0xFFE2E8F0))
@@ -8000,6 +8233,9 @@ private fun CallerXApp(activity: MainActivity) {
             }
             controller.isAppearanceLightStatusBars = !dark
             controller.isAppearanceLightNavigationBars = !dark
+            /* More options → screenshot protection (also hides the app in the recents preview). */
+            if (MoreOpt.secureScreen(context)) win.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+            else win.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
             /* Call screen must show over the lock screen and keep the screen on,
                otherwise locking the phone kills the visible call UI / mic. */
             if (screen == "call") {
@@ -8013,6 +8249,26 @@ private fun CallerXApp(activity: MainActivity) {
     }
 
     fun placeCall(route: String, num: String, name: String) {
+        /* More options → outgoing prefix block and dial rules (prefix / suffix / +880). */
+        val blockRule = MoreOpt.outgoingBlocked(activity, num)
+        if (blockRule != null) {
+            Toast.makeText(context, lx("Outgoing calls matching “$blockRule” are blocked", "“$blockRule” এর সাথে মিলে যাওয়া কল ব্লক করা আছে"), Toast.LENGTH_LONG).show()
+            return
+        }
+        val dialNum = MoreOpt.applyDialRules(activity, num)
+        /* More options → daily minute limit (uses the call history already in memory). */
+        val dayLimit = MoreOpt.dailyLimitMin(context)
+        if (dayLimit > 0) {
+            val startOfDay = java.util.Calendar.getInstance().apply {
+                set(java.util.Calendar.HOUR_OF_DAY, 0); set(java.util.Calendar.MINUTE, 0)
+                set(java.util.Calendar.SECOND, 0); set(java.util.Calendar.MILLISECOND, 0)
+            }.timeInMillis
+            val usedMin = recentCalls.filter { it.ts >= startOfDay }.sumOf { it.dur } / 60L
+            if (usedMin >= dayLimit) {
+                Toast.makeText(context, lx("Daily call limit reached ($usedMin/$dayLimit min) — try again tomorrow", "দৈনিক কল সীমা পূর্ণ ($usedMin/$dayLimit মি.) — আগামীকাল চেষ্টা করুন"), Toast.LENGTH_LONG).show()
+                return
+            }
+        }
         val bCfg = BudgetStore.load(context)
         val bSum = computeBudgetSummary(recentCalls, bCfg)
         if ((route == "SIP" || route.startsWith("SIP#")) && bCfg.sipLimitMin > 0 && bSum.sipUsedMin >= bCfg.sipLimitMin) {
@@ -8022,17 +8278,22 @@ private fun CallerXApp(activity: MainActivity) {
         }
         when {
             route == "SIP" || route.startsWith("SIP#") -> {
-                activity.activeNumber = num; activity.activeCallName = name
+                activity.activeNumber = dialNum; activity.activeCallName = name
                 val idx = route.removePrefix("SIP#").toIntOrNull() ?: -1
-                if (activity.startSipCall(num, name, idx)) { screen = "call"; number = "" }   // keypad is cleared once the call starts
+                if (activity.startSipCall(dialNum, name, idx)) { screen = "call"; number = "" }   // keypad is cleared once the call starts
             }
-            route == "SIM 1" -> { activity.startCellCall(num, 0); number = "" }
-            route == "SIM 2" -> { activity.startCellCall(num, 1); number = "" }
+            route == "SIM 1" -> { activity.startCellCall(dialNum, 0); number = "" }
+            route == "SIM 2" -> { activity.startCellCall(dialNum, 1); number = "" }
         }
     }
     fun requestCall(num: String, name: String, forceSheet: Boolean = false) {
         val clean = num.filter { it.isDigit() || it == '+' || it == '*' || it == '#' }
         if (clean.isBlank()) { activity.errorMessage = lx("Enter a phone number first.", "আগে একটি নম্বর লিখুন।"); return }
+        val blockRule = MoreOpt.outgoingBlocked(activity, clean)
+        if (blockRule != null) {
+            activity.errorMessage = lx("Outgoing calls matching “$blockRule” are blocked (More options).", "“$blockRule” এর সাথে মিলে যাওয়া কল ব্লক করা আছে (আরও অপশন)।")
+            return
+        }
         if (!forceSheet) {
             val route = activity.routeFor(clean)
             if (route != null) { placeCall(route, clean, name); return }
@@ -8045,7 +8306,7 @@ private fun CallerXApp(activity: MainActivity) {
         showCallSheet = true
     }
 
-    MaterialTheme(colorScheme = scheme) {
+    MaterialTheme(colorScheme = scheme, typography = typography) {
       /* Phones get the full width; tablets and landscape get a centred 520dp column
          so the dialer and lists never stretch across a 10" screen. */
       Box(Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
@@ -8168,12 +8429,16 @@ private fun CallerXApp(activity: MainActivity) {
                 },
                 onVideoCall = {
                     val clean = number.filter { it.isDigit() || it == '+' || it == '*' || it == '#' }
+                    val blockedRule = if (clean.isNotBlank()) MoreOpt.outgoingBlocked(activity, clean) else null
                     if (clean.isBlank()) {
                         activity.errorMessage = lx("Enter a phone number first.", "আগে একটি নম্বর লিখুন।")
+                    } else if (blockedRule != null) {
+                        activity.errorMessage = lx("Outgoing calls matching “$blockedRule” are blocked (More options).", "“$blockedRule” এর সাথে মিলে যাওয়া কল ব্লক করা আছে (আরও অপশন)।")
                     } else {
+                        val dialNum = MoreOpt.applyDialRules(activity, clean)
                         val match = contacts.firstOrNull { canonicalDigits(it.number) == canonicalDigits(clean) }?.name ?: "Dialed number"
-                        activity.activeNumber = clean; activity.activeCallName = match
-                        if (activity.startSipCall(clean, match, video = true)) { screen = "call"; number = "" }
+                        activity.activeNumber = dialNum; activity.activeCallName = match
+                        if (activity.startSipCall(dialNum, match, video = true)) { screen = "call"; number = "" }
                     }
                 },
                 onSipChat = { peer, peerName -> sipChatTarget = peer to peerName },
@@ -8207,7 +8472,7 @@ private fun CallerXApp(activity: MainActivity) {
         } else if (screen == "theme") {
             ThemeScreen(
                 selected = accent,
-                onSelect = { accent = it; prefs.edit().putInt("accent", it).apply() },
+                onSelect = { accent = it; prefs.edit().putInt("accent", it).putInt("theme:customAccent", 0).putBoolean("theme:dynamic", false).apply() },
                 dark = dark,
                 onDark = { dark = it; prefs.edit().putBoolean("dark", it).apply() },
                 white = pureWhite,
@@ -8766,7 +9031,7 @@ private fun CallerXApp(activity: MainActivity) {
                 text = {
                     Column(Modifier.heightIn(max = 360.dp).verticalScroll(rememberScrollState())) {
                         Text(
-                            "Installed: v${activity.installedVersion()}. The APK is downloaded inside CallerX and handed to the Android installer — your SIP accounts, recordings and backups stay untouched.",
+                            "Installed: v${activity.installedVersion()}. Updates are downloaded and installed automatically inside CallerX — your SIP accounts, recordings, settings and backups stay untouched. On rooted phones it installs without any tap; otherwise Android only asks you to confirm the install.",
                             fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                         if (info != null && info.notes.isNotBlank()) {
@@ -8776,7 +9041,7 @@ private fun CallerXApp(activity: MainActivity) {
                         if (activity.updateDownloading) {
                             Spacer(Modifier.height(10.dp))
                             LinearProgressIndicator(progress = { activity.updateProgress }, modifier = Modifier.fillMaxWidth())
-                            Text("Downloading… ${(activity.updateProgress * 100).toInt()}%", fontSize = 11.5.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(top = 4.dp))
+                            Text("Downloading automatically… ${(activity.updateProgress * 100).toInt()}%", fontSize = 11.5.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(top = 4.dp))
                         }
                         if (activity.updateStatus.isNotBlank()) {
                             Spacer(Modifier.height(8.dp))
@@ -8785,7 +9050,7 @@ private fun CallerXApp(activity: MainActivity) {
                         if (activity.updateReadyApk.isNotBlank() && !activity.updateDownloading) {
                             Spacer(Modifier.height(6.dp))
                             Text(
-                                "Downloaded and verified on this phone - only the Android install confirmation is left.",
+                                "Downloaded and verified — the installer opens automatically. If Android asks, tap Install to finish.",
                                 fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
                         }
@@ -8799,7 +9064,7 @@ private fun CallerXApp(activity: MainActivity) {
                     TextButton(enabled = !activity.updateDownloading, onClick = { activity.startUpdateDownload() }) {
                         Text(
                             when {
-                                activity.updateDownloading -> "Downloading…"
+                                activity.updateDownloading -> "Downloading automatically…"
                                 activity.updateReadyApk.isNotBlank() -> "Install now"
                                 else -> "Update now"
                             }
@@ -8823,7 +9088,7 @@ private fun CallerXApp(activity: MainActivity) {
             AlertDialog(
                 onDismissRequest = { activity.updateNeedsPermission = false },
                 title = { Text("Allow CallerX to install updates") },
-                text = { Text("Android requires one extra permission for in-app updates. Tap Open settings → allow \"Install unknown apps\" for CallerX → come back and press Update now. After this, updating takes two taps.", fontSize = 12.5.sp) },
+                text = { Text("Android requires one extra permission for automatic in-app updates. Tap Open settings → allow \"Install unknown apps\" for CallerX → come back. The update installs by itself as soon as you return; after this one time, future updates need no setup at all (and on a rooted phone, no taps at all).", fontSize = 12.5.sp) },
                 confirmButton = {
                     TextButton(onClick = { activity.updateNeedsPermission = false; activity.openInstallPermission() }) { Text("Open settings") }
                 },
@@ -9030,13 +9295,17 @@ private fun AppNavBar(tab: String, updateBadge: Boolean = false, onSelect: (Stri
     val accent = MaterialTheme.colorScheme.primary
     val surface = MaterialTheme.colorScheme.surface
     val inactive = MaterialTheme.colorScheme.onSurfaceVariant
+    val navContext = LocalContext.current
     val items = listOf(
         Triple("Calls", lx("Calls", "কল"), Icons.Filled.Call),
         Triple("Favorites", lx("Favorites", "প্রিয়"), Icons.Filled.Star),
         Triple("Contacts", lx("Contacts", "কন্টাক্ট"), Icons.Filled.Contacts),
         Triple("Messages", lx("Messages", "মেসেজ"), Icons.AutoMirrored.Filled.Message),
         Triple("Settings", lx("Settings", "সেটিংস"), Icons.Filled.Settings)
-    )
+    ).filter { item ->
+        !(item.first == "Favorites" && More2.hideFavorites(navContext)) &&
+            !(item.first == "Messages" && More2.hideMessages(navContext))
+    }
     Surface(color = surface, shadowElevation = 14.dp) {
         Row(
             Modifier.fillMaxWidth().navigationBarsPadding().padding(top = 6.dp, bottom = 4.dp),
@@ -9595,8 +9864,16 @@ private object AvatarCache {
 @Composable
 private fun PersonAvatar(person: Person, photoUri: String, tint: Color, size: androidx.compose.ui.unit.Dp, onClick: () -> Unit) {
     val context = LocalContext.current
-    var bitmap by remember(photoUri) { mutableStateOf(AvatarCache.get(photoUri)) }
-    LaunchedEffect(photoUri) {
+    val avatarShape = More2.avatarShape(context)
+    val hidePhotos = More2.hidePhotos(context)
+    val clipShape: androidx.compose.ui.graphics.Shape = when (avatarShape) {
+        1 -> RoundedCornerShape(30)
+        2 -> androidx.compose.ui.graphics.RectangleShape
+        else -> CircleShape
+    }
+    var bitmap by remember(photoUri, hidePhotos) { mutableStateOf(if (hidePhotos) null else AvatarCache.get(photoUri)) }
+    LaunchedEffect(photoUri, hidePhotos) {
+        if (hidePhotos) { bitmap = null; return@LaunchedEffect }
         if (bitmap != null) return@LaunchedEffect
         bitmap = withContext(Dispatchers.IO) {
             try {
@@ -9620,8 +9897,8 @@ private fun PersonAvatar(person: Person, photoUri: String, tint: Color, size: an
             } catch (_: Exception) { null }
         }
     }
-    Box(Modifier.size(size).clip(CircleShape).background(tint.copy(alpha = 0.14f)).clickable(onClick = onClick), contentAlignment = Alignment.Center) {
-        val bmp = bitmap
+    Box(Modifier.size(size).clip(clipShape).background(tint.copy(alpha = 0.14f)).clickable(onClick = onClick), contentAlignment = Alignment.Center) {
+        val bmp = if (hidePhotos) null else bitmap
         if (bmp != null) Image(bmp, person.name, modifier = Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
         else Text(person.initials.take(1).uppercase(), color = tint, fontWeight = FontWeight.Bold, fontSize = (size.value * 0.37f).coerceIn(13f, 36f).sp)
     }
@@ -9991,8 +10268,8 @@ private fun CallsTab(
                 }
                 grouped.forEachIndexed { i, g ->
                     val p = g.first
-                    val day = relDay(p.ts)
-                    val prevDay = if (i > 0) relDay(grouped[i - 1].first.ts) else ""
+                    val day = MoreOpt.dateLabel(context, p.ts) ?: relDay(p.ts)
+                    val prevDay = if (i > 0) (MoreOpt.dateLabel(context, grouped[i - 1].first.ts) ?: relDay(grouped[i - 1].first.ts)) else ""
                     if (day.isNotBlank() && day != prevDay) {
                         item(key = "day-$i-$day") { SectionTitle(day.uppercase()) }
                     }
@@ -11023,6 +11300,17 @@ private fun NativeCallScreen(
             while (true) { tick = System.currentTimeMillis(); delay(1000) }
         }
     }
+    /* More options → call duration warning: one toast + buzz after the chosen number of minutes. */
+    val warnAfterMin = remember(number, activity.resumeTick) { MoreOpt.durationWarnMin(context) }
+    var durationWarned by remember(number, startedAt) { mutableStateOf(false) }
+    LaunchedEffect(tick, isConnected, startedAt, warnAfterMin) {
+        if (warnAfterMin > 0 && isConnected && startedAt > 0L && !durationWarned &&
+            tick - startedAt >= warnAfterMin * 60_000L) {
+            durationWarned = true
+            toastMsg = lx("Call duration: $warnAfterMin min — consider ending the call.", "কল চলছে $warnAfterMin মিনিট — কল শেষ করার কথা ভাবুন।")
+            MoreOpt.endVibrate(context)
+        }
+    }
     LaunchedEffect(activity.recording) {
         if (!activity.recording) {
             recSec = 0L
@@ -11034,6 +11322,7 @@ private fun NativeCallScreen(
         }
     }
 
+    val hideCallTimer = remember(activity.resumeTick) { More2.hideCallTimer(context) }
     val durationSec = if (startedAt > 0L) ((tick - startedAt).coerceAtLeast(0L) / 1000L) else 0L
     val durationText = String.format(java.util.Locale.US, "%02d:%02d", durationSec / 60, durationSec % 60)
     val recTimerText = String.format(java.util.Locale.US, "REC %02d:%02d", recSec / 60, recSec % 60)
@@ -11392,7 +11681,7 @@ private fun NativeCallScreen(
                                 text = when (callPhase) {
                                     "incoming" -> if (isCell) lx("Incoming SIM Call…", "ইনকামিং SIM কল…") else lx("Incoming SIP Call…", "ইনকামিং SIP কল…")
                                     "connecting" -> rawState.ifBlank { lx("Connecting…", "সংযোগ হচ্ছে…") }
-                                    else -> "${lx("Connected", "কল রিসিভ")} · $durationText"
+                                    else -> if (hideCallTimer) lx("Connected", "কল রিসিভ") else "${lx("Connected", "কল রিসিভ")} · $durationText"
                                 },
                                 color = if (callPhase == "active") green else textPrimary,
                                 fontSize = 13.sp,
@@ -12632,7 +12921,7 @@ private fun NativeCallScreen(
                     modifier = Modifier.align(Alignment.TopStart).padding(16.dp)
                 ) {
                     Text(
-                        "$name · $durationText",
+                        if (hideCallTimer) name else "$name · $durationText",
                         color = Color.White,
                         fontSize = 12.5.sp,
                         fontWeight = FontWeight.SemiBold,
@@ -12999,7 +13288,7 @@ private fun ContactDetailScreen(
                         val typeWord = if (missed) "Missed" else if (outgoing) "Outgoing" else "Received"
                         Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp), verticalAlignment = Alignment.CenterVertically) {
                             Column(Modifier.weight(1f)) {
-                                Text("${relDay(h.ts)} ${h.time}".trim(), fontSize = 15.sp, fontWeight = FontWeight.Medium, color = MaterialTheme.colorScheme.onSurface)
+                                Text("${MoreOpt.dateLabel(context, h.ts) ?: relDay(h.ts)} ${h.time}".trim(), fontSize = 15.sp, fontWeight = FontWeight.Medium, color = MaterialTheme.colorScheme.onSurface)
                                 Text(h.source, fontSize = 12.sp, color = secondaryText)
                             }
                             Text("$typeWord ${fmtDur(h.dur)}".trim(), fontSize = 13.sp, color = if (missed) Color(0xFFD64545) else secondaryText)
@@ -13732,6 +14021,7 @@ private fun SettingsScreen(
         SettingsGroup("recordings", lx("Recording & quality", "রেকর্ডিং ও কল মান"), lx("Auto record, saved recordings, quality", "অটো রেকর্ড, সংরক্ষিত রেকর্ডিং, মান"), Icons.Filled.Mic),
         SettingsGroup("backup", lx("Backup & restore", "ব্যাকআপ ও রিস্টোর"), lx("Profile, cloud folder sync, encryption, restore", "প্রোফাইল, ক্লাউড ফোল্ডার সিঙ্ক, রিস্টোর"), Icons.Filled.CloudUpload),
         SettingsGroup("appearance", lx("Appearance", "ডিজাইন ও ভাষা"), lx("Language, theme, dark mode, text size", "ভাষা, থিম, ডার্ক মোড, লেখার আকার"), Icons.Filled.Palette),
+        SettingsGroup("more", lx("More options", "আরও অপশন"), lx("Smart extras: ring, routing, privacy, theme & data", "স্মার্ট এক্সট্রা: রিং, রাউটিং, গোপনীয়তা, থিম ও ডেটা"), Icons.Filled.Tune),
         SettingsGroup("lock", lx("App lock & call alerts", "অ্যাপ লক ও কল অ্যালার্ট"), lx("PIN, fingerprint, lock screen, alerts", "পিন, ফিঙ্গারপ্রিন্ট, লক স্ক্রিন, অ্যালার্ট"), Icons.Filled.Lock),
         SettingsGroup("dialer", lx("Dialer & permissions", "ডায়ালার ও অনুমতি"), lx("Default dialer, Android permissions, power", "ডিফল্ট ডায়ালার, অনুমতি, ব্যাটারি"), Icons.Filled.Phone),
         SettingsGroup("updates", lx("App updates & support", "অ্যাপ আপডেট ও সাপোর্ট"), lx("Version, updates, crash log, diagnostics", "ভার্সন, আপডেট, ক্র্যাশ লগ, ডায়াগনস্টিকস"), Icons.Filled.SystemUpdate)
@@ -13763,6 +14053,10 @@ private fun SettingsScreen(
         "recordings" -> "${activity.recordingCount()} ${lx("saved", "সংরক্ষিত")} · ${lx("auto record", "অটো রেকর্ড")} ${if (autoRec) lx("on", "চালু") else lx("off", "বন্ধ")}"
         "backup" -> if (activity.backupPasswordSet()) "${lx("Encrypted backups on", "এনক্রিপ্টেড ব্যাকআপ চালু")} · ${activity.lastBackupLabel()}" else activity.lastBackupLabel()
         "appearance" -> "${lx("Text", "লেখা")} ${when { fontScale < 0.95f -> lx("small", "ছোট"); fontScale > 1.25f -> lx("extra large", "খুব বড়"); fontScale > 1.05f -> lx("large", "বড়"); else -> lx("default", "স্বাভাবিক") }} · ${if (dark) lx("dark", "ডার্ক") else lx("light", "লাইট")}${if (dark && amoled) " · AMOLED" else ""}"
+        "more" -> {
+            val on = listOf(MoreOpt.increasingRing(context), MoreOpt.incognito(context), MoreOpt.whitelistOn(context), MoreOpt.blockPrivate(context), MoreOpt.secureScreen(context), MoreOpt.scheduleEnabled(context), MoreOpt.customAccent(context) != 0, MoreOpt.dynamicColor(context), MoreOpt.autoDeleteDays(context) > 0).count { it }
+            "$on ${lx("smart extra(s) active", "টি স্মার্ট এক্সট্রা চালু")}"
+        }
         "lock" -> if (pinDraft.isBlank()) "${lx("App lock off", "অ্যাপ লক বন্ধ")} · ${lx("lock-screen calls", "লক স্ক্রিনে কল")} ${if (activity.callOverLockEnabled()) lx("on", "চালু") else lx("off", "বন্ধ")}" else "${lx("App lock on", "অ্যাপ লক চালু")} · ${lx("lock-screen calls", "লক স্ক্রিনে কল")} ${if (activity.callOverLockEnabled()) lx("on", "চালু") else lx("off", "বন্ধ")}"
         "dialer" -> if (activity.isDefaultDialer()) lx("Default dialer · permissions", "ডিফল্ট ডায়ালার · অনুমতি") else lx("Not default dialer · permissions", "ডিফল্ট ডায়ালার নয় · অনুমতি")
         "updates" -> "v${activity.installedVersion()}" + (activity.updateInfo?.let { " · v${it.version} ${lx("available", "উপলব্ধ")}" } ?: "")
@@ -13863,9 +14157,12 @@ private fun SettingsScreen(
                 text = {
                     Column {
                         listOf(
-                            Triple(0, "Short buzz", Icons.Filled.Sensors),
-                            Triple(1, "Double buzz", Icons.Filled.Vibration),
-                            Triple(2, "Long buzz", Icons.Filled.NotificationsActive)
+                            Triple(0, lx("Short buzz", "ছোট ভাইব্রেশন"), Icons.Filled.Sensors),
+                            Triple(1, lx("Double buzz", "ডাবল ভাইব্রেশন"), Icons.Filled.Vibration),
+                            Triple(2, lx("Long buzz", "দীর্ঘ ভাইব্রেশন"), Icons.Filled.NotificationsActive),
+                            Triple(3, lx("Heartbeat", "হার্টবিট"), Icons.Filled.Favorite),
+                            Triple(4, lx("Rapid", "দ্রুত"), Icons.Filled.Bolt),
+                            Triple(5, lx("Gentle", "মৃদু"), Icons.Filled.Spa)
                         ).forEach { (value, label, optIcon) ->
                             val selected = vibrationStyle == value
                             Row(
@@ -14396,14 +14693,14 @@ private fun SettingsScreen(
                 val sections = listOf(
                     lx("CALLING & SIP", "কলিং ও SIP") to listOf("sip", "calls", "missed", "recordings"),
                     lx("AUDIO & SECURITY", "অডিও ও নিরাপত্তা") to listOf("audio", "security", "lock"),
-                    lx("PERSONALIZATION & BACKUP", "ডিজাইন ও ব্যাকআপ") to listOf("appearance", "backup"),
+                    lx("PERSONALIZATION & BACKUP", "ডিজাইন ও ব্যাকআপ") to listOf("appearance", "more", "backup"),
                     lx("SYSTEM & UPDATES", "সিস্টেম ও আপডেট") to listOf("dialer", "updates")
                 )
                 val groupMap = groups.associateBy { it.id }
                 val groupTints = mapOf(
                     "sip" to Palette[0], "calls" to Palette[1], "missed" to Palette[3], "recordings" to Palette[7],
                     "audio" to Palette[6], "security" to Palette[2], "lock" to Palette[5],
-                    "appearance" to Palette[4], "backup" to Palette[0], "dialer" to Palette[1], "updates" to Palette[8]
+                    "appearance" to Palette[4], "more" to Palette[6], "backup" to Palette[0], "dialer" to Palette[1], "updates" to Palette[8]
                 )
                 sections.forEach { (secTitle, ids) ->
                     SectionTitle(secTitle)
@@ -14505,7 +14802,7 @@ private fun SettingsScreen(
                 "audio" -> if (!rowVisible("audio")) { } else {
                     SettingRow(Icons.Filled.RecordVoiceOver, Palette[1], lx("Voice clarity & noise control", "ভয়েস ক্লিয়ারিটি ও নয়েজ কন্ট্রোল"), "${VoiceProfileConfig.label(VoiceProfileConfig.current(context))} · ${lx("Echo cancel", "ইকো ক্যান্সেল")} ${if (VoiceProfileConfig.echoCancelEnabled(context)) lx("on", "চালু") else lx("off", "বন্ধ")}", onClick = { showVoiceProfile = true })
                     SettingRow(Icons.Filled.MusicNote, Palette[4], lx("Ringtone", "রিংটোন"), activity.ringtoneLabel(), onClick = { activity.pickRingtone() })
-                    SettingRow(Icons.Filled.Vibration, Palette[5], lx("Incoming vibration", "কল আসার ভাইব্রেশন"), when (vibrationStyle) { 0 -> lx("Short buzz", "ছোট ভাইব্রেশন"); 2 -> lx("Long buzz", "দীর্ঘ ভাইব্রেশন"); else -> lx("Double buzz", "ডাবল ভাইব্রেশন") }, onClick = { showVibration = true })
+                    SettingRow(Icons.Filled.Vibration, Palette[5], lx("Incoming vibration", "কল আসার ভাইব্রেশন"), MoreOpt.vibrationName(context), onClick = { showVibration = true })
                     SettingRow(Icons.Filled.Dialpad, Palette[1], lx("Keypad tones", "কীপ্যাড টোন"), if (prefs.getBoolean("setting:keypadTone", true)) lx("On · tone plays on key press", "চালু · বোতাম চাপলে শব্দ হবে") else lx("Off · silent dial pad", "বন্ধ · নীরব ডায়ালপ্যাড"), onClick = {
                         prefs.edit().putBoolean("setting:keypadTone", !prefs.getBoolean("setting:keypadTone", true)).apply()
                         activity.resumeTick++
@@ -14621,6 +14918,11 @@ private fun SettingsScreen(
                     SettingRow(Icons.Filled.FormatSize, Palette[1], lx("Text size", "লেখার আকার"), when { fontScale < 0.95f -> lx("Small (85%)", "ছোট (৮৫%)"); fontScale > 1.25f -> lx("Extra large (130%)", "খুব বড় (১৩০%)"); fontScale > 1.05f -> lx("Large (115%)", "বড় (১১৫%)"); else -> lx("Default (100%)", "স্বাভাবিক (১০০%)") }, onClick = { showFontSize = true })
                 }
 
+                /* ---------- More options (smart extras) ---------- */
+                "more" -> if (!rowVisible("more")) { } else {
+                    MoreOptionsBody(activity)
+                }
+
                 /* ---------- App lock & call alerts ---------- */
                 "lock" -> if (!rowVisible("lock")) { } else {
                     SettingRow(Icons.Filled.Lock, Palette[5], lx("App lock (PIN)", "অ্যাপ লক (পিন)"), if (pinDraft.isBlank()) lx("Off · lock with 4-digit PIN", "বন্ধ · ৪-অঙ্কের পিন দিন") else lx("On · PIN required on open", "চালু · অ্যাপ খুলতে পিন লাগবে"), onClick = { showPinDialog = true })
@@ -14670,7 +14972,7 @@ private fun SettingsScreen(
                         activity.updateDownloading -> "${lx("Downloading…", "ডাউনলোড হচ্ছে…")} ${(activity.updateProgress * 100).toInt()}%"
                         activity.updateBusy -> lx("Checking for updates…", "আপডেট খোঁজা হচ্ছে…")
                         upd != null && activity.updateReadyApk.isNotBlank() ->
-                            "v${upd.version} ${lx("downloaded · tap to install", "ডাউনলোড হয়েছে · ইনস্টল করতে ট্যাপ")}"
+                            "v${upd.version} ${lx("downloaded · installing automatically", "ডাউনলোড হয়েছে · নিজে থেকেই ইনস্টল হচ্ছে")}"
                         upd != null -> "v${upd.version} ${lx("available · tap to update", "পাওয়া গেছে · আপডেট করতে ট্যাপ করুন")}"
                         activity.updateDiag.isNotBlank() ->
                             "v${activity.installedVersion()} · ${lx("check blocked", "যাচাই ব্যর্থ")}: ${activity.updateDiag}"
@@ -14678,7 +14980,7 @@ private fun SettingsScreen(
                     }, onClick = {
                         if (activity.updateInfo != null) activity.showUpdateDialog = true else activity.checkForUpdates(manual = true)
                     })
-                    SettingRow(Icons.Filled.WifiTethering, Palette[1], lx("Check for updates automatically", "স্বয়ংক্রিয় আপডেট যাচাই"), if (activity.autoUpdateEnabled()) lx("On · checks and downloads in the background", "চালু · নিজে থেকেই যাচাই ও ডাউনলোড করে") else lx("Off · manual only", "বন্ধ · শুধু ম্যানুয়াল"), onClick = {
+                    SettingRow(Icons.Filled.WifiTethering, Palette[1], lx("Check for updates automatically", "স্বয়ংক্রিয় আপডেট যাচাই"), if (activity.autoUpdateEnabled()) lx("On · checks, downloads and installs automatically", "চালু · নিজে থেকেই যাচাই, ডাউনলোড ও ইনস্টল করে") else lx("Off · manual only", "বন্ধ · শুধু ম্যানুয়াল"), onClick = {
                         activity.setAutoUpdate(!activity.autoUpdateEnabled())
                     })
                     SettingRow(Icons.Filled.Troubleshoot, Palette[6], lx("Audio diagnostics", "অডিও ডায়াগনস্টিকস"), lx("Speaker / USB-C / Bluetooth devices report", "স্পিকার / USB-C / ব্লুটুথ ডিভাইস রিপোর্ট"), onClick = { showAudioDiag = true })
@@ -14775,6 +15077,42 @@ internal val SettingsIndex: List<SettingsEntry> = listOf(
     SettingsEntry("appearance", "AMOLED black", "AMOLED কালো", "amoled black oled battery"),
     SettingsEntry("appearance", "Text size", "লেখার আকার", "font text size scale zoom"),
     SettingsEntry("appearance", "Language", "ভাষা", "language bangla english bengali"),
+    /* ---- More options (smart extras) ---- */
+    SettingsEntry("more", "Keypad vibration", "কীপ্যাড কম্পন", "haptic vibration keypad keys feedback"),
+    SettingsEntry("more", "Start tab", "শুরুর ট্যাব", "start home tab launch default screen"),
+    SettingsEntry("more", "Date format in call history", "কল ইতিহাসে তারিখের ফরম্যাট", "date format pattern history day month year"),
+    SettingsEntry("more", "Custom accent & Material You", "কাস্টম রঙ ও Material You", "accent colour color hex material you dynamic wallpaper theme"),
+    SettingsEntry("more", "Ring volume & increasing ring", "রিং ভলিউম ও ক্রমে বাড়া রিং", "ring volume loud increasing crescendo ramp"),
+    SettingsEntry("more", "Vibration pattern", "ভাইব্রেশনের ধরন", "vibration pattern heartbeat rapid gentle buzz"),
+    SettingsEntry("more", "Quiet hours: days & always-ring numbers", "কোয়ায়েট আওয়ার: দিন ও ব্যতিক্রম নম্বর", "quiet hours days schedule exceptions always ring whitelist"),
+    SettingsEntry("more", "Caller announce voice", "কলার অ্যানাউন্স ভয়েস", "announce caller voice tts speed pitch contacts headset"),
+    SettingsEntry("more", "Auto-answer delay", "অটো-আনসারের দেরি", "auto answer delay timer headset"),
+    SettingsEntry("more", "Time-based call route", "সময়ভিত্তিক কল রুট", "time schedule route sip sim office hours"),
+    SettingsEntry("more", "Dial rules (prefix / suffix / +880)", "ডায়াল নিয়ম (প্রিফিক্স / সাফিক্স / +880)", "dial prefix suffix country code 880 outside line"),
+    SettingsEntry("more", "Outgoing block & duration warning", "আউটগোয়িং ব্লক ও সময়ের সতর্কতা", "block outgoing prefix duration warning daily limit vibrate end"),
+    SettingsEntry("more", "Incognito calls", "ইনকগনিটো কল", "incognito private calls no history log"),
+    SettingsEntry("more", "Whitelist mode", "হোয়াইটলিস্ট মোড", "whitelist allow only contacts allowed numbers"),
+    SettingsEntry("more", "Block private / hidden numbers", "প্রাইভেট / হিডেন নম্বর ব্লক", "private hidden unknown number block"),
+    SettingsEntry("more", "App lock timeout", "অ্যাপ লক টাইমআউট", "app lock timeout pin delay background"),
+    SettingsEntry("more", "Screenshot protection", "স্ক্রিনশট প্রোটেকশন", "screenshot secure flag privacy recents"),
+    SettingsEntry("more", "Auto-delete old data", "পুরনো ডেটা অটো-ডিলিট", "auto delete cleanup old recordings history storage"),
+    SettingsEntry("more", "Export call log (CSV)", "কল লগ এক্সপোর্ট (CSV)", "export call log csv share spreadsheet file"),
+    SettingsEntry("more", "App font", "অ্যাপের ফন্ট", "font typeface serif monospace handwriting text style"),
+    SettingsEntry("more", "Contact avatar shape", "কন্ট্যাক্ট অ্যাভাটারের আকার", "avatar contact photo shape circle square rounded"),
+    SettingsEntry("more", "Hide contact photos (initials only)", "কন্ট্যাক্ট ছবি লুকান (শুধু নামের আদ্যক্ষর)", "hide photos contact image initials privacy"),
+    SettingsEntry("more", "Compact dialer keypad", "কম্প্যাক্ট ডায়ালপ্যাড", "compact dialer keypad keys size smaller dialpad"),
+    SettingsEntry("more", "Show call timer during a call", "কলে থাকা অবস্থায় টাইমার দেখান", "call timer duration clock hide show in-call"),
+    SettingsEntry("more", "Show Favorites tab", "প্রিয় ট্যাব দেখান", "favorites tab bottom bar navigation hide show"),
+    SettingsEntry("more", "Show Messages tab", "মেসেজ ট্যাব দেখান", "messages sms tab bottom bar navigation hide show"),
+    SettingsEntry("more", "Volume up answers an incoming call", "ভলিউম আপ চাপলে কল রিসিভ", "volume key hardware button answer incoming call"),
+    SettingsEntry("more", "SIP network policy", "SIP নেটওয়ার্ক নীতি", "wifi only mobile data network policy sip pause registration"),
+    SettingsEntry("more", "Automatic backup interval", "অটো ব্যাকআপের বিরতি", "backup interval schedule hourly daily folder snapshot"),
+    SettingsEntry("more", "Hide details in lock-screen notifications", "লক স্ক্রিন নোটিফিকেশনে বিস্তারিত লুকান", "notification privacy lock screen missed call hidden"),
+    SettingsEntry("more", "Work / Personal profile", "অফিস / ব্যক্তিগত প্রোফাইল", "profile work personal switch mode office home"),
+    SettingsEntry("more", "Export call notes (CSV)", "কল নোট এক্সপোর্ট (CSV)", "notes memo export csv share spreadsheet"),
+    SettingsEntry("more", "Show SIP caller name", "SIP কলারের নাম দেখান", "caller id cli display name number cid hide show"),
+    SettingsEntry("more", "SIP registration expiry", "SIP রেজিস্ট্রেশনের মেয়াদ", "expiry expires register registration keepalive timer interval"),
+    SettingsEntry("more", "Last dialed preview on keypad", "কীপ্যাডে শেষ ডায়াল করা নম্বর", "last dialed recent preview keypad dialer chip history"),
     /* ---- App lock & call alerts ---- */
     SettingsEntry("lock", "App lock PIN", "অ্যাপ লক পিন", "pin lock password privacy"),
     SettingsEntry("lock", "Fingerprint unlock", "ফিঙ্গারপ্রিন্ট", "biometric fingerprint face unlock"),
@@ -15029,6 +15367,16 @@ private fun DialerScreen(
     val context = LocalContext.current
     val clipboard = LocalClipboardManager.current
     val haptic = LocalHapticFeedback.current
+    /* More options → keypad vibration strength (off / light / normal / strong). */
+    val dialUiRev = More2.uiTick
+    val compactKeys = remember(dialUiRev) { More2.dialerCompact(context) }
+    val keyFeedback: () -> Unit = {
+        when (MoreOpt.hapticMode(context)) {
+            0 -> Unit
+            2 -> { haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove); Unit }
+            else -> MoreOpt.keyHaptic(context)
+        }
+    }
     val accent = MaterialTheme.colorScheme.primary
     val bgColor = MaterialTheme.colorScheme.background
     val surfaceColor = MaterialTheme.colorScheme.surface
@@ -15503,6 +15851,31 @@ private fun DialerScreen(
         }
         Spacer(Modifier.height(4.dp))
 
+        /* ---- Last dialed preview (optional, More options) ---- */
+        val dialShowLast = remember(dialUiRev) { More2.showLastDialed(context) }
+        val lastDialed = remember(recentCalls, dialUiRev) { recentCalls.firstOrNull { it.callType == 2 } }
+        if (number.isEmpty() && dialShowLast && lastDialed != null) {
+            Surface(
+                onClick = { append(lastDialed.number) },
+                shape = RoundedCornerShape(50),
+                color = surfaceColor,
+                border = BorderStroke(1.dp, outlineColor),
+                modifier = Modifier.padding(bottom = 4.dp)
+            ) {
+                Row(
+                    Modifier.padding(horizontal = 12.dp, vertical = 5.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Icon(Icons.Filled.History, null, tint = accent, modifier = Modifier.size(13.dp))
+                    Text(
+                        "${lx("Last dialed", "শেষ ডায়াল")}: ${lastDialed.name.ifBlank { lastDialed.number }}",
+                        fontSize = 11.5.sp, fontWeight = FontWeight.Medium, color = textVar, maxLines = 1
+                    )
+                }
+            }
+        }
+
         /* ---- Number Display Bar ---- */
         NumberBar(
             number = number,
@@ -15536,7 +15909,7 @@ private fun DialerScreen(
         }
         val handleDigitTap = remember {
             { d: String ->
-                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                keyFeedback()
                 playTone(d)
                 append(d)
             }
@@ -15553,7 +15926,7 @@ private fun DialerScreen(
         }
         Column(
             Modifier.fillMaxWidth().padding(start = 20.dp, end = 20.dp, bottom = 12.dp),
-            verticalArrangement = Arrangement.spacedBy(9.dp)
+            verticalArrangement = Arrangement.spacedBy(if (compactKeys) 5.dp else 9.dp)
         ) {
             keys.chunked(3).forEach { row ->
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -15568,6 +15941,7 @@ private fun DialerScreen(
                                 textPrimary = textPrimary,
                                 textVar = textVar,
                                 modifier = Modifier.weight(1f),
+                                compact = compactKeys,
                                 enableLongPress = digit in configuredLongPressDigits,
                                 onDigitTap = handleDigitTap,
                                 onDigitLongPress = handleDigitLongPress
@@ -15840,6 +16214,7 @@ private fun DialKey(
     textPrimary: Color,
     textVar: Color,
     modifier: Modifier = Modifier,
+    compact: Boolean = false,
     enableLongPress: Boolean = false,
     onDigitTap: (String) -> Unit,
     onDigitLongPress: (String) -> Unit
@@ -15873,14 +16248,16 @@ private fun DialKey(
         )
     }
 
+    val keyHeight = if (compact) 48.dp else 58.dp
+    val keyRadius = if (compact) androidx.compose.foundation.shape.RoundedCornerShape(24.dp) else androidx.compose.foundation.shape.RoundedCornerShape(29.dp)
     Box(
         modifier = modifier
-            .height(58.dp)
-            .clip(RoundedCornerShape(29.dp))
+            .height(keyHeight)
+            .clip(keyRadius)
             .then(clickMod)
     ) {
         Surface(
-            shape = RoundedCornerShape(29.dp),
+            shape = keyRadius,
             color = activeBg,
             shadowElevation = 2.dp,
             modifier = Modifier
@@ -15897,15 +16274,15 @@ private fun DialKey(
             ) {
                 Text(
                     digit,
-                    fontSize = 23.sp,
+                    fontSize = if (compact) 20.sp else 23.sp,
                     fontWeight = FontWeight.SemiBold,
-                    lineHeight = 24.sp,
+                    lineHeight = if (compact) 21.sp else 24.sp,
                     color = textPrimary
                 )
                 if (letters.isNotBlank()) {
                     Text(
                         letters,
-                        fontSize = 9.5.sp,
+                        fontSize = if (compact) 8.5.sp else 9.5.sp,
                         fontWeight = FontWeight.Bold,
                         letterSpacing = 1.2.sp,
                         color = textVar,

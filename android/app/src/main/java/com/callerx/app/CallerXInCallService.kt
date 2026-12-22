@@ -418,6 +418,7 @@ class CallerXInCallService : InCallService() {
                 "SIM ${(simSlot ?: 0) + 1}"
             } else "SIP VOIP · HD AUDIO"
             val st = compatCallState(call)
+            val wasConnected = TelecomCallBridge.callConnected
             if (st == Call.STATE_DIALING || st == Call.STATE_CONNECTING) {
                 TelecomCallBridge.wasOutgoingCall = true
             }
@@ -433,6 +434,9 @@ class CallerXInCallService : InCallService() {
                     triggerCallAnswerVibration(applicationContext)
                 }
             } else if (st == Call.STATE_RINGING || st == Call.STATE_DISCONNECTED) {
+                if (st == Call.STATE_DISCONNECTED && wasConnected && MoreOpt.vibrateOnEnd(applicationContext)) {
+                    MoreOpt.endVibrate(applicationContext)
+                }
                 TelecomCallBridge.callConnected = false
                 TelecomCallBridge.callStartedAt = 0L
                 CallBridge.activity?.let { a ->

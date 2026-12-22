@@ -165,6 +165,9 @@ object VoiceAnnounce {
             if (!force && !enabled(context)) return
             if (context.getSystemService(android.media.AudioManager::class.java)?.ringerMode ==
                 android.media.AudioManager.RINGER_MODE_SILENT) return
+            /* More options: announce only saved contacts and/or only while a headset is connected. */
+            if (!force && MoreOpt.announceContactsOnly(context) && !MoreOpt.isContact(context, number)) return
+            if (!force && MoreOpt.announceHeadsetOnly(context) && !MoreOpt.headsetConnected(context)) return
             val label = name.ifBlank { number }
             if (label.isBlank()) return
             val speak = {
@@ -180,6 +183,11 @@ object VoiceAnnounce {
                             bengaliVoice = res >= TextToSpeech.LANG_AVAILABLE
                             if (bengaliVoice) engine.language = Locale("bn", "BD")
                             else engine.language = Locale.US
+                        } catch (_: Throwable) { }
+                        /* More options → announce voice speed and pitch. */
+                        try {
+                            engine.setSpeechRate(MoreOpt.announceRate(context))
+                            engine.setPitch(MoreOpt.announcePitch(context))
                         } catch (_: Throwable) { }
                         val sentence =
                             if (CallerXLang.bangla && bengaliVoice) "কল আসছে, $label"

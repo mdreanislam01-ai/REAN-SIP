@@ -1,5 +1,7 @@
 package com.callerx.app
 
+import android.app.NotificationChannel
+import android.app.NotificationManager
 import android.content.Context
 import android.content.Intent
 import android.app.PendingIntent
@@ -7,12 +9,14 @@ import android.content.pm.PackageInfo
 import android.content.pm.PackageInstaller
 import android.content.pm.PackageManager
 import android.os.Build
+import androidx.core.app.NotificationCompat
 import androidx.core.content.FileProvider
 import org.json.JSONObject
 import java.io.File
 import java.net.HttpURLConnection
 import java.net.URL
 import java.security.MessageDigest
+import java.util.concurrent.TimeUnit
 
 /**
  * In-app updater.
@@ -48,7 +52,7 @@ object UpdateChecker {
     /** Why the last check came back empty ("api 403", "offline", ...). Empty when a check worked. */
     @Volatile
     var lastError: String = ""
-        private set
+        internal set
 
     fun currentVersion(context: Context): String = try {
         context.packageManager.getPackageInfo(context.packageName, 0).versionName ?: "0"
@@ -371,5 +375,146 @@ object UpdateChecker {
             files.drop(1).forEach { it.delete() }
             dir.listFiles()?.filter { it.name.endsWith(".part") }?.forEach { it.delete() }
         } catch (_: Exception) { }
+    }
+}
+
+/**
+ * Hands-free updater used by the always-running keep-alive service and by MainActivity.
+ *
+ * Every 30 minutes (and on app open) a newer release is detected, downloaded and verified
+ * (published SHA-256 + signing certificate). Installation then needs no navigation:
+ *  - rooted phone: `su -c pm install -r` installs it completely in the background, no taps;
+ *  - normal phone: the verified APK is kept and the system installer is opened automatically
+ *    as soon as the app is in front - only Android's own "Install" confirmation is left,
+ *    which no sideloaded app is allowed to skip.
+ */
+object AutoUpdate {
+    private val lock = Any()
+    @Volatile private var downloading = false
+    private const val BG_INTERVAL_MS = 30L * 60 * 1000
+    private const val RETRY_GAP_MS = 3L * 60 * 1000
+    private const val NOTIF_ID = 7401
+
+    private fun sp(c: Context) = c.getSharedPreferences("callerx", Context.MODE_PRIVATE)
+
+    fun enabled(c: Context): Boolean = try { sp(c).getBoolean("setting:autoUpdate", true) } catch (_: Throwable) { true }
+
+    /** One download at a time across the keep-alive service and the Activity. */
+    fun begin(): Boolean = synchronized(lock) { if (downloading) false else { downloading = true; true } }
+    fun end() { synchronized(lock) { downloading = false } }
+
+    fun rememberReady(c: Context, apk: File, version: String) {
+        try { sp(c).edit().putString("update:readyApk", apk.absolutePath).putString("update:readyVersion", version).apply() } catch (_: Throwable) { }
+    }
+
+    fun forgetReady(c: Context) {
+        try { sp(c).edit().remove("update:readyApk").remove("update:readyVersion").apply() } catch (_: Throwable) { }
+    }
+
+    /** Called about once a minute by SipKeepAliveService. Almost free when nothing is due. */
+    fun tick(context: Context) {
+        try {
+            val c = context.applicationContext
+            if (!enabled(c)) return
+            val prefs = sp(c)
+            val now = System.currentTimeMillis()
+            if (now - prefs.getLong("update:lastBgCheck", 0L) < BG_INTERVAL_MS) return
+            if (now - prefs.getLong("update:lastBgTry", 0L) < RETRY_GAP_MS) return
+            if (SipEngine.callActive) return            /* never compete with a live call */
+            if (!begin()) return
+            prefs.edit().putLong("update:lastBgTry", now).apply()
+            Thread({
+                try {
+                    val info = UpdateChecker.check(c)
+                    if (info == null) {
+                        if (UpdateChecker.lastError.isBlank()) {
+                            prefs.edit().putLong("update:lastBgCheck", System.currentTimeMillis()).apply()
+                        }
+                        return@Thread
+                    }
+                    val file = UpdateChecker.download(c, info) { }
+                    val problem = UpdateChecker.verify(c, file, info)
+                    if (problem != null) { UpdateChecker.lastError = problem; return@Thread }
+                    rememberReady(c, file, info.version)
+                    try { UpdateChecker.prune(c) } catch (_: Throwable) { }
+                    prefs.edit().putLong("update:lastBgCheck", System.currentTimeMillis()).apply()
+                    /* Rooted phones update silently; the process is replaced on success. */
+                    if (rootInstall(c, file)) return@Thread
+                    notifyReady(c, info)
+                } catch (e: Throwable) {
+                    UpdateChecker.lastError = "bg: ${e.message ?: e.javaClass.simpleName}"
+                } finally { end() }
+            }, "callerx-auto-update").start()
+        } catch (_: Throwable) { }
+    }
+
+    private fun suCandidates(): List<String> = listOf(
+        "/system/bin/su", "/system/xbin/su", "/sbin/su", "/su/bin/su",
+        "/debug_ramdisk/su", "/data/adb/ksu/bin/su", "/data/adb/ap/bin/su"
+    )
+
+    /**
+     * Silent install on a rooted phone through `pm install -r`. Returns true only when the
+     * package manager reported Success. On an unrooted phone this returns false almost at
+     * once and the normal system installer is used instead.
+     */
+    fun rootInstall(context: Context, file: File): Boolean {
+        try {
+            val su = suCandidates().firstOrNull { File(it).exists() } ?: return false
+            val quoted = "'" + file.absolutePath.replace("'", "'\\''") + "'"
+            val proc = ProcessBuilder(su, "-c", "pm install -r $quoted").redirectErrorStream(true).start()
+            val out = StringBuilder()
+            val reader = Thread {
+                try {
+                    proc.inputStream.bufferedReader().use { r ->
+                        r.forEachLine { line -> if (out.length < 2000) out.append(line).append('\n') }
+                    }
+                } catch (_: Throwable) { }
+            }
+            reader.isDaemon = true
+            reader.start()
+            val done = try { proc.waitFor(90, TimeUnit.SECONDS) } catch (_: Throwable) { false }
+            if (!done) { try { proc.destroyForcibly() } catch (_: Throwable) { }; return false }
+            val text = out.toString()
+            val ok = proc.exitValue() == 0 && text.contains("Success", ignoreCase = true)
+            if (ok) {
+                forgetReady(context)
+                UpdateInstallState.lastStatus = "installed"
+            } else {
+                UpdateChecker.lastError = "root: " + text.trim().take(160)
+            }
+            return ok
+        } catch (_: Throwable) { return false }
+    }
+
+    private fun notifyReady(c: Context, info: UpdateInfo) {
+        try {
+            if (Build.VERSION.SDK_INT >= 33 &&
+                c.checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) return
+            val nm = c.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && nm.getNotificationChannel("callerx_update") == null) {
+                nm.createNotificationChannel(NotificationChannel("callerx_update", "App updates", NotificationManager.IMPORTANCE_HIGH))
+            }
+            val apk = File(UpdateChecker.updateDir(c), "callerx-${info.version}.apk")
+            val open = Intent(c, MainActivity::class.java)
+                .putExtra("installApk", apk.absolutePath)
+                .addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP)
+            val pi = PendingIntent.getActivity(
+                c, 7301, open,
+                PendingIntent.FLAG_UPDATE_CURRENT or (if (Build.VERSION.SDK_INT >= 31) PendingIntent.FLAG_IMMUTABLE else 0)
+            )
+            val notif = NotificationCompat.Builder(c, "callerx_update")
+                .setSmallIcon(android.R.drawable.stat_sys_download_done)
+                .setContentTitle("CallerX v${info.version} is ready")
+                .setContentText("Downloaded in the background — tap to finish the update.")
+                .setStyle(NotificationCompat.BigTextStyle().bigText(
+                    "CallerX v${info.version} was downloaded and verified in the background. Tap to open CallerX and the Android installer opens by itself; accounts, recordings and settings stay untouched."
+                ))
+                .setPriority(NotificationCompat.PRIORITY_HIGH)
+                .setAutoCancel(true)
+                .setContentIntent(pi)
+                .build()
+            nm.notify(NOTIF_ID, notif)
+        } catch (_: Throwable) { }
     }
 }

@@ -42,10 +42,11 @@ internal object CallerXRingtone {
                 .build()
             if (Build.VERSION.SDK_INT >= 28) ringtone.isLooping = true
             else startSoftLoop(ringtone)
-            /* Settings -> Audio: ringtone volume. Same level for SIP and SIM. */
-            val louder = prefs(context).getBoolean("setting:ringLouder", false)
-            try { ringtone.volume = if (louder) 1f else 0.6f } catch (_: Throwable) { }
+            /* Settings -> More options / Audio: ringtone volume. Same level for SIP and SIM. */
+            val targetVol = MoreOpt.ringVolume(context)
+            try { ringtone.volume = if (MoreOpt.increasingRing(context)) minOf(0.2f, targetVol) else targetVol } catch (_: Throwable) { }
             ringtone.play()
+            if (MoreOpt.increasingRing(context)) startCrescendo(ringtone, targetVol)
             ringtone
         } catch (_: Throwable) {
             stop(ringtone)
@@ -56,6 +57,24 @@ internal object CallerXRingtone {
     /* Ringtone.isLooping needs Android 9: older phones rang once and went quiet, so play it again until stopped. */
     private val loopHandler = android.os.Handler(android.os.Looper.getMainLooper())
     private val loopers = java.util.WeakHashMap<Ringtone, Runnable>()
+    private val crescendos = java.util.WeakHashMap<Ringtone, Runnable>()
+
+    /** Soft start that reaches the chosen ring volume over about eight seconds. */
+    private fun startCrescendo(ringtone: Ringtone, target: Float) {
+        val started = System.currentTimeMillis()
+        val r = object : Runnable {
+            override fun run() {
+                try {
+                    val t = ((System.currentTimeMillis() - started) / 8000f).coerceIn(0f, 1f)
+                    val start = minOf(0.2f, target)
+                    ringtone.volume = start + (target - start) * t
+                    if (t < 1f) loopHandler.postDelayed(this, 250L)
+                } catch (_: Throwable) { }
+            }
+        }
+        synchronized(crescendos) { crescendos[ringtone] = r }
+        loopHandler.postDelayed(r, 250L)
+    }
 
     private fun startSoftLoop(ringtone: Ringtone) {
         val r = object : Runnable {
@@ -72,16 +91,14 @@ internal object CallerXRingtone {
         if (ringtone != null) {
             val r = synchronized(loopers) { loopers.remove(ringtone) }
             if (r != null) loopHandler.removeCallbacks(r)
+            val c = synchronized(crescendos) { crescendos.remove(ringtone) }
+            if (c != null) loopHandler.removeCallbacks(c)
         }
         try { ringtone?.stop() } catch (_: Throwable) { }
     }
 
-    /** Settings -> Incoming vibration; shared patterns so both call kinds vibrate alike. */
-    fun vibrationPattern(context: Context): LongArray = when (prefs(context).getInt("setting:vibration", 1)) {
-        0 -> longArrayOf(0, 400)            // short buzz
-        2 -> longArrayOf(0, 1400)           // long buzz
-        else -> longArrayOf(0, 800, 600)    // double buzz (default)
-    }
+    /** Settings -> Incoming vibration / More options; shared patterns so both call kinds vibrate alike. */
+    fun vibrationPattern(context: Context): LongArray = MoreOpt.vibrationPattern(context)
 
     fun vibrationAttributes(): AudioAttributes = AudioAttributes.Builder()
         .setUsage(AudioAttributes.USAGE_NOTIFICATION_RINGTONE)

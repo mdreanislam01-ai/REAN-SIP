@@ -22,11 +22,16 @@ class CallerXScreeningService : CallScreeningService() {
             }
             val enabled = prefs.getBoolean("setting:screening", true)
             val number = callDetails.handle?.schemeSpecificPart.orEmpty()
-            if (!enabled || number.isBlank()) {
+            if (!enabled) {
                 respondToCall(callDetails, response.build())
                 return
             }
-            if (isBlockedNumber(this, number)) {
+            /* More options → private-number block and whitelist mode are also enforced
+               before the phone rings (when CallerX holds the screening role). */
+            val privateBlocked = MoreOpt.blockPrivate(this) && number.filter { it.isDigit() }.isBlank()
+            val whitelistBlocked = MoreOpt.whitelistOn(this) && !MoreOpt.whitelistAllows(this, number)
+            val blocked = isBlockedNumber(this, number) || privateBlocked || whitelistBlocked
+            if (blocked) {
                 response.setDisallowCall(true)
                 response.setRejectCall(true)
                 response.setSkipNotification(false)
