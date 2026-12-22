@@ -1005,7 +1005,7 @@ object SipEngine {
                 try { core?.setNetworkReachable(false) } catch (_: Exception) { }
                 isRegistered = false
                 regFailCount = 0
-                val msg = try { ctx?.let { More2.networkPolicyPausedLabel(it) } } ?: "SIP Offline"
+                val msg = try { ctx?.let { More2.networkPolicyPausedLabel(it) } ?: "SIP Offline" } catch (_: Throwable) { "SIP Offline" }
                 lastRegistrationMessage = msg
                 CallBridge.activity?.registered = false
                 CallBridge.activity?.registrationMessage = msg
@@ -6120,7 +6120,7 @@ class MainActivity : FragmentActivity() {
         try {
             if (folderBackupInFlight) return
             val last = callerxPrefs().getLong("backup:lastFolder", 0L)
-            val everyMs = More2.backupHours(callerxPrefs()) * 3_600_000L
+            val everyMs = More2.backupHours(applicationContext) * 3_600_000L
             if (System.currentTimeMillis() - last < everyMs) return
             if (folderDocument() == null) return
             folderBackupInFlight = true
