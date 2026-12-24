@@ -171,7 +171,7 @@ object TelecomCallBridge {
             val other = calls.firstOrNull {
                 it !== active && (telecomCallState(it) == Call.STATE_HOLDING || telecomCallState(it) == Call.STATE_ACTIVE)
             } ?: return false
-            active.conference(other)
+            try { active.conference(other) } catch (_: Throwable) { other.conference(active) }
             try { state = "Conference" } catch (_: Throwable) { }
             true
         } catch (_: Throwable) { false }

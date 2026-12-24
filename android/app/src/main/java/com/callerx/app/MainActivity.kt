@@ -1503,6 +1503,52 @@ object SipEngine {
                                     return@post
                                 }
                                 if (callKey.isNotEmpty() && state == Call.State.Released) waitingLegs.remove(callKey)
+                                /* The foreground leg ended while another call is still live underneath it
+                                   (Add-call used, then the second party hung up — or the red button ended
+                                   just that leg): bring the held call back instead of tearing the whole
+                                   call UI down around a conversation that never actually ended. Without
+                                   this, the teardown below zeroed the timer/connected mirror and nothing
+                                   ever resumed the held call, so it stayed silently on hold — the call
+                                   looked dropped even though liblinphone still had it. */
+                                val heldOther = try {
+                                    core.calls.firstOrNull { o ->
+                                        o !== call && (o.state == Call.State.Paused || o.state == Call.State.Pausing || o.state == Call.State.Resuming)
+                                    } ?: core.calls.firstOrNull { o ->
+                                        o !== call && (o.state == Call.State.StreamsRunning || o.state == Call.State.Connected)
+                                    }
+                                } catch (_: Throwable) { null }
+                                if (heldOther != null) {
+                                    stopIncomingVibration()
+                                    if (a != null) a.callWaiting = false
+                                    activeCall = heldOther
+                                    callActive = true
+                                    val hNum = try { heldOther.remoteAddress?.username.orEmpty() } catch (_: Throwable) { "" }
+                                    val hName = try { heldOther.remoteAddress?.displayName?.takeIf { it.isNotBlank() } ?: hNum } catch (_: Throwable) { hNum }
+                                    if (hNum.isNotBlank()) {
+                                        activeSipNumber = hNum
+                                        if (a != null) { a.activeNumber = hNum; a.activeCallName = hName }
+                                    }
+                                    try {
+                                        val sd = heldOther.callLog?.startDate ?: 0L
+                                        if (sd > 0L) {
+                                            callStartedAt = sd * 1000L
+                                            callStartedAtMirror = sd * 1000L
+                                            if (a != null) a.callStartedAt = sd * 1000L
+                                        }
+                                    } catch (_: Throwable) { }
+                                    val hConnected = try { heldOther.state == Call.State.StreamsRunning || heldOther.state == Call.State.Connected } catch (_: Throwable) { false }
+                                    callConnected = hConnected
+                                    sipCallIncoming = false
+                                    lastCallState = if (hConnected) "In call" else "Calling\u2026"
+                                    if (a != null) { a.callState = lastCallState; a.callConnected = hConnected }
+                                    try {
+                                        val hst = heldOther.state
+                                        if (hst == Call.State.Paused || hst == Call.State.Pausing) heldOther.resume()
+                                    } catch (_: Throwable) { }
+                                    showCallNotification()
+                                    refreshCallMirror()
+                                    return@post
+                                }
                                 stopIncomingVibration()
                                 if (a != null && a.callWaiting && call.remoteAddress?.username.orEmpty() == a.waitingNumber) a.callWaiting = false
                                 cancelForwardTimer()
@@ -4203,15 +4249,37 @@ object SipEngine {
     fun mergeCalls(): Boolean {
         val c = core ?: return false
         return try {
-            val calls = c.calls.filter { it.state == Call.State.StreamsRunning || it.state == Call.State.Paused }
-            if (calls.size < 2) return false
-            c.calls.filter { it.state == Call.State.Paused }.forEach { try { it.resume() } catch (_: Exception) { } }
-            c.addAllToConference()
-            try { c.enterConference() } catch (_: Exception) { }
-            lastCallState = "Conference"
-            CallBridge.activity?.callState = "Conference"
-            showCallNotification()
-            mainHandler.postDelayed({ refreshCallMirror() }, 300)
+            val live = try {
+                c.calls.filter {
+                    it.state == Call.State.StreamsRunning || it.state == Call.State.Connected ||
+                        it.state == Call.State.Paused || it.state == Call.State.Pausing || it.state == Call.State.Resuming
+                }
+            } catch (_: Exception) { emptyList() }
+            if (live.size < 2) return false
+            /* Bring the held leg back first and WAIT until both calls are connected
+               before conferencing: addAllToConference() while the other call is still
+               Pausing/Resuming made liblinphone refuse the conference (or drop a leg),
+               which looked like "Merge drops the call". Nothing is terminated here, so
+               a failed merge leaves both calls exactly as they were. */
+            live.filter { it.state == Call.State.Paused || it.state == Call.State.Pausing }.forEach {
+                try { it.resume() } catch (_: Exception) { }
+            }
+            fun tryConference(tries: Int) {
+                try {
+                    val up = try { c.calls.count { it.state == Call.State.StreamsRunning || it.state == Call.State.Connected } } catch (_: Exception) { 0 }
+                    if (up >= 2 || tries >= 16) {
+                        try { c.addAllToConference() } catch (_: Exception) { }
+                        try { c.enterConference() } catch (_: Exception) { }
+                        lastCallState = "Conference"
+                        CallBridge.activity?.callState = "Conference"
+                        showCallNotification()
+                        refreshCallMirror()
+                        return
+                    }
+                } catch (_: Exception) { }
+                mainHandler.postDelayed({ tryConference(tries + 1) }, 250L)
+            }
+            tryConference(0)
             true
         } catch (e: Exception) {
             CallBridge.activity?.errorMessage = "Merge failed: ${e.message}"
@@ -4277,6 +4345,56 @@ object SipEngine {
         mainHandler.postDelayed({ if (hasAnySipCall()) terminateLiveCallsPass() }, 950L)
         scheduleReleaseCallLocks()
     }
+    /* Ends only the call the user is talking on. If another call is held, it is brought
+       back instead of dropping everything: pressing the red button during Add-call or
+       an attended transfer must never kill the first conversation. Returns true when a
+       held call was resumed (the call screen stays up). */
+    fun endForegroundCall(preferIncoming: Boolean = false): Boolean {
+        val c = core ?: return false
+        return try {
+            fun liveState(s: Call.State) = s != Call.State.End && s != Call.State.Error && s != Call.State.Released
+            val all = try { c.calls.toList() } catch (_: Exception) { emptyList() }
+            val target = (if (preferIncoming) all.firstOrNull { it.state == Call.State.IncomingReceived } else null)
+                ?: all.firstOrNull { it.state == Call.State.StreamsRunning }
+                ?: all.firstOrNull { it === activeCall && liveState(it.state) }
+                ?: all.firstOrNull { liveState(it.state) }
+                ?: return false
+            val held = all.firstOrNull { it !== target && (it.state == Call.State.Paused || it.state == Call.State.Pausing || it.state == Call.State.Resuming) }
+                ?: all.firstOrNull { it !== target && liveState(it.state) }
+            fun kill(call: Call) {
+                try {
+                    val st = call.state
+                    if (st == Call.State.IncomingReceived) call.decline(Reason.Declined)
+                    else if (liveState(st)) call.terminate()
+                } catch (_: Exception) { }
+            }
+            kill(target)
+            /* Re-sweep the SAME call only, in case a late 200 OK arrives right after End. */
+            mainHandler.postDelayed({ try { if (liveState(target.state)) kill(target) } catch (_: Throwable) { } }, 350L)
+            mainHandler.postDelayed({ try { if (liveState(target.state)) kill(target) } catch (_: Throwable) { } }, 950L)
+            /* Deliberately no scheduleReleaseCallLocks(): a held call takes over. */
+            if (held != null) {
+                activeCall = held
+                fun resumeHeld(tries: Int) {
+                    try {
+                        val st = held.state
+                        if ((st == Call.State.Paused || st == Call.State.Pausing) && tries < 12) {
+                            try { held.resume() } catch (_: Exception) { }
+                            mainHandler.postDelayed({ resumeHeld(tries + 1) }, 250L)
+                        }
+                    } catch (_: Throwable) { }
+                    refreshCallMirror()
+                }
+                mainHandler.postDelayed({ resumeHeld(0) }, 300L)
+                refreshCallMirror()
+                true
+            } else {
+                scheduleReleaseCallLocks()
+                false
+            }
+        } catch (_: Exception) { false }
+    }
+
     fun toggleMute(muted: Boolean) {
         muteWanted = muted
         CallBridge.activity?.muted = muted
@@ -4968,10 +5086,10 @@ object SipEngine {
             CallBridge.activity?.errorMessage = "Attended transfer needs two calls. Use “Add call”, then press Transfer → Attended."
             return false
         }
-        val active = calls.firstOrNull { it.state == Call.State.StreamsRunning } ?: liveCall()
-        val other = calls.firstOrNull { it != active && it.state != Call.State.End && it.state != Call.State.Released }
+        val active = calls.firstOrNull { it.state == Call.State.StreamsRunning || it.state == Call.State.Connected }
+        val other = calls.firstOrNull { it != active && (it.state == Call.State.Paused || it.state == Call.State.StreamsRunning || it.state == Call.State.Connected) }
         if (active == null || other == null) {
-            CallBridge.activity?.errorMessage = "Attended transfer needs one active and one held call."
+            CallBridge.activity?.errorMessage = "Attended transfer needs two connected calls \u2014 answer the second call first, then transfer."
             return false
         }
         return try {
@@ -7239,8 +7357,10 @@ class MainActivity : FragmentActivity() {
     fun answerWaitingCall(): Boolean = SipEngine.answerWaitingCall()
     fun declineWaitingCall() { SipEngine.declineWaitingCall() }
     fun answerCellCall() { try { TelecomCallBridge.currentCall?.answer(0) } catch (e: Exception) { errorMessage = "Could not answer call: ${e.message}" } }
-    fun endCellCall() { try { TelecomCallBridge.currentCall?.disconnect() } catch (e: Exception) { errorMessage = "Could not end call: ${e.message}" } }
+    fun endCellCall() { try { (TelecomCallBridge.activeCall() ?: TelecomCallBridge.currentCall)?.disconnect() } catch (e: Exception) { errorMessage = "Could not end call: ${e.message}" } }
     fun endCall() { SipEngine.endCall() }
+    /* End only the foreground SIP call; a held call is resumed instead of dropped. */
+    fun endForegroundSipCall(preferIncoming: Boolean = false): Boolean = SipEngine.endForegroundCall(preferIncoming)
     fun toggleMute(muted: Boolean) { SipEngine.toggleMute(muted) }
     fun toggleHold(held: Boolean) { SipEngine.toggleHold(held) }
     fun setSpeakerOn(enabled: Boolean) { SipEngine.setSpeakerOn(enabled) }
@@ -8329,13 +8449,15 @@ private fun CallerXApp(activity: MainActivity) {
                 onAnswer = { if (TelecomCallBridge.currentCall != null) activity.answerCellCall() else activity.answerCall() },
                 onDecline = {
                     if (TelecomCallBridge.currentCall != null) activity.endCellCall()
-                    if (SipEngine.callActive || SipEngine.hasAnySipCall()) activity.endCall()
-                    screen = "home"; tab = "Calls"
+                    var sipHeld = false
+                    if (SipEngine.callActive || SipEngine.hasAnySipCall()) sipHeld = activity.endForegroundSipCall(preferIncoming = true)
+                    if (!sipHeld && TelecomCallBridge.callCount <= 1) { screen = "home"; tab = "Calls" }
                 },
                 onEnd = {
                     if (TelecomCallBridge.currentCall != null) activity.endCellCall()
-                    if (SipEngine.callActive || SipEngine.hasAnySipCall()) activity.endCall()
-                    screen = "home"; tab = "Calls"
+                    var sipHeld = false
+                    if (SipEngine.callActive || SipEngine.hasAnySipCall()) sipHeld = activity.endForegroundSipCall()
+                    if (!sipHeld && TelecomCallBridge.callCount <= 1) { screen = "home"; tab = "Calls" }
                 })
         } else if (screen == "sip") {
             SipAccountsScreen(activity, onBack = { screen = "settings" }, onAdd = { sipFormIndex = -1; screen = "sipform" },
@@ -12411,6 +12533,79 @@ private fun NativeCallScreen(
                                             }
                                         }
 
+                                        /* Contact + call-log picker for the Add-call / Transfer panels: the
+                                           number field above doubles as the search box (name, number or T9).
+                                           Tapping a row dials it straight away for a new call, or fills the
+                                           transfer field. Recent calls come first, then contacts. */
+                                        @Composable
+                                        fun callNumberPicker(query: String, dialNow: Boolean, onPick: (String) -> Unit) {
+                                            val selfKey = canonicalDigits(number)
+                                            val rows = remember(query, activity.contactsCache, activity.callsCache, selfKey, isCell) {
+                                                try {
+                                                    val seen = HashSet<String>()
+                                                    fun usable(p: Person): Boolean {
+                                                        if (p.number.isBlank()) return false
+                                                        if (isCell && p.number.contains('@')) return false
+                                                        val key = canonicalDigits(p.number).ifBlank { p.number.trim().lowercase() }
+                                                        if (key.isBlank() || key == selfKey) return false
+                                                        return seen.add(key)
+                                                    }
+                                                    val q = query.trim()
+                                                    val qDigits = digitsOnly(q)
+                                                    fun matches(p: Person): Boolean {
+                                                        if (q.isEmpty()) return true
+                                                        if (qDigits.isNotEmpty() && canonicalDigits(p.number).contains(qDigits)) return true
+                                                        if (p.number.contains(q, ignoreCase = true)) return true
+                                                        if (p.name.contains(q, ignoreCase = true)) return true
+                                                        return qDigits.isNotEmpty() && toT9(p.name).contains(qDigits)
+                                                    }
+                                                    val out = mutableListOf<Person>()
+                                                    if (q.isEmpty()) {
+                                                        activity.callsCache.forEach { p -> if (out.size < 6 && usable(p)) out.add(p) }
+                                                        activity.contactsCache.forEach { p -> if (out.size < 14 && usable(p)) out.add(p) }
+                                                    } else {
+                                                        activity.callsCache.forEach { p -> if (out.size < 8 && usable(p) && matches(p)) out.add(p) }
+                                                        activity.contactsCache.forEach { p -> if (out.size < 16 && usable(p) && matches(p)) out.add(p) }
+                                                    }
+                                                    out
+                                                } catch (_: Throwable) { emptyList() }
+                                            }
+                                            Text(
+                                                text = if (dialNow) {
+                                                    if (query.isBlank()) lx("Contacts & recent calls \u2014 tap to call", "\u0995\u09a8\u09cd\u099f\u09be\u0995\u09cd\u099f \u0993 \u09b8\u09be\u09ae\u09cd\u09aa\u09cd\u09b0\u09a4\u09bf\u0995 \u0995\u09b2 \u2014 \u0995\u09b2 \u0995\u09b0\u09a4\u09c7 \u099f\u09cd\u09af\u09be\u09aa \u0995\u09b0\u09c1\u09a8")
+                                                    else lx("Tap a contact to call", "\u0995\u09b2 \u0995\u09b0\u09a4\u09c7 \u0995\u09a8\u09cd\u099f\u09be\u0995\u09cd\u099f\u09c7 \u099f\u09cd\u09af\u09be\u09aa \u0995\u09b0\u09c1\u09a8")
+                                                } else {
+                                                    if (query.isBlank()) lx("Contacts & recent calls \u2014 tap to transfer there", "\u0995\u09a8\u09cd\u099f\u09be\u0995\u09cd\u099f \u0993 \u09b8\u09be\u09ae\u09cd\u09aa\u09cd\u09b0\u09a4\u09bf\u0995 \u0995\u09b2 \u2014 \u099f\u09cd\u09b0\u09be\u09a8\u09cd\u09b8\u09ab\u09be\u09b0 \u0995\u09b0\u09a4\u09c7 \u099f\u09cd\u09af\u09be\u09aa \u0995\u09b0\u09c1\u09a8")
+                                                    else lx("Tap a contact to transfer there", "\u099f\u09cd\u09b0\u09be\u09a8\u09cd\u09b8\u09ab\u09be\u09b0 \u0995\u09b0\u09a4\u09c7 \u0995\u09a8\u09cd\u099f\u09be\u0995\u09cd\u099f\u09c7 \u099f\u09cd\u09af\u09be\u09aa \u0995\u09b0\u09c1\u09a8")
+                                                },
+                                                color = textVar, fontSize = 10.5.sp, fontWeight = FontWeight.SemiBold,
+                                                modifier = Modifier.padding(top = 2.dp, bottom = 2.dp)
+                                            )
+                                            if (rows.isEmpty()) {
+                                                Text(
+                                                    lx("No contacts or recent calls found \u2014 type a number above.", "\u0995\u09cb\u09a8\u09cb \u0995\u09a8\u09cd\u099f\u09be\u0995\u09cd\u099f \u09ac\u09be \u09b8\u09be\u09ae\u09cd\u09aa\u09cd\u09b0\u09a4\u09bf\u0995 \u0995\u09b2 \u09aa\u09be\u0993\u09af\u09bc\u09be \u09af\u09be\u09af\u09a8\u09bf \u2014 \u0989\u09aa\u09b0\u09c7 \u09a8\u09ae\u09cd\u09ac\u09b0 \u09b2\u09bf\u0996\u09c1\u09a8\u3002"),
+                                                    color = textVar, fontSize = 11.5.sp, modifier = Modifier.padding(vertical = 4.dp)
+                                                )
+                                            } else {
+                                                Column(Modifier.heightIn(max = 178.dp).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                                    rows.forEach { p ->
+                                                        Surface(onClick = { onPick(p.number) }, shape = RoundedCornerShape(12.dp), color = surfaceBtn, modifier = Modifier.fillMaxWidth()) {
+                                                            Row(Modifier.padding(horizontal = 10.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(9.dp)) {
+                                                                Box(Modifier.size(34.dp).clip(RoundedCornerShape(50)).background(accentSoft), contentAlignment = Alignment.Center) {
+                                                                    Text(p.name.ifBlank { p.number }.take(1).uppercase(), color = accent, fontSize = 13.sp, fontWeight = FontWeight.Bold)
+                                                                }
+                                                                Column(Modifier.weight(1f)) {
+                                                                    Text(p.name.ifBlank { p.number }, color = textPrimary, fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                                                    Text(p.number, color = textVar, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                                                }
+                                                                Icon(Icons.Filled.Call, null, tint = green, modifier = Modifier.size(16.dp))
+                                                            }
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+
                                         when (subPanel) {
                                             "keypad" -> {
                                                 Row(
@@ -12488,16 +12683,6 @@ private fun NativeCallScreen(
                                                         }
                                                     }
                                                 }
-                                                val quick = remember { activity.recentNumbers(4) }
-                                                if (quick.isNotEmpty()) {
-                                                    Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                                        quick.forEach { (lbl, num) ->
-                                                            Surface(onClick = { transferNumber = num }, shape = RoundedCornerShape(999.dp), color = surfaceBtn) {
-                                                                Text(lbl, color = textPrimary, fontSize = 11.sp, fontWeight = FontWeight.Medium, modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp))
-                                                            }
-                                                        }
-                                                    }
-                                                }
                                                 OutlinedTextField(
                                                     value = transferNumber,
                                                     onValueChange = { transferNumber = it },
@@ -12506,6 +12691,15 @@ private fun NativeCallScreen(
                                                     shape = RoundedCornerShape(14.dp),
                                                     modifier = Modifier.fillMaxWidth()
                                                 )
+                                                if (transferMode == "blind") {
+                                                    callNumberPicker(transferNumber, dialNow = false) { picked -> transferNumber = picked }
+                                                } else {
+                                                    Text(
+                                                        lx("Attended transfer connects your held second call straight to the other party \u2014 no number is needed here. Use \u201cAdd call\u201d first if the second call is not up yet.",
+                                                           "\u0985\u09cd\u09af\u09be\u099f\u09c7\u09a8\u09cd\u09a1\u09c7\u09a1 \u099f\u09cd\u09b0\u09be\u09a8\u09cd\u09b8\u09ab\u09be\u09b0\u09c7 \u09b9\u09cb\u09b2\u09cd\u09a1\u09c7 \u09a5\u09be\u0995\u09be \u09a6\u09cd\u09ac\u09bf\u09a4\u09c0\u09af\u09bc \u0995\u09b2 \u09b8\u09b0\u09be\u09b8\u09b0\u09bf \u0985\u09a8\u09cd\u09af \u09aa\u0995\u09cd\u09b7\u09c7\u09b0 \u09b8\u09be\u09a5\u09c7 \u09af\u09c1\u0995\u09cd\u09a4 \u09b9\u09ac\u09c7 \u2014 \u098f\u0996\u09be\u09a8\u09c7 \u09a8\u09ae\u09cd\u09ac\u09b0 \u09b2\u09be\u0997\u09ac\u09c7 \u09a8\u09be\u3002 \u09a6\u09cd\u09ac\u09bf\u09a4\u09c0\u09af\u09bc \u0995\u09b2 \u098f\u0996\u09a8\u09cb \u09a8\u09be \u09a5\u09be\u0995\u09b2\u09c7 \u0986\u0997\u09c7 \u201c\u0995\u09b2 \u09af\u09cb\u0997 \u0995\u09b0\u09c1\u09a8\u201d \u09ac\u09cd\u09af\u09ac\u09b9\u09be\u09b0 \u0995\u09b0\u09c1\u09a8\u3002"),
+                                                        color = textVar, fontSize = 11.5.sp, lineHeight = 16.sp
+                                                    )
+                                                }
                                                 Button(
                                                     onClick = {
                                                         val ok = if (transferMode == "attended") activity.attendedTransfer() else activity.blindTransfer(transferNumber)
@@ -12581,6 +12775,18 @@ private fun NativeCallScreen(
                                                     shape = RoundedCornerShape(14.dp),
                                                     modifier = Modifier.fillMaxWidth()
                                                 )
+                                                callNumberPicker(addNumber, dialNow = true) { picked ->
+                                                    val slot = if (addSimSlot >= 0) addSimSlot else currentSlot
+                                                    if (activity.startSecondCellCall(picked, slot)) {
+                                                        addNumber = ""
+                                                        addSimSlot = -1
+                                                        subPanel = null
+                                                        toastMsg = lx("Second call dialing \u2014 first call is on hold", "\u09a6\u09cd\u09ac\u09bf\u09a4\u09c0\u09af\u09bc \u0995\u09b2 \u09af\u09be\u099a\u09cd\u099b\u09c7 \u2014 \u09aa\u09cd\u09b0\u09a5\u09ae \u0995\u09b2 \u09b9\u09cb\u09b2\u09cd\u09a1\u09c7 \u0986\u099b\u09c7")
+                                                    } else {
+                                                        addNumber = picked
+                                                        toastMsg = lx("Could not start the second call", "\u09a6\u09cd\u09ac\u09bf\u09a4\u09c0\u09af\u09bc \u0995\u09b2 \u09b6\u09c1\u09b0\u09c1 \u0995\u09b0\u09be \u09af\u09be\u09af\u09a8\u09bf")
+                                                    }
+                                                }
                                                 Spacer(Modifier.height(8.dp))
                                                 Button(
                                                     onClick = {
@@ -12656,6 +12862,16 @@ private fun NativeCallScreen(
                                                     shape = RoundedCornerShape(14.dp),
                                                     modifier = Modifier.fillMaxWidth()
                                                 )
+                                                callNumberPicker(addNumber, dialNow = true) { picked ->
+                                                    if (activity.addSipCall(picked, addLineIndex)) {
+                                                        addNumber = ""
+                                                        subPanel = null
+                                                        toastMsg = lx("2nd line dialing\u2026", "\u09e8\u09af\u09bc \u09b2\u09be\u0987\u09a8 \u09a1\u09be\u09af\u09bc\u09be\u09b2 \u09b9\u099a\u09cd\u099b\u09c7\u2026")
+                                                    } else {
+                                                        addNumber = picked
+                                                        toastMsg = lx("Could not start the second SIP call", "\u09a6\u09cd\u09ac\u09bf\u09a4\u09c0\u09af\u09bc SIP \u0995\u09b2 \u09b6\u09c1\u09b0\u09c1 \u0995\u09b0\u09be \u09af\u09be\u09af\u09a8\u09bf")
+                                                    }
+                                                }
                                                 Spacer(Modifier.height(8.dp))
                                                 Button(
                                                     onClick = {
