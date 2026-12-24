@@ -144,6 +144,10 @@ jobs:
           body: |
             Installable CallerX Android APK.
 
+            v1.5.113 — the system keyboard no longer opens over the dial pad:
+            - Fixed: dialling a number no longer also summoned the phone's own keyboard on top of the CallerX keypad (some system keyboards ignore inputmode="none"). Both number fields are now readonly, which never opens the soft keyboard in any WebView; the app's own keypad, caret editing and long-press paste work exactly as before, and physical keyboards still type via manual insertion (incl. Ctrl+V paste).
+            - Ships through the automatic in-app updater like every release.
+
             v1.5.112 — dialpad redesign, floating call bubble, clear ON/OFF switches, in-call contact picker, ICC fix:
             - Dialpad rebuilt like a normal dialer: round neutral keys, editable number field with proper caret typing/backspace/paste, suggestions in a separate card.
             - The "call in progress" strip is replaced by a draggable Messenger-style floating bubble (tap to reopen the call, Back returns to the bubble).

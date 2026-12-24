@@ -682,7 +682,7 @@
 
                 <div class="cx-dial-head">
                     <span class="cx-dial-head-spacer" aria-hidden="true"></span>
-                    <input id="dialpad-display" type="tel" inputmode="none" autocomplete="off" autocapitalize="off"
+                    <input id="dialpad-display" type="tel" inputmode="none" readonly autocomplete="off" autocapitalize="off"
                            autocorrect="off" spellcheck="false" maxlength="22" value="" placeholder="Enter number"
                            aria-label="Phone number" class="cx-dial-display" />
                     <button id="dialpad-backspace" type="button" aria-label="Backspace" class="cx-dial-back">
@@ -2180,16 +2180,34 @@
             ['touchend', 'touchmove', 'touchcancel', 'mouseup', 'mouseleave'].forEach(n => dialKeysBox.addEventListener(n, () => clearTimeout(dialPlusTimer), { passive: true }));
             dialKeysBox.addEventListener('contextmenu', ev => ev.preventDefault());
         }
-        /* Physical keyboard + native paste: the field is editable (inputmode="none" keeps the
-           on-screen system keyboard out of the way), so typing, arrows and Ctrl+V all work. */
+        /* The field is readonly on purpose: inputmode="none" alone is ignored by some system
+           keyboards (the reported Samsung case), which opened the soft keyboard over the custom
+           pad. A readonly field never summons the IME in any WebView, while caret movement,
+           selection and our keypad/paste insertion keep working; physical-keyboard typing is
+           inserted manually here so desktop/BT keyboards keep working too. */
         dialpadDisplay.addEventListener('keydown', (ev) => {
             const k = ev.key || '';
             if (k === 'Enter') { ev.preventDefault(); const cb = document.getElementById('dialpad-call-btn'); if (cb) cb.click(); return; }
+            if ((ev.ctrlKey || ev.metaKey) && (k === 'v' || k === 'V')) { ev.preventDefault(); dialPasteFromClipboard(); return; }
             if (ev.ctrlKey || ev.metaKey) return;
+            if (k === 'Backspace') { ev.preventDefault(); dialDeleteAtCaret(); return; }
+            if (k === 'Delete') {
+                ev.preventDefault();
+                const s0 = dialpadDisplay.selectionStart, e0 = dialpadDisplay.selectionEnd;
+                if (s0 != null && e0 != null && e0 > s0) {
+                    dialpadDisplay.value = dialpadDisplay.value.slice(0, s0) + dialpadDisplay.value.slice(e0);
+                    dialFocusAt(s0); dialSyncBack();
+                } else if (s0 != null && s0 < dialpadDisplay.value.length) {
+                    dialpadDisplay.value = dialpadDisplay.value.slice(0, s0) + dialpadDisplay.value.slice(s0 + 1);
+                    dialFocusAt(s0); dialSyncBack();
+                }
+                return;
+            }
             if (k.length === 1) {
                 const s = dialpadDisplay.selectionStart;
                 const ok = /[0-9*#]/.test(k) || (k === '+' && (s == null || s === 0) && dialpadDisplay.value.charAt(0) !== '+');
-                if (!ok) ev.preventDefault();
+                ev.preventDefault();
+                if (ok) dialInsertAtCaret(k);
             }
         });
         dialpadDisplay.addEventListener('input', () => {
@@ -2816,7 +2834,7 @@
                     '<div id="cx-key-sug"></div>' +
                     '<div class="cx-key-head">' +
                         '<span class="cx-key-head-spacer" aria-hidden="true"></span>' +
-                        '<input id="cx-key-input" type="tel" inputmode="none" autocomplete="off" ' +
+                        '<input id="cx-key-input" type="tel" inputmode="none" readonly autocomplete="off" ' +
                             'autocapitalize="off" autocorrect="off" spellcheck="false" maxlength="22" ' +
                             'placeholder="Enter number" aria-label="Phone number">' +
                         '<button type="button" id="cx-key-back" aria-label="Backspace">' +
@@ -2943,8 +2961,9 @@
             }
 
             /* ---------------- keypad state ----------------
-               Caret-aware editing like a normal dialer: the number field is editable
-               (inputmode="none" keeps the system soft keyboard away from the custom pad),
+               Caret-aware editing like a normal dialer: the number field is readonly
+               (inputmode="none" alone is ignored by some system keyboards, which then open
+               over the custom pad; readonly never summons the IME in any WebView),
                keys insert where the cursor is, Backspace deletes before the cursor, and
                long-pressing the number pastes. There is no permanent Paste button/label. */
             var backBtn = document.getElementById('cx-key-back');
@@ -3165,17 +3184,36 @@
                     if (cb) cb.click();
                     return;
                 }
+                if ((ev.ctrlKey || ev.metaKey) && (k === 'v' || k === 'V')) {
+                    ev.preventDefault();
+                    pasteFromClipboard();
+                    return;
+                }
                 if (ev.ctrlKey || ev.metaKey) return;
+                if (k === 'Backspace') { ev.preventDefault(); deleteAtCaret(); return; }
+                if (k === 'Delete') {
+                    ev.preventDefault();
+                    var ds = input.selectionStart, de = input.selectionEnd;
+                    if (ds == null) { ds = input.value.length; de = ds; }
+                    if (de > ds) {
+                        input.value = input.value.slice(0, ds) + input.value.slice(de);
+                        afterChange(ds);
+                    } else if (ds < input.value.length) {
+                        input.value = input.value.slice(0, ds) + input.value.slice(ds + 1);
+                        afterChange(ds);
+                    }
+                    return;
+                }
                 if (k.length === 1) {
                     var s = input.selectionStart;
                     var ok = /[0-9*#]/.test(k) ||
                         (k === '+' && (s == null || s === 0) && input.value.charAt(0) !== '+');
-                    if (!ok) ev.preventDefault();
+                    ev.preventDefault();
+                    if (ok) insertAtCaret(k);
                 }
             });
 
-            /* Native edits (physical keyboard, hardware Backspace, selection deletes):
-               keep only dialable characters and put the caret back where the user left it. */
+            /* Safety net: keep only dialable characters if anything writes the field directly. */
             input.addEventListener('input', function () {
                 var raw = input.value;
                 var clean = cleanNumber(raw);
