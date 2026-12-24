@@ -97,6 +97,7 @@ import androidx.compose.foundation.gestures.ScrollScope
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
+import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.layout.navigationBarsPadding
@@ -164,6 +165,11 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import androidx.compose.ui.window.Popup
+import androidx.compose.ui.window.PopupProperties
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.unit.IntOffset
+import kotlin.math.roundToInt
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.lifecycleScope
 import org.linphone.core.*
@@ -822,6 +828,8 @@ object SipEngine {
     private var dialAccountIndex = -1
     private var dialVideo = false
     private var dialUsedUri = ""
+    private var dialIdentityDomain = ""
+    private var dialProxyHost = ""
     /* v1.5.93 — after every number format is refused with a media-style answer (488/606/415)
        one last attempt goes out with a "trunk compatible" offer: G.711 only, no video. Cheap
        SBCs reject the full Opus/G.722/ICE offer of a modern phone with exactly that code. */
@@ -1402,8 +1410,9 @@ object SipEngine {
                                 handleSelfCallBounce(call)
                             }
                             Call.State.Connected -> {
-                                /* v1.6.0 — the call is never dropped here: it is reported once
-                                   and left running (see handleSelfCallBounce). */
+                                /* A bounce to our own extension walks the dial plan to the next
+                                   form (see handleSelfCallBounce); only the last candidate is
+                                   reported once and left running. */
                                 handleSelfCallBounce(call)
                                 val now = System.currentTimeMillis()
                                 callConnected = true
@@ -1439,6 +1448,7 @@ object SipEngine {
                                     triggerCallAnswerVibration(appContext)
                                 }
                                 if (sipCallIncoming) incomingCallAnswered = true
+                                rememberDialHost(call)
                                 cancelForwardTimer()
                                 if (a != null && a.callWaiting && call.remoteAddress?.username.orEmpty() == a.waitingNumber) {
                                     /* the waiting call was answered: it becomes the live call */
@@ -1497,6 +1507,52 @@ object SipEngine {
                                     return@post
                                 }
                                 if (callKey.isNotEmpty() && state == Call.State.Released) waitingLegs.remove(callKey)
+                                /* The foreground leg ended while another call is still live underneath it
+                                   (Add-call used, then the second party hung up — or the red button ended
+                                   just that leg): bring the held call back instead of tearing the whole
+                                   call UI down around a conversation that never actually ended. Without
+                                   this, the teardown below zeroed the timer/connected mirror and nothing
+                                   ever resumed the held call, so it stayed silently on hold — the call
+                                   looked dropped even though liblinphone still had it. */
+                                val heldOther = try {
+                                    core.calls.firstOrNull { o ->
+                                        o !== call && (o.state == Call.State.Paused || o.state == Call.State.Pausing || o.state == Call.State.Resuming)
+                                    } ?: core.calls.firstOrNull { o ->
+                                        o !== call && (o.state == Call.State.StreamsRunning || o.state == Call.State.Connected)
+                                    }
+                                } catch (_: Throwable) { null }
+                                if (heldOther != null) {
+                                    stopIncomingVibration()
+                                    if (a != null) a.callWaiting = false
+                                    activeCall = heldOther
+                                    callActive = true
+                                    val hNum = try { heldOther.remoteAddress?.username.orEmpty() } catch (_: Throwable) { "" }
+                                    val hName = try { heldOther.remoteAddress?.displayName?.takeIf { it.isNotBlank() } ?: hNum } catch (_: Throwable) { hNum }
+                                    if (hNum.isNotBlank()) {
+                                        activeSipNumber = hNum
+                                        if (a != null) { a.activeNumber = hNum; a.activeCallName = hName }
+                                    }
+                                    try {
+                                        val sd = heldOther.callLog?.startDate ?: 0L
+                                        if (sd > 0L) {
+                                            callStartedAt = sd * 1000L
+                                            callStartedAtMirror = sd * 1000L
+                                            if (a != null) a.callStartedAt = sd * 1000L
+                                        }
+                                    } catch (_: Throwable) { }
+                                    val hConnected = try { heldOther.state == Call.State.StreamsRunning || heldOther.state == Call.State.Connected } catch (_: Throwable) { false }
+                                    callConnected = hConnected
+                                    sipCallIncoming = false
+                                    lastCallState = if (hConnected) "In call" else "Calling\u2026"
+                                    if (a != null) { a.callState = lastCallState; a.callConnected = hConnected }
+                                    try {
+                                        val hst = heldOther.state
+                                        if (hst == Call.State.Paused || hst == Call.State.Pausing) heldOther.resume()
+                                    } catch (_: Throwable) { }
+                                    showCallNotification()
+                                    refreshCallMirror()
+                                    return@post
+                                }
                                 stopIncomingVibration()
                                 if (a != null && a.callWaiting && call.remoteAddress?.username.orEmpty() == a.waitingNumber) a.callWaiting = false
                                 cancelForwardTimer()
@@ -3449,6 +3505,41 @@ object SipEngine {
 
     private fun dialFormatKey(accountKey: String) = "sip:dialfmt:" + accountKey.trim().lowercase(java.util.Locale.US)
 
+    private fun dialHostKey(accountKey: String) = "sip:dialhost:" + accountKey.trim().lowercase(java.util.Locale.US)
+
+    /** The account's proxy/server host (from its saved proxy field), or "" when it has none. */
+    private fun proxyHostOfAccount(accountKey: String): String = try {
+        val ctx = appContext ?: return ""
+        val m = loadSipAccounts(ctx).firstOrNull { accountKeyOf(it.user, it.domain) == accountKey } ?: return ""
+        val raw = m.proxy.trim().lowercase(java.util.Locale.US)
+        if (raw.isBlank()) "" else raw
+            .removePrefix("sips:").removePrefix("sip:")
+            .substringAfterLast('@')
+            .substringBefore(';').substringBefore('/').substringBefore(':').trim()
+    } catch (_: Exception) { "" }
+
+    /** Which Request-URI host actually routed a call for this account: "proxy" or "identity". */
+    private fun rememberedDialHost(accountKey: String): String = try {
+        if (accountKey.isBlank()) "" else sipPrefs()?.getString(dialHostKey(accountKey), "").orEmpty()
+    } catch (_: Exception) { "" }
+
+    /**
+     * Remembers which R-URI host routed this connected outgoing call, so the next call to the
+     * same account starts with the host the provider accepts (ICC-style panels: the proxy host).
+     * A call bounced back to our own extension never counts as a success.
+     */
+    private fun rememberDialHost(call: Call) {
+        try {
+            if (sipCallIncoming || activeAccountKey.isBlank() || dialUsedUri.isBlank()) return
+            if (isBouncedToSelf(call)) return
+            val mode = if (dialUsedUri.contains('@') && dialProxyHost.isNotBlank() &&
+                dialUsedUri.substringAfter('@').substringBefore(';').substringBefore(':').trim().equals(dialProxyHost, true)) {
+                "proxy"
+            } else "identity"
+            sipPrefs()?.edit()?.putString(dialHostKey(activeAccountKey), mode)?.apply()
+        } catch (_: Throwable) { }
+    }
+
     private fun rememberedDialFormat(accountKey: String): String = try {
         if (accountKey.isBlank()) "" else sipPrefs()?.getString(dialFormatKey(accountKey), "").orEmpty()
     } catch (_: Exception) { "" }
@@ -3563,6 +3654,7 @@ object SipEngine {
                 sipPrefs()?.edit()
                     ?.remove(dialFormatKey(accountKey))
                     ?.remove(outgoingFormatKey(accountKey))
+                    ?.remove(dialHostKey(accountKey))
                     ?.apply()
             }
         } catch (_: Exception) { }
@@ -3606,6 +3698,33 @@ object SipEngine {
      */
     private fun handleSelfCallBounce(call: Call): Boolean {
         if (!isBouncedToSelf(call)) return false
+        /* The provider answered with our own extension: this INVITE form (number format and/or
+           Request-URI host) is unroutable on that panel — ICC-style panels route only
+           number@<proxy host> and bounce number@<identity domain> back to the caller, which is
+           why such an account shows online and receives calls but no outgoing call ever
+           arrives. A leg ringing ourselves has no real party on it, so dropping it and walking
+           the dial plan to the next candidate (like the dial watchdog does on silence) cannot
+           hurt a real conversation. Only when the plan is exhausted is the call left running
+           and reported once, as in v1.6.0. */
+        if (dialRetryFrom !== call && !sipCallIncoming && dialIndex < dialCandidates.lastIndex) {
+            val nextForm = dialCandidates.getOrNull(dialIndex + 1)
+            if (nextForm != null) {
+                dialIndex += 1
+                try {
+                    SipLogBuffer.append("WARN", "dial", "provider connected the INVITE to $dialOriginalNumber back to our own extension ($dialUsedUri) -> trying next form \u201c$nextForm\u201d")
+                } catch (_: Throwable) { }
+                dialRetryFrom = call
+                sipCallLogged = true
+                val stale = activeSipLogTs
+                activeSipLogTs = 0L
+                appContext?.let { removeSipLogRow(it, stale) }
+                try { call.terminate() } catch (_: Throwable) { }
+                mainHandler.postDelayed({
+                    try { startSipCall(dialOriginalNumber, dialName, dialAccountIndex, dialVideo, nextForm) } catch (_: Throwable) { }
+                }, 400L)
+                return true
+            }
+        }
         if (selfBounceNoticed) return true
         selfBounceNoticed = true
         try {
@@ -3944,10 +4063,31 @@ object SipEngine {
                 dialVideo = video
                 /* v1.5.99 — the plan is "as typed" first (see dialFormats). The INVITE goes to
                    <digits>@<account domain> and liblinphone routes it through the account/proxy,
-                   exactly like Linphone does; the old number@serverHost variants sent the request
-                   to a host the panel treated differently and are gone. */
+                   exactly like Linphone does.
+                   ICC / IP-PBX panels (the v1.5.90 case, dropped again in v1.5.99) route ONLY
+                   when the Request-URI host is their proxy/server host: offered the identity
+                   domain they bounce the INVITE back to our own extension, so the account shows
+                   online and receives calls yet no outgoing call reaches its destination —
+                   while Linphone/Zoiper, entered with a single server field, dial
+                   number@<server> and work. So when the account's proxy host differs from its
+                   identity domain, the same formats are appended as sip:<format>@<proxy host>,
+                   tried automatically after the standard forms fail or bounce; providers that
+                   route the identity domain never reach them. A remembered working host
+                   (rememberDialHost) is tried first instead. Automatic — no setting needed. */
                 val plan = dialFormats(clean, activeAccountKey)
-                dialCandidates = plan.take(6)
+                val identityDomain = account?.params?.identityAddress?.domain.orEmpty()
+                val proxyHost = proxyHostOfAccount(activeAccountKey)
+                dialIdentityDomain = identityDomain
+                dialProxyHost = proxyHost
+                val proxyForms = if (proxyHost.isNotBlank() && !proxyHost.equals(identityDomain, true)) {
+                    plan.filter { !it.contains('@') && !it.startsWith("sip:", true) }.map { f -> "sip:$f@$proxyHost" }
+                } else emptyList()
+                val hostFirst = rememberedDialHost(activeAccountKey)
+                dialCandidates = if (hostFirst == "proxy" && proxyForms.isNotEmpty()) {
+                    (proxyForms + plan).distinct()
+                } else {
+                    (plan + proxyForms).distinct()
+                }.take(10)
                 dialIndex = 0
             }
             val attemptRaw = uriNumber.ifBlank { dialCandidates.getOrNull(dialIndex) ?: clean }
@@ -4143,7 +4283,12 @@ object SipEngine {
                 }
             } catch (_: Exception) { null } ?: c.defaultAccount
             val domain = accountForSecond?.params?.identityAddress?.domain.orEmpty()
-            val target = if (clean.startsWith("sip:") || clean.contains("@")) clean else "sip:$clean@$domain"
+            /* ICC-style panels route only number@<proxy host> (see startSipCall): once a normal
+               call has learned that this account needs the proxy host, second calls go there
+               straight away instead of bouncing back to ourselves. */
+            val learnedProxy = if (rememberedDialHost(activeAccountKey) == "proxy") proxyHostOfAccount(activeAccountKey) else ""
+            val hostForSecond = learnedProxy.ifBlank { domain }
+            val target = if (clean.startsWith("sip:") || clean.contains("@")) clean else "sip:$clean@$hostForSecond"
             val address = c.interpretUrl(target) ?: return fail("“$number” is not a valid SIP address.")
             val call = try {
                 val params = c.createCallParams(null)
@@ -4197,15 +4342,37 @@ object SipEngine {
     fun mergeCalls(): Boolean {
         val c = core ?: return false
         return try {
-            val calls = c.calls.filter { it.state == Call.State.StreamsRunning || it.state == Call.State.Paused }
-            if (calls.size < 2) return false
-            c.calls.filter { it.state == Call.State.Paused }.forEach { try { it.resume() } catch (_: Exception) { } }
-            c.addAllToConference()
-            try { c.enterConference() } catch (_: Exception) { }
-            lastCallState = "Conference"
-            CallBridge.activity?.callState = "Conference"
-            showCallNotification()
-            mainHandler.postDelayed({ refreshCallMirror() }, 300)
+            val live = try {
+                c.calls.filter {
+                    it.state == Call.State.StreamsRunning || it.state == Call.State.Connected ||
+                        it.state == Call.State.Paused || it.state == Call.State.Pausing || it.state == Call.State.Resuming
+                }
+            } catch (_: Exception) { emptyList() }
+            if (live.size < 2) return false
+            /* Bring the held leg back first and WAIT until both calls are connected
+               before conferencing: addAllToConference() while the other call is still
+               Pausing/Resuming made liblinphone refuse the conference (or drop a leg),
+               which looked like "Merge drops the call". Nothing is terminated here, so
+               a failed merge leaves both calls exactly as they were. */
+            live.filter { it.state == Call.State.Paused || it.state == Call.State.Pausing }.forEach {
+                try { it.resume() } catch (_: Exception) { }
+            }
+            fun tryConference(tries: Int) {
+                try {
+                    val up = try { c.calls.count { it.state == Call.State.StreamsRunning || it.state == Call.State.Connected } } catch (_: Exception) { 0 }
+                    if (up >= 2 || tries >= 16) {
+                        try { c.addAllToConference() } catch (_: Exception) { }
+                        try { c.enterConference() } catch (_: Exception) { }
+                        lastCallState = "Conference"
+                        CallBridge.activity?.callState = "Conference"
+                        showCallNotification()
+                        refreshCallMirror()
+                        return
+                    }
+                } catch (_: Exception) { }
+                mainHandler.postDelayed({ tryConference(tries + 1) }, 250L)
+            }
+            tryConference(0)
             true
         } catch (e: Exception) {
             CallBridge.activity?.errorMessage = "Merge failed: ${e.message}"
@@ -4271,6 +4438,56 @@ object SipEngine {
         mainHandler.postDelayed({ if (hasAnySipCall()) terminateLiveCallsPass() }, 950L)
         scheduleReleaseCallLocks()
     }
+    /* Ends only the call the user is talking on. If another call is held, it is brought
+       back instead of dropping everything: pressing the red button during Add-call or
+       an attended transfer must never kill the first conversation. Returns true when a
+       held call was resumed (the call screen stays up). */
+    fun endForegroundCall(preferIncoming: Boolean = false): Boolean {
+        val c = core ?: return false
+        return try {
+            fun liveState(s: Call.State) = s != Call.State.End && s != Call.State.Error && s != Call.State.Released
+            val all = try { c.calls.toList() } catch (_: Exception) { emptyList() }
+            val target = (if (preferIncoming) all.firstOrNull { it.state == Call.State.IncomingReceived } else null)
+                ?: all.firstOrNull { it.state == Call.State.StreamsRunning }
+                ?: all.firstOrNull { it === activeCall && liveState(it.state) }
+                ?: all.firstOrNull { liveState(it.state) }
+                ?: return false
+            val held = all.firstOrNull { it !== target && (it.state == Call.State.Paused || it.state == Call.State.Pausing || it.state == Call.State.Resuming) }
+                ?: all.firstOrNull { it !== target && liveState(it.state) }
+            fun kill(call: Call) {
+                try {
+                    val st = call.state
+                    if (st == Call.State.IncomingReceived) call.decline(Reason.Declined)
+                    else if (liveState(st)) call.terminate()
+                } catch (_: Exception) { }
+            }
+            kill(target)
+            /* Re-sweep the SAME call only, in case a late 200 OK arrives right after End. */
+            mainHandler.postDelayed({ try { if (liveState(target.state)) kill(target) } catch (_: Throwable) { } }, 350L)
+            mainHandler.postDelayed({ try { if (liveState(target.state)) kill(target) } catch (_: Throwable) { } }, 950L)
+            /* Deliberately no scheduleReleaseCallLocks(): a held call takes over. */
+            if (held != null) {
+                activeCall = held
+                fun resumeHeld(tries: Int) {
+                    try {
+                        val st = held.state
+                        if ((st == Call.State.Paused || st == Call.State.Pausing) && tries < 12) {
+                            try { held.resume() } catch (_: Exception) { }
+                            mainHandler.postDelayed({ resumeHeld(tries + 1) }, 250L)
+                        }
+                    } catch (_: Throwable) { }
+                    refreshCallMirror()
+                }
+                mainHandler.postDelayed({ resumeHeld(0) }, 300L)
+                refreshCallMirror()
+                true
+            } else {
+                scheduleReleaseCallLocks()
+                false
+            }
+        } catch (_: Exception) { false }
+    }
+
     fun toggleMute(muted: Boolean) {
         muteWanted = muted
         CallBridge.activity?.muted = muted
@@ -4962,10 +5179,10 @@ object SipEngine {
             CallBridge.activity?.errorMessage = "Attended transfer needs two calls. Use “Add call”, then press Transfer → Attended."
             return false
         }
-        val active = calls.firstOrNull { it.state == Call.State.StreamsRunning } ?: liveCall()
-        val other = calls.firstOrNull { it != active && it.state != Call.State.End && it.state != Call.State.Released }
+        val active = calls.firstOrNull { it.state == Call.State.StreamsRunning || it.state == Call.State.Connected }
+        val other = calls.firstOrNull { it != active && (it.state == Call.State.Paused || it.state == Call.State.StreamsRunning || it.state == Call.State.Connected) }
         if (active == null || other == null) {
-            CallBridge.activity?.errorMessage = "Attended transfer needs one active and one held call."
+            CallBridge.activity?.errorMessage = "Attended transfer needs two connected calls \u2014 answer the second call first, then transfer."
             return false
         }
         return try {
@@ -7233,8 +7450,10 @@ class MainActivity : FragmentActivity() {
     fun answerWaitingCall(): Boolean = SipEngine.answerWaitingCall()
     fun declineWaitingCall() { SipEngine.declineWaitingCall() }
     fun answerCellCall() { try { TelecomCallBridge.currentCall?.answer(0) } catch (e: Exception) { errorMessage = "Could not answer call: ${e.message}" } }
-    fun endCellCall() { try { TelecomCallBridge.currentCall?.disconnect() } catch (e: Exception) { errorMessage = "Could not end call: ${e.message}" } }
+    fun endCellCall() { try { (TelecomCallBridge.activeCall() ?: TelecomCallBridge.currentCall)?.disconnect() } catch (e: Exception) { errorMessage = "Could not end call: ${e.message}" } }
     fun endCall() { SipEngine.endCall() }
+    /* End only the foreground SIP call; a held call is resumed instead of dropped. */
+    fun endForegroundSipCall(preferIncoming: Boolean = false): Boolean = SipEngine.endForegroundCall(preferIncoming)
     fun toggleMute(muted: Boolean) { SipEngine.toggleMute(muted) }
     fun toggleHold(held: Boolean) { SipEngine.toggleHold(held) }
     fun setSpeakerOn(enabled: Boolean) { SipEngine.setSpeakerOn(enabled) }
@@ -8323,13 +8542,15 @@ private fun CallerXApp(activity: MainActivity) {
                 onAnswer = { if (TelecomCallBridge.currentCall != null) activity.answerCellCall() else activity.answerCall() },
                 onDecline = {
                     if (TelecomCallBridge.currentCall != null) activity.endCellCall()
-                    if (SipEngine.callActive || SipEngine.hasAnySipCall()) activity.endCall()
-                    screen = "home"; tab = "Calls"
+                    var sipHeld = false
+                    if (SipEngine.callActive || SipEngine.hasAnySipCall()) sipHeld = activity.endForegroundSipCall(preferIncoming = true)
+                    if (!sipHeld && TelecomCallBridge.callCount <= 1) { screen = "home"; tab = "Calls" }
                 },
                 onEnd = {
                     if (TelecomCallBridge.currentCall != null) activity.endCellCall()
-                    if (SipEngine.callActive || SipEngine.hasAnySipCall()) activity.endCall()
-                    screen = "home"; tab = "Calls"
+                    var sipHeld = false
+                    if (SipEngine.callActive || SipEngine.hasAnySipCall()) sipHeld = activity.endForegroundSipCall()
+                    if (!sipHeld && TelecomCallBridge.callCount <= 1) { screen = "home"; tab = "Calls" }
                 })
         } else if (screen == "sip") {
             SipAccountsScreen(activity, onBack = { screen = "settings" }, onAdd = { sipFormIndex = -1; screen = "sipform" },
@@ -8514,10 +8735,10 @@ private fun CallerXApp(activity: MainActivity) {
                 bottomBar = { }
             ) { padding ->
                 Column(Modifier.fillMaxSize().padding(padding)) {
-                    /* v1.5.92 — a call that is still running must stay visible after the user
-                       presses back. This strip sits in the layout (not as an overlay: an
-                       AndroidView is drawn above Compose overlays) right above the HTML home. */
-                    if (liveCall) LiveCallBar(activity, dark) { screen = "call" }
+                    /* No in-layout strip here any more: while a call is running after the user
+                       presses back, the floating call bubble is shown from the root as a
+                       Compose Popup (its own window), so it floats above this WebView, never
+                       overlaps the status bar and never pushes the page down. */
                     /* The designer's HTML home stays MOUNTED the whole time: leaving the Calls tab
                        only covers it, so coming back is instant - no WebView re-attach and no
                        white repaint. The tab body is a plain `when` now: the old Crossfade
@@ -9211,12 +9432,16 @@ private fun CallerXApp(activity: MainActivity) {
             )
         }
 
-            /* v1.5.92 — same "call is running" strip on every screen that is not the call
-               screen and not the WebView home (which has its own copy inside its column). */
-            if (liveCall && screen != "call" && screen != "home") {
-                Box(Modifier.fillMaxWidth().align(Alignment.TopCenter)) {
-                    LiveCallBar(activity, dark) { screen = "call" }
-                }
+            /* Floating "call is running" bubble on every screen except the call screen
+               (the old full-width strip is gone). Its spot is remembered here so it comes
+               back to the same place after a trip to the full-screen call. It stays hidden
+               behind the PIN lock, like everything else except a live call screen. */
+            var callBubbleX by remember { mutableFloatStateOf(-1f) }
+            var callBubbleY by remember { mutableFloatStateOf(-1f) }
+            if (liveCall && screen != "call" && (appPin.isBlank() || unlocked)) {
+                LiveCallBubble(activity, dark, callBubbleX, callBubbleY, { x, y ->
+                    callBubbleX = x; callBubbleY = y
+                }) { screen = "call" }
             }
             }
       }
@@ -9224,12 +9449,28 @@ private fun CallerXApp(activity: MainActivity) {
 }
 
 /* ---------------------------------------------------------------------------
-   v1.5.92 — "a call is running" strip. Shown on every screen except the call
-   screen, for SIP and cellular calls alike, so pressing back never hides the
-   fact that the line is still busy. One tap goes straight back to the call.
+   Floating "a call is running" bubble (Messenger-style chat head). Shown on
+   every screen except the call screen, for SIP and cellular calls alike, so
+   pressing back from a call never hides the fact that the line is still busy.
+
+   It replaces the old full-width strip that sat in the layout at the very top
+   of the screen: that strip had no status-bar inset, so it overlapped the
+   clock/battery icons and looked cut off, and on the WebView home it pushed
+   the whole page down. This bubble is a Compose Popup (its own window), so it
+   floats above everything including the WebView, stays fully below the
+   status bar, and can be dragged anywhere — it snaps to the nearest screen
+   edge on release and remembers its place. One tap reopens the full-screen
+   call at once; pressing back there brings the bubble straight back.
    --------------------------------------------------------------------------- */
 @Composable
-private fun LiveCallBar(activity: MainActivity, dark: Boolean, onOpen: () -> Unit) {
+private fun LiveCallBubble(
+    activity: MainActivity,
+    dark: Boolean,
+    initialX: Float,
+    initialY: Float,
+    onPositionChanged: (Float, Float) -> Unit,
+    onOpen: () -> Unit
+) {
     val cell = TelecomCallBridge.currentCall != null
     val number = if (cell) TelecomCallBridge.remoteNumber else activity.activeNumber
     val name = if (cell) {
@@ -9241,47 +9482,132 @@ private fun LiveCallBar(activity: MainActivity, dark: Boolean, onOpen: () -> Uni
     var now by remember { mutableStateOf(System.currentTimeMillis()) }
     LaunchedEffect(Unit) { while (true) { delay(500); now = System.currentTimeMillis() } }
     val secs = if (connected && started > 0L) ((now - started) / 1000).coerceAtLeast(0) else -1L
-    val timer = if (secs >= 0) String.format(" %02d:%02d", secs / 60, secs % 60) else ""
     val incoming = stateText.startsWith("Incoming")
     val green = Color(0xFF10B981)
-    Surface(
-        color = green.copy(alpha = if (dark) 0.22f else 0.14f),
-        modifier = Modifier.fillMaxWidth().clickable { onOpen() }
+    val greenText = if (dark) Color(0xFF4ADE80) else Color(0xFF047857)
+    val title = when {
+        name.isNotBlank() -> name
+        number.isNotBlank() -> number
+        else -> if (cell) lx("Phone call", "ফোন কল") else lx("SIP call", "SIP কল")
+    }
+    val subtitle = when {
+        secs >= 0 -> String.format("%02d:%02d", secs / 60, secs % 60)
+        incoming -> lx("Incoming…", "ইনকামিং…")
+        else -> lx("Calling…", "কল হচ্ছে…")
+    }
+
+    /* Bubble geometry: screen size and the system-bar insets, in pixels, so the
+       bubble can never be dragged (or placed) under the status/navigation bars. */
+    val density = LocalDensity.current
+    val config = LocalConfiguration.current
+    val screenW = with(density) { config.screenWidthDp.dp.toPx() }
+    val screenH = with(density) { config.screenHeightDp.dp.toPx() }
+    val statusTop = WindowInsets.statusBars.getTop(density).toFloat()
+    val navBottom = WindowInsets.navigationBars.getBottom(density).toFloat()
+    val margin = with(density) { 10.dp.toPx() }
+
+    var bubbleW by remember { mutableStateOf(0) }
+    var bubbleH by remember { mutableStateOf(0) }
+    var offX by remember { mutableFloatStateOf(initialX) }
+    var offY by remember { mutableFloatStateOf(initialY) }
+    var lastDragEndAt by remember { mutableStateOf(0L) }
+
+    fun clamped(x: Float, y: Float): Pair<Float, Float> {
+        val w = if (bubbleW > 0) bubbleW.toFloat() else with(density) { 190.dp.toPx() }
+        val h = if (bubbleH > 0) bubbleH.toFloat() else with(density) { 56.dp.toPx() }
+        val minX = margin
+        val maxX = (screenW - w - margin).coerceAtLeast(minX)
+        val minY = statusTop + margin
+        val maxY = (screenH - navBottom - h - margin).coerceAtLeast(minY)
+        return x.coerceIn(minX, maxX) to y.coerceIn(minY, maxY)
+    }
+
+    /* First layout (and any resize/rotation): take the remembered spot, or the
+       right edge just below the status bar when there is none yet, and keep
+       the whole bubble on screen. */
+    LaunchedEffect(bubbleW, bubbleH, screenW, screenH) {
+        if (bubbleW <= 0 || bubbleH <= 0) return@LaunchedEffect
+        val startX = if (offX < 0f) screenW - bubbleW - margin else offX
+        val startY = if (offY < 0f) statusTop + with(density) { 88.dp.toPx() } else offY
+        val c = clamped(startX, startY)
+        offX = c.first
+        offY = c.second
+        onPositionChanged(offX, offY)
+    }
+
+    val tint = avatarTint(title, MaterialTheme.colorScheme.primary)
+    val initial = title.trim().take(1).uppercase().ifBlank { "#" }
+
+    Popup(
+        alignment = Alignment.TopStart,
+        properties = PopupProperties(focusable = false, dismissOnBackPress = false, dismissOnClickOutside = false)
     ) {
-        Row(
-            Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 7.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        Surface(
+            shape = RoundedCornerShape(999.dp),
+            color = MaterialTheme.colorScheme.surface,
+            shadowElevation = 10.dp,
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+            onClick = {
+                /* A tap that ends a drag must not also reopen the call. */
+                if (System.currentTimeMillis() - lastDragEndAt > 300) onOpen()
+            },
+            modifier = Modifier
+                .offset { IntOffset(offX.roundToInt(), offY.roundToInt()) }
+                .onSizeChanged { size -> bubbleW = size.width; bubbleH = size.height }
+                .graphicsLayer { alpha = if (offX >= 0f && offY >= 0f) 1f else 0f }
+                .pointerInput(screenW, screenH, statusTop, navBottom) {
+                    detectDragGestures(
+                        onDragEnd = {
+                            lastDragEndAt = System.currentTimeMillis()
+                            /* Snap to the nearest horizontal edge, Messenger-style. */
+                            val w = if (bubbleW > 0) bubbleW.toFloat() else with(density) { 190.dp.toPx() }
+                            val minX = margin
+                            val maxX = (screenW - w - margin).coerceAtLeast(minX)
+                            offX = if (offX + w / 2f < screenW / 2f) minX else maxX
+                            onPositionChanged(offX, offY)
+                        },
+                        onDragCancel = { lastDragEndAt = System.currentTimeMillis() },
+                        onDrag = { change, dragAmount ->
+                            change.consume()
+                            val c = clamped(offX + dragAmount.x, offY + dragAmount.y)
+                            offX = c.first
+                            offY = c.second
+                        }
+                    )
+                }
         ) {
-            Box(Modifier.size(8.dp).clip(CircleShape).background(green))
-            Column(Modifier.weight(1f)) {
-                Text(
-                    if (incoming) lx("Incoming call · tap to open", "ইনকামিং কল · খুলতে ট্যাপ করুন")
-                    else lx("Call in progress$timer", "কল চলছে$timer"),
-                    color = MaterialTheme.colorScheme.onSurface,
-                    fontSize = 12.sp, fontWeight = FontWeight.Bold, maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-                Text(
-                    when {
-                        name.isNotBlank() && number.isNotBlank() && name != number -> "$name · $number"
-                        name.isNotBlank() -> name
-                        number.isNotBlank() -> number
-                        else -> if (cell) lx("Phone call", "ফোন কল") else lx("SIP call", "SIP কল")
-                    },
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis
-                )
+            Row(
+                Modifier.padding(start = 6.dp, end = 10.dp, top = 6.dp, bottom = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Box(
+                    Modifier.size(40.dp).clip(CircleShape).background(tint.copy(alpha = 0.16f)),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(initial, color = tint, fontSize = 16.sp, fontWeight = FontWeight.Bold, maxLines = 1)
+                }
+                Column(Modifier.widthIn(max = 104.dp)) {
+                    Text(
+                        title,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold,
+                        maxLines = 1, overflow = TextOverflow.Ellipsis
+                    )
+                    Text(
+                        subtitle,
+                        color = if (secs >= 0) greenText else MaterialTheme.colorScheme.onSurfaceVariant,
+                        fontSize = 11.sp, fontWeight = FontWeight.Medium,
+                        maxLines = 1, overflow = TextOverflow.Ellipsis
+                    )
+                }
+                Box(
+                    Modifier.size(28.dp).clip(CircleShape).background(green),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(Icons.Filled.Call, null, tint = Color.White, modifier = Modifier.size(15.dp))
+                }
             }
-            Text(
-                lx("Return", "ফিরুন"),
-                color = Color(0xFF047857),
-                fontSize = 11.5.sp, fontWeight = FontWeight.Bold,
-                modifier = Modifier
-                    .clip(RoundedCornerShape(999.dp))
-                    .background(Color.White.copy(alpha = 0.55f))
-                    .padding(horizontal = 10.dp, vertical = 4.dp)
-            )
         }
     }
 }
@@ -12300,6 +12626,79 @@ private fun NativeCallScreen(
                                             }
                                         }
 
+                                        /* Contact + call-log picker for the Add-call / Transfer panels: the
+                                           number field above doubles as the search box (name, number or T9).
+                                           Tapping a row dials it straight away for a new call, or fills the
+                                           transfer field. Recent calls come first, then contacts. */
+                                        @Composable
+                                        fun callNumberPicker(query: String, dialNow: Boolean, onPick: (String) -> Unit) {
+                                            val selfKey = canonicalDigits(number)
+                                            val rows = remember(query, activity.contactsCache, activity.callsCache, selfKey, isCell) {
+                                                try {
+                                                    val seen = HashSet<String>()
+                                                    fun usable(p: Person): Boolean {
+                                                        if (p.number.isBlank()) return false
+                                                        if (isCell && p.number.contains('@')) return false
+                                                        val key = canonicalDigits(p.number).ifBlank { p.number.trim().lowercase() }
+                                                        if (key.isBlank() || key == selfKey) return false
+                                                        return seen.add(key)
+                                                    }
+                                                    val q = query.trim()
+                                                    val qDigits = digitsOnly(q)
+                                                    fun matches(p: Person): Boolean {
+                                                        if (q.isEmpty()) return true
+                                                        if (qDigits.isNotEmpty() && canonicalDigits(p.number).contains(qDigits)) return true
+                                                        if (p.number.contains(q, ignoreCase = true)) return true
+                                                        if (p.name.contains(q, ignoreCase = true)) return true
+                                                        return qDigits.isNotEmpty() && toT9(p.name).contains(qDigits)
+                                                    }
+                                                    val out = mutableListOf<Person>()
+                                                    if (q.isEmpty()) {
+                                                        activity.callsCache.forEach { p -> if (out.size < 6 && usable(p)) out.add(p) }
+                                                        activity.contactsCache.forEach { p -> if (out.size < 14 && usable(p)) out.add(p) }
+                                                    } else {
+                                                        activity.callsCache.forEach { p -> if (out.size < 8 && usable(p) && matches(p)) out.add(p) }
+                                                        activity.contactsCache.forEach { p -> if (out.size < 16 && usable(p) && matches(p)) out.add(p) }
+                                                    }
+                                                    out
+                                                } catch (_: Throwable) { emptyList() }
+                                            }
+                                            Text(
+                                                text = if (dialNow) {
+                                                    if (query.isBlank()) lx("Contacts & recent calls \u2014 tap to call", "\u0995\u09a8\u09cd\u099f\u09be\u0995\u09cd\u099f \u0993 \u09b8\u09be\u09ae\u09cd\u09aa\u09cd\u09b0\u09a4\u09bf\u0995 \u0995\u09b2 \u2014 \u0995\u09b2 \u0995\u09b0\u09a4\u09c7 \u099f\u09cd\u09af\u09be\u09aa \u0995\u09b0\u09c1\u09a8")
+                                                    else lx("Tap a contact to call", "\u0995\u09b2 \u0995\u09b0\u09a4\u09c7 \u0995\u09a8\u09cd\u099f\u09be\u0995\u09cd\u099f\u09c7 \u099f\u09cd\u09af\u09be\u09aa \u0995\u09b0\u09c1\u09a8")
+                                                } else {
+                                                    if (query.isBlank()) lx("Contacts & recent calls \u2014 tap to transfer there", "\u0995\u09a8\u09cd\u099f\u09be\u0995\u09cd\u099f \u0993 \u09b8\u09be\u09ae\u09cd\u09aa\u09cd\u09b0\u09a4\u09bf\u0995 \u0995\u09b2 \u2014 \u099f\u09cd\u09b0\u09be\u09a8\u09cd\u09b8\u09ab\u09be\u09b0 \u0995\u09b0\u09a4\u09c7 \u099f\u09cd\u09af\u09be\u09aa \u0995\u09b0\u09c1\u09a8")
+                                                    else lx("Tap a contact to transfer there", "\u099f\u09cd\u09b0\u09be\u09a8\u09cd\u09b8\u09ab\u09be\u09b0 \u0995\u09b0\u09a4\u09c7 \u0995\u09a8\u09cd\u099f\u09be\u0995\u09cd\u099f\u09c7 \u099f\u09cd\u09af\u09be\u09aa \u0995\u09b0\u09c1\u09a8")
+                                                },
+                                                color = textVar, fontSize = 10.5.sp, fontWeight = FontWeight.SemiBold,
+                                                modifier = Modifier.padding(top = 2.dp, bottom = 2.dp)
+                                            )
+                                            if (rows.isEmpty()) {
+                                                Text(
+                                                    lx("No contacts or recent calls found \u2014 type a number above.", "\u0995\u09cb\u09a8\u09cb \u0995\u09a8\u09cd\u099f\u09be\u0995\u09cd\u099f \u09ac\u09be \u09b8\u09be\u09ae\u09cd\u09aa\u09cd\u09b0\u09a4\u09bf\u0995 \u0995\u09b2 \u09aa\u09be\u0993\u09af\u09bc\u09be \u09af\u09be\u09af\u09a8\u09bf \u2014 \u0989\u09aa\u09b0\u09c7 \u09a8\u09ae\u09cd\u09ac\u09b0 \u09b2\u09bf\u0996\u09c1\u09a8\u3002"),
+                                                    color = textVar, fontSize = 11.5.sp, modifier = Modifier.padding(vertical = 4.dp)
+                                                )
+                                            } else {
+                                                Column(Modifier.heightIn(max = 178.dp).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                                    rows.forEach { p ->
+                                                        Surface(onClick = { onPick(p.number) }, shape = RoundedCornerShape(12.dp), color = surfaceBtn, modifier = Modifier.fillMaxWidth()) {
+                                                            Row(Modifier.padding(horizontal = 10.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(9.dp)) {
+                                                                Box(Modifier.size(34.dp).clip(RoundedCornerShape(50)).background(accentSoft), contentAlignment = Alignment.Center) {
+                                                                    Text(p.name.ifBlank { p.number }.take(1).uppercase(), color = accent, fontSize = 13.sp, fontWeight = FontWeight.Bold)
+                                                                }
+                                                                Column(Modifier.weight(1f)) {
+                                                                    Text(p.name.ifBlank { p.number }, color = textPrimary, fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                                                    Text(p.number, color = textVar, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                                                }
+                                                                Icon(Icons.Filled.Call, null, tint = green, modifier = Modifier.size(16.dp))
+                                                            }
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+
                                         when (subPanel) {
                                             "keypad" -> {
                                                 Row(
@@ -12377,16 +12776,6 @@ private fun NativeCallScreen(
                                                         }
                                                     }
                                                 }
-                                                val quick = remember { activity.recentNumbers(4) }
-                                                if (quick.isNotEmpty()) {
-                                                    Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                                        quick.forEach { (lbl, num) ->
-                                                            Surface(onClick = { transferNumber = num }, shape = RoundedCornerShape(999.dp), color = surfaceBtn) {
-                                                                Text(lbl, color = textPrimary, fontSize = 11.sp, fontWeight = FontWeight.Medium, modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp))
-                                                            }
-                                                        }
-                                                    }
-                                                }
                                                 OutlinedTextField(
                                                     value = transferNumber,
                                                     onValueChange = { transferNumber = it },
@@ -12395,6 +12784,15 @@ private fun NativeCallScreen(
                                                     shape = RoundedCornerShape(14.dp),
                                                     modifier = Modifier.fillMaxWidth()
                                                 )
+                                                if (transferMode == "blind") {
+                                                    callNumberPicker(transferNumber, dialNow = false) { picked -> transferNumber = picked }
+                                                } else {
+                                                    Text(
+                                                        lx("Attended transfer connects your held second call straight to the other party \u2014 no number is needed here. Use \u201cAdd call\u201d first if the second call is not up yet.",
+                                                           "\u0985\u09cd\u09af\u09be\u099f\u09c7\u09a8\u09cd\u09a1\u09c7\u09a1 \u099f\u09cd\u09b0\u09be\u09a8\u09cd\u09b8\u09ab\u09be\u09b0\u09c7 \u09b9\u09cb\u09b2\u09cd\u09a1\u09c7 \u09a5\u09be\u0995\u09be \u09a6\u09cd\u09ac\u09bf\u09a4\u09c0\u09af\u09bc \u0995\u09b2 \u09b8\u09b0\u09be\u09b8\u09b0\u09bf \u0985\u09a8\u09cd\u09af \u09aa\u0995\u09cd\u09b7\u09c7\u09b0 \u09b8\u09be\u09a5\u09c7 \u09af\u09c1\u0995\u09cd\u09a4 \u09b9\u09ac\u09c7 \u2014 \u098f\u0996\u09be\u09a8\u09c7 \u09a8\u09ae\u09cd\u09ac\u09b0 \u09b2\u09be\u0997\u09ac\u09c7 \u09a8\u09be\u3002 \u09a6\u09cd\u09ac\u09bf\u09a4\u09c0\u09af\u09bc \u0995\u09b2 \u098f\u0996\u09a8\u09cb \u09a8\u09be \u09a5\u09be\u0995\u09b2\u09c7 \u0986\u0997\u09c7 \u201c\u0995\u09b2 \u09af\u09cb\u0997 \u0995\u09b0\u09c1\u09a8\u201d \u09ac\u09cd\u09af\u09ac\u09b9\u09be\u09b0 \u0995\u09b0\u09c1\u09a8\u3002"),
+                                                        color = textVar, fontSize = 11.5.sp, lineHeight = 16.sp
+                                                    )
+                                                }
                                                 Button(
                                                     onClick = {
                                                         val ok = if (transferMode == "attended") activity.attendedTransfer() else activity.blindTransfer(transferNumber)
@@ -12470,6 +12868,18 @@ private fun NativeCallScreen(
                                                     shape = RoundedCornerShape(14.dp),
                                                     modifier = Modifier.fillMaxWidth()
                                                 )
+                                                callNumberPicker(addNumber, dialNow = true) { picked ->
+                                                    val slot = if (addSimSlot >= 0) addSimSlot else currentSlot
+                                                    if (activity.startSecondCellCall(picked, slot)) {
+                                                        addNumber = ""
+                                                        addSimSlot = -1
+                                                        subPanel = null
+                                                        toastMsg = lx("Second call dialing \u2014 first call is on hold", "\u09a6\u09cd\u09ac\u09bf\u09a4\u09c0\u09af\u09bc \u0995\u09b2 \u09af\u09be\u099a\u09cd\u099b\u09c7 \u2014 \u09aa\u09cd\u09b0\u09a5\u09ae \u0995\u09b2 \u09b9\u09cb\u09b2\u09cd\u09a1\u09c7 \u0986\u099b\u09c7")
+                                                    } else {
+                                                        addNumber = picked
+                                                        toastMsg = lx("Could not start the second call", "\u09a6\u09cd\u09ac\u09bf\u09a4\u09c0\u09af\u09bc \u0995\u09b2 \u09b6\u09c1\u09b0\u09c1 \u0995\u09b0\u09be \u09af\u09be\u09af\u09a8\u09bf")
+                                                    }
+                                                }
                                                 Spacer(Modifier.height(8.dp))
                                                 Button(
                                                     onClick = {
@@ -12545,6 +12955,16 @@ private fun NativeCallScreen(
                                                     shape = RoundedCornerShape(14.dp),
                                                     modifier = Modifier.fillMaxWidth()
                                                 )
+                                                callNumberPicker(addNumber, dialNow = true) { picked ->
+                                                    if (activity.addSipCall(picked, addLineIndex)) {
+                                                        addNumber = ""
+                                                        subPanel = null
+                                                        toastMsg = lx("2nd line dialing\u2026", "\u09e8\u09af\u09bc \u09b2\u09be\u0987\u09a8 \u09a1\u09be\u09af\u09bc\u09be\u09b2 \u09b9\u099a\u09cd\u099b\u09c7\u2026")
+                                                    } else {
+                                                        addNumber = picked
+                                                        toastMsg = lx("Could not start the second SIP call", "\u09a6\u09cd\u09ac\u09bf\u09a4\u09c0\u09af\u09bc SIP \u0995\u09b2 \u09b6\u09c1\u09b0\u09c1 \u0995\u09b0\u09be \u09af\u09be\u09af\u09a8\u09bf")
+                                                    }
+                                                }
                                                 Spacer(Modifier.height(8.dp))
                                                 Button(
                                                     onClick = {
@@ -13986,6 +14406,18 @@ private fun SettingsScreen(
     var showVibration by remember { mutableStateOf(false) }
     val vibrationStyle = prefs.getInt("setting:vibration", 1)
     var autoCodec by remember { mutableStateOf(prefs.getBoolean("setting:autoCodec", true)) }
+    var vmSip by remember { mutableStateOf(prefs.getBoolean("setting:vmSip", false)) }
+    var callWaiting by remember { mutableStateOf(prefs.getBoolean("setting:callWaiting", true)) }
+    var keypadTone by remember { mutableStateOf(prefs.getBoolean("setting:keypadTone", true)) }
+    var ringLouder by remember { mutableStateOf(prefs.getBoolean("setting:ringLouder", false)) }
+    var silentDuringCall by remember { mutableStateOf(prefs.getBoolean("setting:silentDuringCall", false)) }
+    var autoAudioRepair by remember { mutableStateOf(prefs.getBoolean("setting:autoAudioRepair", true)) }
+    var blockUnknown by remember { mutableStateOf(prefs.getBoolean("setting:blockUnknown", false)) }
+    var autoSwitchAudio by remember { mutableStateOf(activity.autoSwitchAudioEnabled()) }
+    var screeningOn by remember { mutableStateOf(activity.screeningEnabled()) }
+    var pinSkipCall by remember { mutableStateOf(activity.pinSkipDuringCall()) }
+    var callOverLock by remember { mutableStateOf(activity.callOverLockEnabled()) }
+    var autoUpdate by remember { mutableStateOf(activity.autoUpdateEnabled()) }
     var missedSms by remember { mutableStateOf(prefs.getBoolean("setting:missedSms", false)) }
     var missedText by remember { mutableStateOf(prefs.getString("setting:missedSmsText", "") ?: "") }
     var voicemail by remember { mutableStateOf(prefs.getString("setting:voicemail", "") ?: "") }
@@ -14489,7 +14921,7 @@ private fun SettingsScreen(
                 text = {
                     Column(Modifier.heightIn(max = 400.dp).verticalScroll(rememberScrollState())) {
                         Text("Calls still arrive during quiet hours, but the ringtone and vibration stay silent. The call screen shows the call as usual.", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        Row(Modifier.fillMaxWidth().padding(top = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Row(Modifier.fillMaxWidth().clickable { qOn = !qOn }.padding(top = 10.dp), verticalAlignment = Alignment.CenterVertically) {
                             Text("Quiet hours on", fontSize = 13.sp, modifier = Modifier.weight(1f))
                             Switch(checked = qOn, onCheckedChange = { qOn = it }, colors = SwitchDefaults.colors(checkedTrackColor = MaterialTheme.colorScheme.primary))
                         }
@@ -14646,7 +15078,7 @@ private fun SettingsScreen(
                     modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp)
                 ) {
                     Row(
-                        Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp),
+                        Modifier.fillMaxWidth().clickable { onDark(!dark) }.padding(horizontal = 16.dp, vertical = 12.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Box(
@@ -14687,6 +15119,12 @@ private fun SettingsScreen(
                                 Text(lx("Theme", "থিম"), fontSize = 11.sp, fontWeight = FontWeight.SemiBold, color = MaterialTheme.colorScheme.primary)
                             }
                         }
+                        Text(
+                            if (dark) lx("ON", "চালু") else lx("OFF", "বন্ধ"),
+                            fontSize = 11.sp, fontWeight = FontWeight.Bold,
+                            color = if (dark) Color(0xFF16A34A) else MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.width(34.dp)
+                        )
                         Switch(checked = dark, onCheckedChange = { onDark(it) }, colors = SwitchDefaults.colors(checkedTrackColor = MaterialTheme.colorScheme.primary))
                     }
                 }
@@ -14776,23 +15214,25 @@ private fun SettingsScreen(
                     )
                     val bCfg = BudgetStore.load(context)
                     SettingRow(Icons.Filled.AccountBalanceWallet, Palette[3], lx("Monthly minute budget & cost", "মাসিক মিনিট বাজেট ও খরচ"), if (bCfg.sipLimitMin > 0 || bCfg.simLimitMin > 0) "SIP ${bCfg.sipLimitMin}m · SIM ${bCfg.simLimitMin}m" else lx("Set monthly minute limits & call rates", "মাসিক মিনিট সীমা ও রেট সেট করুন"), onClick = onAnalytics)
-                    SettingRow(Icons.Filled.SwapCalls, Palette[6], lx("Ask before each call", "কলের আগে জিজ্ঞাসা"), if (ask) lx("Choose SIP or SIM every time", "প্রতিবার SIP বা SIM বেছে নিন") else lx("Use default route automatically", "স্বয়ংক্রিয়ভাবে ডিফল্ট রুট ব্যবহার"), onClick = {
+                    SettingRow(Icons.Filled.SwapCalls, Palette[6], lx("Ask before each call", "কলের আগে জিজ্ঞাসা"), lx("Choose SIP or SIM every time", "প্রতিবার SIP বা SIM বেছে নিন"), toggle = true, checked = ask, onClick = {
                         ask = !ask; prefs.edit().putBoolean("setting:Ask before each call", ask).apply()
                     })
-                    SettingRow(Icons.Filled.SimCard, Palette[0], "SIM 1", if (sim1) lx("Shown in the call sheet", "কল শিটে দেখানো হবে") else lx("Hidden from the call sheet", "কল শিট থেকে লুকানো"), onClick = {
+                    SettingRow(Icons.Filled.SimCard, Palette[0], "SIM 1", lx("Shown in the call sheet", "কল শিটে দেখানো হবে"), toggle = true, checked = sim1, onClick = {
                         sim1 = !sim1; prefs.edit().putBoolean("setting:SIM 1", sim1).apply()
                     })
-                    SettingRow(Icons.Filled.SimCard, Palette[1], "SIM 2", if (sim2) lx("Shown in the call sheet", "কল শিটে দেখানো হবে") else lx("Hidden from the call sheet", "কল শিট থেকে লুকানো"), onClick = {
+                    SettingRow(Icons.Filled.SimCard, Palette[1], "SIM 2", lx("Shown in the call sheet", "কল শিটে দেখানো হবে"), toggle = true, checked = sim2, onClick = {
                         sim2 = !sim2; prefs.edit().putBoolean("setting:SIM 2", sim2).apply()
                     })
                     SettingRow(Icons.Filled.Dialpad, Palette[5], lx("Speed dial", "স্পিড ডায়াল"), lx("Hold 1-9 in dial pad to call", "ডায়ালপ্যাডে ১-৯ চেপে ধরে কল করুন"), onClick = { showSpeedSlots = true })
                     SettingRow(Icons.Filled.Voicemail, Palette[3], lx("Voicemail number", "ভয়েসমেইল নম্বর"), if (voicemail.isBlank()) lx("Not set · hold 1 to call", "সেট নেই · ১ চেপে ধরে কল") else "$voicemail · ${lx("hold 1 to call", "১ চেপে ধরে কল")}", onClick = { showVoicemail = true })
-                    SettingRow(Icons.Filled.CloudQueue, Palette[0], lx("Call voicemail over SIP", "SIP দিয়ে ভয়েসমেইল কল"), if (prefs.getBoolean("setting:vmSip", false)) lx("On · dials via SIP line", "চালু · SIP লাইনে কল যাবে") else lx("Off · dials via SIM 1", "বন্ধ · SIM 1 দিয়ে কল যাবে"), onClick = {
-                        prefs.edit().putBoolean("setting:vmSip", !prefs.getBoolean("setting:vmSip", false)).apply()
+                    SettingRow(Icons.Filled.CloudQueue, Palette[0], lx("Call voicemail over SIP", "SIP দিয়ে ভয়েসমেইল কল"), lx("Voicemail calls go via SIP instead of SIM 1", "ভয়েসমেইল কল SIM 1-এর বদলে SIP দিয়ে যাবে"), toggle = true, checked = vmSip, onClick = {
+                        vmSip = !vmSip
+                        prefs.edit().putBoolean("setting:vmSip", vmSip).apply()
                         activity.resumeTick++
                     })
-                    SettingRow(Icons.Filled.PhoneCallback, Palette[7], lx("Call waiting", "কল ওয়েটিং"), if (prefs.getBoolean("setting:callWaiting", true)) lx("On · second call offers Answer & hold", "চালু · দ্বিতীয় কল ধরার সুযোগ দেবে") else lx("Off · second caller hears busy", "বন্ধ · দ্বিতীয় কলার ব্যস্ত পাবে"), onClick = {
-                        prefs.edit().putBoolean("setting:callWaiting", !prefs.getBoolean("setting:callWaiting", true)).apply()
+                    SettingRow(Icons.Filled.PhoneCallback, Palette[7], lx("Call waiting", "কল ওয়েটিং"), lx("Second call offers Answer & hold", "দ্বিতীয় কল ধরার সুযোগ দেবে"), toggle = true, checked = callWaiting, onClick = {
+                        callWaiting = !callWaiting
+                        prefs.edit().putBoolean("setting:callWaiting", callWaiting).apply()
                         activity.resumeTick++
                     })
                     SettingRow(Icons.Filled.Schedule, Palette[8], lx("Time format in call history", "কল ইতিহাসে সময়ের ফরম্যাট"), if (prefs.getBoolean("setting:time24", false)) lx("24-hour · 14:30", "২৪-ঘণ্টা · ১৪:৩০") else lx("Follow phone setting", "ফোনের সেটিং অনুযায়ী"), onClick = { showTimeFormat = true })
@@ -14803,36 +15243,40 @@ private fun SettingsScreen(
                     SettingRow(Icons.Filled.RecordVoiceOver, Palette[1], lx("Voice clarity & noise control", "ভয়েস ক্লিয়ারিটি ও নয়েজ কন্ট্রোল"), "${VoiceProfileConfig.label(VoiceProfileConfig.current(context))} · ${lx("Echo cancel", "ইকো ক্যান্সেল")} ${if (VoiceProfileConfig.echoCancelEnabled(context)) lx("on", "চালু") else lx("off", "বন্ধ")}", onClick = { showVoiceProfile = true })
                     SettingRow(Icons.Filled.MusicNote, Palette[4], lx("Ringtone", "রিংটোন"), activity.ringtoneLabel(), onClick = { activity.pickRingtone() })
                     SettingRow(Icons.Filled.Vibration, Palette[5], lx("Incoming vibration", "কল আসার ভাইব্রেশন"), MoreOpt.vibrationName(context), onClick = { showVibration = true })
-                    SettingRow(Icons.Filled.Dialpad, Palette[1], lx("Keypad tones", "কীপ্যাড টোন"), if (prefs.getBoolean("setting:keypadTone", true)) lx("On · tone plays on key press", "চালু · বোতাম চাপলে শব্দ হবে") else lx("Off · silent dial pad", "বন্ধ · নীরব ডায়ালপ্যাড"), onClick = {
-                        prefs.edit().putBoolean("setting:keypadTone", !prefs.getBoolean("setting:keypadTone", true)).apply()
+                    SettingRow(Icons.Filled.Dialpad, Palette[1], lx("Keypad tones", "কীপ্যাড টোন"), lx("Tone plays on key press", "বোতাম চাপলেই টোন বাজবে"), toggle = true, checked = keypadTone, onClick = {
+                        keypadTone = !keypadTone
+                        prefs.edit().putBoolean("setting:keypadTone", keypadTone).apply()
                         activity.resumeTick++
                     })
-                    SettingRow(Icons.Filled.Campaign, Palette[3], lx("Louder ringtone", "উচ্চ শব্দে রিংটোন"), if (prefs.getBoolean("setting:ringLouder", false)) lx("On · full volume", "চালু · পূর্ণ ভলিউমে") else lx("Off · 60% volume", "বন্ধ · ৬০% ভলিউমে"), onClick = {
-                        prefs.edit().putBoolean("setting:ringLouder", !prefs.getBoolean("setting:ringLouder", false)).apply()
+                    SettingRow(Icons.Filled.Campaign, Palette[3], lx("Louder ringtone", "উচ্চ শব্দে রিংটোন"), lx("Rings at full volume", "পূর্ণ ভলিউমে রিং হবে"), toggle = true, checked = ringLouder, onClick = {
+                        ringLouder = !ringLouder
+                        prefs.edit().putBoolean("setting:ringLouder", ringLouder).apply()
                         activity.resumeTick++
                     })
-                    SettingRow(Icons.Filled.NotificationsOff, Palette[2], lx("Silent during active call", "কলের মাঝে নীরব"), if (prefs.getBoolean("setting:silentDuringCall", false)) lx("On · second call stays quiet", "চালু · কানের কাছে রিং বাজবে না") else lx("Off · second call rings", "বন্ধ · দ্বিতীয় কল রিং হবে"), onClick = {
-                        prefs.edit().putBoolean("setting:silentDuringCall", !prefs.getBoolean("setting:silentDuringCall", false)).apply()
+                    SettingRow(Icons.Filled.NotificationsOff, Palette[2], lx("Silent during active call", "কলের মাঝে নীরব"), lx("Second call stays quiet while one is active", "চলমান কলের সময় দ্বিতীয় কল নীরব থাকবে"), toggle = true, checked = silentDuringCall, onClick = {
+                        silentDuringCall = !silentDuringCall
+                        prefs.edit().putBoolean("setting:silentDuringCall", silentDuringCall).apply()
                         activity.resumeTick++
                     })
                     /* v1.5.95 — automatic one-way-audio repair. */
                     SettingRow(Icons.Filled.AutoFixHigh, Palette[1], lx("Auto-repair call audio", "কল অডিও স্বয়ংক্রিয় মেরামত"),
-                        if (prefs.getBoolean("setting:autoAudioRepair", true)) lx("On · fixes one-way audio while the call is up", "চালু · কল চলাকালীন একমুখী অডিও নিজেই ঠিক করে")
-                        else lx("Off · only the manual restart in the call screen", "বন্ধ · শুধু কল স্ক্রিনের ম্যানুয়াল রিস্টার্ট"),
+                        lx("Fixes one-way audio while the call is up", "কল চলাকালীন একমুখী অডিও নিজেই ঠিক করে"),
+                        toggle = true, checked = autoAudioRepair,
                         onClick = {
-                            prefs.edit().putBoolean("setting:autoAudioRepair", !prefs.getBoolean("setting:autoAudioRepair", true)).apply()
+                            autoAudioRepair = !autoAudioRepair
+                            prefs.edit().putBoolean("setting:autoAudioRepair", autoAudioRepair).apply()
                             activity.resumeTick++
                         })
                     SettingRow(Icons.Filled.Bedtime, Palette[5], lx("Quiet hours", "কোয়ায়েট আওয়ার"), if (prefs.getBoolean("setting:quietOn", false)) {
                         "${lx("On", "চালু")} · ${prefs.getInt("setting:quietStart", 22)}:00 – ${prefs.getInt("setting:quietEnd", 7)}:00"
                     } else lx("Off · calls always ring", "বন্ধ · সবসময় রিং হবে"), onClick = { showQuietHours = true })
-                    SettingRow(Icons.Filled.Star, Palette[3], lx("Allow Favorites during Quiet Hours", "কোয়ায়েট আওয়ারে প্রিয় কন্টাক্ট রিং"), if (quietFavs) lx("On · starred contacts still ring normally", "চালু · প্রিয় নম্বর থেকে কল এলে রিং হবে") else lx("Off · all calls stay silent during quiet hours", "বন্ধ · সব কল নীরব থাকবে"), onClick = {
+                    SettingRow(Icons.Filled.Star, Palette[3], lx("Allow Favorites during Quiet Hours", "কোয়ায়েট আওয়ারে প্রিয় কন্টাক্ট রিং"), lx("Starred contacts still ring during quiet hours", "কোয়ায়েট আওয়ারেও প্রিয় নম্বর থেকে কল এলে রিং হবে"), toggle = true, checked = quietFavs, onClick = {
                         quietFavs = !quietFavs; prefs.edit().putBoolean("setting:quietFavs", quietFavs).apply()
                     })
-                    SettingRow(Icons.Filled.ScreenRotation, Palette[7], lx("Flip phone face-down to silence", "ফোন উল্টালে রিং বন্ধ"), if (flipToSilence) lx("On · flip phone during ringing to mute immediately", "চালু · কল আসার সময় ফোন উল্টালে রিং থামবে") else lx("Off", "বন্ধ"), onClick = {
+                    SettingRow(Icons.Filled.ScreenRotation, Palette[7], lx("Flip phone face-down to silence", "ফোন উল্টালে রিং বন্ধ"), lx("Flip phone during ringing to mute immediately", "কল আসার সময় ফোন উল্টালে রিং থামবে"), toggle = true, checked = flipToSilence, onClick = {
                         flipToSilence = !flipToSilence; prefs.edit().putBoolean("setting:flipToSilence", flipToSilence).apply()
                     })
-                    SettingRow(Icons.Filled.GraphicEq, Palette[1], lx("Adaptive audio (weak network)", "অ্যাডাপ্টিভ অডিও (দুর্বল নেটওয়ার্ক)"), if (autoCodec) lx("On · drop bitrate when quality falls", "চালু · নেটওয়ার্ক দুর্বল হলে বিটরেট কমাবে") else lx("Off · always HD audio", "বন্ধ · সবসময় HD অডিও"), onClick = {
+                    SettingRow(Icons.Filled.GraphicEq, Palette[1], lx("Adaptive audio (weak network)", "অ্যাডাপ্টিভ অডিও (দুর্বল নেটওয়ার্ক)"), lx("Drops bitrate when call quality falls", "কলের মান কমলে বিটরেট কমাবে"), toggle = true, checked = autoCodec, onClick = {
                         autoCodec = !autoCodec; prefs.edit().putBoolean("setting:autoCodec", autoCodec).apply()
                     })
                     SettingRow(Icons.Filled.Tune, Palette[0], lx("Audio codecs & bandwidth", "অডিও কোডেক ও ব্যান্ডউইথ"), SipCodecConfig.order(context).joinToString(" → ") + if (SipCodecConfig.isLowBandwidth(context)) " · low BW" else "", onClick = {
@@ -14840,25 +15284,28 @@ private fun SettingsScreen(
                     })
                     SettingRow(Icons.Filled.Troubleshoot, Palette[8], lx("Audio diagnostics", "অডিও ডায়াগনস্টিকস"), lx("Inspect speaker / USB-C / Bluetooth devices", "স্পিকার / USB-C / ব্লুটুথ ডিভাইস দেখুন"), onClick = { showAudioDiag = true })
                     /* Ported from the abandoned v1.5.36 branch: the setting was never shipped. */
-                    SettingRow(Icons.Filled.Hearing, Palette[6], lx("Move audio to a new headset automatically", "নতুন হেডসেটে অডিও নিজে থেকেই যাবে"), if (activity.autoSwitchAudioEnabled()) lx("On · plugging a headset during a call rebuilds the audio stream", "চালু · কলে হেডসেট লাগালে অডিও সেখানে চলে যাবে") else lx("Off · choose the route yourself in ⋮ → Audio output", "বন্ধ · ⋮ → Audio output থেকে নিজে বেছে নিন"), onClick = {
-                        activity.setAutoSwitchAudio(!activity.autoSwitchAudioEnabled())
+                    SettingRow(Icons.Filled.Hearing, Palette[6], lx("Move audio to a new headset automatically", "নতুন হেডসেটে অডিও নিজে থেকেই যাবে"), lx("Plugging a headset during a call moves audio there", "কলের সময় হেডসেট লাগালে অডিও সেখানে চলে যাবে"), toggle = true, checked = autoSwitchAudio, onClick = {
+                        autoSwitchAudio = !autoSwitchAudio
+                        activity.setAutoSwitchAudio(autoSwitchAudio)
                     })
                 }
 
                 /* ---------- Security & privacy ---------- */
                 "security" -> if (!rowVisible("security")) { } else {
-                    SettingRow(Icons.Filled.Security, Palette[1], lx("Encrypted SIP transport (TLS)", "এনক্রিপ্টেড SIP ট্রান্সপোর্ট (TLS)"), if (tls) lx("On · uses TLS on port 5061", "চালু · ৫০৬১ পোর্টে TLS ব্যবহার হবে") else lx("Off · account default transport", "বন্ধ · অ্যাকাউন্টের নিজস্ব ট্রান্সপোর্ট"), onClick = {
+                    SettingRow(Icons.Filled.Security, Palette[1], lx("Encrypted SIP transport (TLS)", "এনক্রিপ্টেড SIP ট্রান্সপোর্ট (TLS)"), lx("Uses TLS on port 5061", "৫০৬১ পোর্টে TLS ব্যবহার হবে"), toggle = true, checked = tls, onClick = {
                         tls = !tls; prefs.edit().putBoolean("setting:tls", tls).apply(); activity.applyAccounts()
                     })
-                    SettingRow(Icons.Filled.EnhancedEncryption, Palette[0], lx("Encrypt call audio (SRTP)", "কল অডিও এনক্রিপশন (SRTP)"), if (srtp) lx("On · end-to-end media encryption", "চালু · কথা এনক্রিপ্টেড থাকবে") else lx("Off · unencrypted RTP", "বন্ধ · সাধারণ RTP"), onClick = {
+                    SettingRow(Icons.Filled.EnhancedEncryption, Palette[0], lx("Encrypt call audio (SRTP)", "কল অডিও এনক্রিপশন (SRTP)"), lx("End-to-end media encryption", "কথা এনক্রিপ্টেড থাকবে"), toggle = true, checked = srtp, onClick = {
                         srtp = !srtp; prefs.edit().putBoolean("setting:srtp", srtp).apply(); activity.applyAccounts()
                     })
                     SettingRow(Icons.Filled.Block, Palette[2], lx("Blocked numbers", "ব্লকড নম্বর"), "${activity.blockedNumbers().size} ${lx("numbers blocked", "টি নম্বর ব্লক করা")}", onClick = onBlocked)
-                    SettingRow(Icons.Filled.Shield, Palette[3], lx("Block before ringing", "রিং হওয়ার আগেই ব্লক"), if (activity.screeningEnabled()) lx("On · blocked numbers never ring", "চালু · ব্লক নম্বর কখনো রিং হবে না") else lx("Off · rings once then declines", "বন্ধ · একবার রিং হয়ে কাটবে"), onClick = {
-                        activity.setScreening(!activity.screeningEnabled())
+                    SettingRow(Icons.Filled.Shield, Palette[3], lx("Block before ringing", "রিং হওয়ার আগেই ব্লক"), lx("Blocked numbers never ring", "ব্লক নম্বর কখনো রিং হবে না"), toggle = true, checked = screeningOn, onClick = {
+                        screeningOn = !screeningOn
+                        activity.setScreening(screeningOn)
                     })
-                    SettingRow(Icons.Filled.PersonOff, Palette[2], lx("Block unknown callers", "অজানা কলার ব্লক"), if (prefs.getBoolean("setting:blockUnknown", false)) lx("On · non-contacts declined + auto-reply", "চালু · কন্টাক্টের বাইরের নম্বর কাটবে") else lx("Off · unknown numbers ring normally", "বন্ধ · অজানা নম্বর স্বাভাবিকভাবে রিং হবে"), onClick = {
-                        prefs.edit().putBoolean("setting:blockUnknown", !prefs.getBoolean("setting:blockUnknown", false)).apply()
+                    SettingRow(Icons.Filled.PersonOff, Palette[2], lx("Block unknown callers", "অজানা কলার ব্লক"), lx("Non-contacts are declined automatically", "কন্টাক্টের বাইরের নম্বর স্বয়ংক্রিয়ভাবে কাটবে"), toggle = true, checked = blockUnknown, onClick = {
+                        blockUnknown = !blockUnknown
+                        prefs.edit().putBoolean("setting:blockUnknown", blockUnknown).apply()
                         activity.resumeTick++
                     })
                     SettingRow(Icons.Filled.FileUpload, Palette[4], lx("Export blocked list", "ব্লক তালিকা এক্সপোর্ট"), "${activity.blockedNumbers().size} ${lx("numbers · text file", "টি নম্বর · টেক্সট ফাইল")}", onClick = { activity.exportBlockedList() })
@@ -14867,7 +15314,7 @@ private fun SettingsScreen(
 
                 /* ---------- Missed calls & voicemail ---------- */
                 "missed" -> if (!rowVisible("missed")) { } else {
-                    SettingRow(Icons.Filled.Message, Palette[1], lx("Auto-SMS on missed call", "মিসড কলে অটো-SMS"), if (missedSms) lx("On · sends SMS on missed SIP call", "চালু · SIP কল মিস হলে SMS যাবে") else lx("Off · logged only", "বন্ধ · শুধু লগ থাকবে"), onClick = {
+                    SettingRow(Icons.Filled.Message, Palette[1], lx("Auto-SMS on missed call", "মিসড কলে অটো-SMS"), lx("Sends SMS on missed SIP call", "SIP কল মিস হলে SMS যাবে"), toggle = true, checked = missedSms, onClick = {
                         missedSms = !missedSms
                         prefs.edit().putBoolean("setting:missedSms", missedSms).apply()
                         if (missedSms) activity.requestSendSmsPermission()
@@ -14895,7 +15342,7 @@ private fun SettingsScreen(
                 "backup" -> if (!rowVisible("backup")) { } else {
                     SettingRow(Icons.Filled.Person, Palette[0], lx("Profile & backup account", "প্রোফাইল ও ব্যাকআপ অ্যাকাউন্ট"), if (activity.googleBackupAccount().isNotBlank()) "Google · ${activity.googleBackupAccount()}" else lx("Profile, Google backup & phone storage", "প্রোফাইল, গুগল ব্যাকআপ ও ফোন স্টোরেজ"), onClick = onProfile)
                     SettingRow(Icons.Filled.Folder, Palette[3], lx("Automatic backup folder", "অটো ব্যাকআপ ও ক্লাউড ফোল্ডার"), activity.autoBackupFolderLabel(), onClick = { activity.chooseBackupFolder() })
-                    SettingRow(Icons.Filled.Sync, Palette[1], lx("Auto-sync notes & recordings", "নোট ও রেকর্ডিং অটো-সিঙ্ক"), if (cloudAutoSync) lx("On · uploads notes & recordings to backup folder", "চালু · ব্যাকআপ ফোল্ডারে স্বয়ংক্রিয়ভাবে সেভ হয়") else lx("Off · tap to enable folder auto-sync", "বন্ধ · চালু করতে ট্যাপ করুন"), toggle = true, checked = cloudAutoSync, onClick = {
+                    SettingRow(Icons.Filled.Sync, Palette[1], lx("Auto-sync notes & recordings", "নোট ও রেকর্ডিং অটো-সিঙ্ক"), lx("Uploads notes & recordings to the backup folder", "ব্যাকআপ ফোল্ডারে নোট ও রেকর্ডিং আপলোড হবে"), toggle = true, checked = cloudAutoSync, onClick = {
                         cloudAutoSync = !cloudAutoSync
                         CloudSyncHelper.setAutoSync(context, cloudAutoSync)
                     })
@@ -14913,8 +15360,8 @@ private fun SettingsScreen(
                         CallerXLang.set(context, !CallerXLang.bangla); activity.resumeTick++
                     })
                     SettingRow(Icons.Filled.Palette, Palette[4], lx("Theme color", "থিম রঙ"), lx("Accent applies to the whole app", "পুরো অ্যাপের রঙ পরিবর্তন করুন"), onClick = onTheme)
-                    SettingRow(Icons.Filled.DarkMode, Palette[5], lx("Dark mode", "ডার্ক মোড"), if (dark) lx("On · dark colours everywhere", "চালু · সর্বত্র ডার্ক থিম") else lx("Off · light colours everywhere", "বন্ধ · সর্বত্র লাইট থিম"), onClick = { onDark(!dark) })
-                    SettingRow(Icons.Filled.Contrast, Palette[8], lx("AMOLED black", "AMOLED কালো"), if (amoled) lx("On · pure black background", "চালু · খাঁটি কালো ব্যাকগ্রাউন্ড") else lx("Off · dark grey background", "বন্ধ · গাঢ় ধূসর ব্যাকগ্রাউন্ড"), onClick = { onAmoled(!amoled) })
+                    SettingRow(Icons.Filled.DarkMode, Palette[5], lx("Dark mode", "ডার্ক মোড"), lx("Dark colours everywhere", "সর্বত্র ডার্ক থিম"), toggle = true, checked = dark, onClick = { onDark(!dark) })
+                    SettingRow(Icons.Filled.Contrast, Palette[8], lx("AMOLED black", "AMOLED কালো"), lx("Pure black background in dark mode", "ডার্ক মোডে খাঁটি কালো ব্যাকগ্রাউন্ড"), toggle = true, checked = amoled, onClick = { onAmoled(!amoled) })
                     SettingRow(Icons.Filled.FormatSize, Palette[1], lx("Text size", "লেখার আকার"), when { fontScale < 0.95f -> lx("Small (85%)", "ছোট (৮৫%)"); fontScale > 1.25f -> lx("Extra large (130%)", "খুব বড় (১৩০%)"); fontScale > 1.05f -> lx("Large (115%)", "বড় (১১৫%)"); else -> lx("Default (100%)", "স্বাভাবিক (১০০%)") }, onClick = { showFontSize = true })
                 }
 
@@ -14926,18 +15373,20 @@ private fun SettingsScreen(
                 /* ---------- App lock & call alerts ---------- */
                 "lock" -> if (!rowVisible("lock")) { } else {
                     SettingRow(Icons.Filled.Lock, Palette[5], lx("App lock (PIN)", "অ্যাপ লক (পিন)"), if (pinDraft.isBlank()) lx("Off · lock with 4-digit PIN", "বন্ধ · ৪-অঙ্কের পিন দিন") else lx("On · PIN required on open", "চালু · অ্যাপ খুলতে পিন লাগবে"), onClick = { showPinDialog = true })
-                    SettingRow(Icons.Filled.Fingerprint, Palette[1], lx("Biometric / Fingerprint unlock", "ফিঙ্গারপ্রিন্ট আনলক"), if (!activity.canUseBiometric()) lx("No biometric hardware enrolled", "ডিভাইসে বায়োমেট্রিক সেট করা নেই") else if (bioLock) lx("On · unlock with fingerprint / face", "চালু · ফিঙ্গারপ্রিন্ট দিয়ে আনলক হবে") else lx("Off · use PIN only", "বন্ধ · শুধু পিন ব্যবহার হবে"), onClick = {
+                    SettingRow(Icons.Filled.Fingerprint, Palette[1], lx("Biometric / Fingerprint unlock", "ফিঙ্গারপ্রিন্ট আনলক"), if (!activity.canUseBiometric()) lx("No biometric hardware enrolled", "ডিভাইসে বায়োমেট্রিক সেট করা নেই") else lx("Unlock with fingerprint / face", "ফিঙ্গারপ্রিন্ট/ফেস দিয়ে আনলক হবে"), toggle = true, checked = bioLock, toggleEnabled = activity.canUseBiometric(), onClick = {
                         if (pinDraft.isBlank()) {
                             activity.errorMessage = lx("Set a 4-digit PIN first before enabling biometric lock.", "বায়োমেট্রিক চালুর আগে একটি ৪-অঙ্কের পিন সেট করুন।")
                         } else if (activity.canUseBiometric()) {
                             bioLock = !bioLock; prefs.edit().putBoolean("setting:biometricLock", bioLock).apply()
                         }
                     })
-                    SettingRow(Icons.Filled.Pin, Palette[0], lx("Skip app PIN during calls", "কলের সময় পিন এড়ান"), if (activity.pinSkipDuringCall()) lx("On · incoming calls appear immediately", "চালু · কল আসলে পিন ছাড়াই দেখাবে") else lx("Off · PIN covers calls too", "বন্ধ · কলে পিন লাগবে"), onClick = {
-                        prefs.edit().putBoolean("setting:pinSkipCall", !activity.pinSkipDuringCall()).apply(); activity.resumeTick++
+                    SettingRow(Icons.Filled.Pin, Palette[0], lx("Skip app PIN during calls", "কলের সময় পিন এড়ান"), lx("Incoming calls appear immediately, no PIN", "কল আসলে পিন ছাড়াই সাথে সাথে দেখাবে"), toggle = true, checked = pinSkipCall, onClick = {
+                        pinSkipCall = !pinSkipCall
+                        prefs.edit().putBoolean("setting:pinSkipCall", pinSkipCall).apply(); activity.resumeTick++
                     })
-                    SettingRow(Icons.Filled.LockOpen, Palette[3], lx("Show calls over lock screen", "লক স্ক্রিনে কল দেখান"), if (activity.callOverLockEnabled()) lx("On · ringing call appears on lock screen", "চালু · লক থাকা অবস্থায়ও কল স্ক্রিন দেখাবে") else lx("Off · notification only", "বন্ধ · শুধু নোটিফিকেশন দেখাবে"), onClick = {
-                        prefs.edit().putBoolean("setting:callOverLock", !activity.callOverLockEnabled()).apply(); activity.resumeTick++
+                    SettingRow(Icons.Filled.LockOpen, Palette[3], lx("Show calls over lock screen", "লক স্ক্রিনে কল দেখান"), lx("Ringing call appears on the lock screen", "লক স্ক্রিনেও রিং হওয়া কল দেখাবে"), toggle = true, checked = callOverLock, onClick = {
+                        callOverLock = !callOverLock
+                        prefs.edit().putBoolean("setting:callOverLock", callOverLock).apply(); activity.resumeTick++
                     })
                     SettingRow(Icons.Filled.NotificationsActive, Palette[2], lx("Full-screen call alerts", "ফুল-স্ক্রিন কল অ্যালার্ট"), if (activity.fullScreenCallAlertsAllowed()) lx("Allowed · instant call screen", "অনুমতি আছে · সাথে সাথে কল স্ক্রিন আসবে") else lx("Blocked · tap to allow", "বন্ধ আছে · চালু করতে ট্যাপ করুন"), onClick = {
                         activity.openFullScreenAlertSettings()
@@ -14980,8 +15429,9 @@ private fun SettingsScreen(
                     }, onClick = {
                         if (activity.updateInfo != null) activity.showUpdateDialog = true else activity.checkForUpdates(manual = true)
                     })
-                    SettingRow(Icons.Filled.WifiTethering, Palette[1], lx("Check for updates automatically", "স্বয়ংক্রিয় আপডেট যাচাই"), if (activity.autoUpdateEnabled()) lx("On · checks, downloads and installs automatically", "চালু · নিজে থেকেই যাচাই, ডাউনলোড ও ইনস্টল করে") else lx("Off · manual only", "বন্ধ · শুধু ম্যানুয়াল"), onClick = {
-                        activity.setAutoUpdate(!activity.autoUpdateEnabled())
+                    SettingRow(Icons.Filled.WifiTethering, Palette[1], lx("Check for updates automatically", "স্বয়ংক্রিয় আপডেট যাচাই"), lx("Checks, downloads and installs updates automatically", "নিজে থেকেই আপডেট যাচাই, ডাউনলোড ও ইনস্টল করবে"), toggle = true, checked = autoUpdate, onClick = {
+                        autoUpdate = !autoUpdate
+                        activity.setAutoUpdate(autoUpdate)
                     })
                     SettingRow(Icons.Filled.Troubleshoot, Palette[6], lx("Audio diagnostics", "অডিও ডায়াগনস্টিকস"), lx("Speaker / USB-C / Bluetooth devices report", "স্পিকার / USB-C / ব্লুটুথ ডিভাইস রিপোর্ট"), onClick = { showAudioDiag = true })
                     SettingRow(Icons.Filled.BugReport, Palette[2], lx("Crash log", "ক্র্যাশ লগ"), if (activity.hasCrashLog()) lx("Error recorded · tap to share log", "ত্রুটি রেকর্ড হয়েছে · শেয়ার করতে ট্যাপ করুন") else lx("No error recorded", "কোনো ত্রুটি পাওয়া যায়নি"), onClick = { activity.shareCrashLog() })
@@ -15301,16 +15751,28 @@ private fun NavigationRow(
 }
 
 @Composable
-private fun SettingRow(icon: ImageVector, tint: Color, title: String, subtitle: String, onClick: () -> Unit, onRoute: (() -> Unit)? = null, toggle: Boolean = false, checked: Boolean = false) {
+private fun SettingRow(icon: ImageVector, tint: Color, title: String, subtitle: String, onClick: () -> Unit, onRoute: (() -> Unit)? = null, toggle: Boolean = false, checked: Boolean = false, toggleEnabled: Boolean = true) {
     val action = onRoute ?: onClick
-    Row(Modifier.fillMaxWidth().clickable { if (!toggle) action() }.padding(horizontal = 18.dp, vertical = 11.dp), verticalAlignment = Alignment.CenterVertically) {
+    /* The whole row is tappable: a toggle row flips its setting anywhere on the row
+       (the switch itself does the same thing), a navigation row opens as before. */
+    Row(Modifier.fillMaxWidth().clickable { action() }.padding(horizontal = 18.dp, vertical = 11.dp), verticalAlignment = Alignment.CenterVertically) {
         Box(Modifier.size(44.dp).clip(CircleShape).background(tint.copy(alpha = 0.13f)), contentAlignment = Alignment.Center) { Icon(icon, null, tint = tint, modifier = Modifier.size(20.dp)) }
         Spacer(Modifier.width(13.dp))
         Column(Modifier.weight(1f)) {
             Text(title, fontSize = 15.sp, fontWeight = FontWeight.Medium, color = MaterialTheme.colorScheme.onSurface)
             Text(subtitle, fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
-        if (toggle) Switch(checked = checked, onCheckedChange = { onClick() }, colors = SwitchDefaults.colors(checkedTrackColor = MaterialTheme.colorScheme.primary))
+        if (toggle) {
+            /* ON/OFF in words beside the switch, so the state reads at a glance in any
+               theme or accent colour — not only from the thumb position. */
+            Text(
+                if (checked) lx("ON", "চালু") else lx("OFF", "বন্ধ"),
+                fontSize = 11.sp, fontWeight = FontWeight.Bold,
+                color = if (checked) Color(0xFF16A34A) else MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.width(34.dp)
+            )
+            Switch(checked = checked, onCheckedChange = { onClick() }, enabled = toggleEnabled, colors = SwitchDefaults.colors(checkedTrackColor = MaterialTheme.colorScheme.primary))
+        }
         else Icon(Icons.Filled.ChevronRight, null, tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(18.dp))
     }
     HorizontalDivider(Modifier.padding(start = 75.dp), color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f))
@@ -16855,12 +17317,11 @@ private fun ThemeScreen(
                 Icons.Filled.LightMode,
                 Color(0xFF9AA6B2),
                 lx("White theme", "সাদা থিম"),
-                if (white && !dark) lx("On · every surface pure white", "চালু · সব জায়গা সাদা")
-                else lx("Off · keep the soft slate tint", "বন্ধ · হালকা ধূসর আভা থাকবে"),
+                lx("Every surface pure white", "সব জায়গা খাঁটি সাদা"),
                 toggle = true, checked = white && !dark,
                 onClick = { onWhite(!(white && !dark)) }
             )
-            SettingRow(Icons.Filled.DarkMode, MaterialTheme.colorScheme.primary, lx("Dark Mode", "ডার্ক মোড"), if (dark) lx("On", "চালু") else lx("Off", "বন্ধ"), toggle = true, checked = dark, onClick = { onDark(!dark) })
+            SettingRow(Icons.Filled.DarkMode, MaterialTheme.colorScheme.primary, lx("Dark Mode", "ডার্ক মোড"), lx("Dark colours everywhere", "সর্বত্র ডার্ক থিম"), toggle = true, checked = dark, onClick = { onDark(!dark) })
         }
     }
 }

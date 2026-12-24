@@ -345,6 +345,100 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
     win.close();
   }
 
+  /* ---------- 9. keypad: no Paste label, caret editing, long-press paste, separate suggestions card ---------- */
+  {
+    const { win, errors } = boot({
+      ready() {}, balance() {}, copy() {}, sms() {}, dialer() {}, sip() {}, favorites() {},
+      analytics() {}, theme() {}, openApp() {}, block() {}, deleteCall() {}, deleteHistory() {},
+      pasteNumber() { return '+880 1711-222333'; }, callRoute() {}, chooseLine() {}
+    });
+    await sleep(250);
+    const doc = win.document;
+    const input = doc.getElementById('cx-key-input');
+    const sug = doc.getElementById('cx-key-sug');
+    const back = doc.getElementById('cx-key-back');
+
+    check('keypad has no visible Paste label anywhere', () => {
+      expect(doc.getElementById('cx-key-root').textContent.indexOf('Paste') === -1, 'v2 keypad still shows Paste text');
+      expect(doc.getElementById('dialpad-panel').textContent.indexOf('Paste') === -1, 'legacy sheet still shows Paste text');
+      expect(!doc.getElementById('cx-key-paste'), 'v2 paste button still exists');
+      expect(!doc.getElementById('dialpad-paste-btn'), 'legacy paste button still exists');
+      expect(input && !input.hasAttribute('readonly'), 'number field is still readonly');
+      const css = doc.getElementById('cx-key-style').textContent;
+      expect(css.indexOf('.cx-key{') !== -1 && css.indexOf('border-radius:50%') !== -1, 'keys are not the round dialer keys');
+      expect(css.indexOf('#cx-key-sug{') !== -1 && css.indexOf('border-radius:20px') !== -1, 'suggestions are not their own card');
+    });
+
+    win.CX_keyOpen('123');
+    check('backspace button appears only once a number exists', () => {
+      expect(back.style.visibility === 'visible', 'backspace should be visible with a number, was ' + back.style.visibility);
+      win.CX_keyOpen('');
+      expect(back.style.visibility === 'hidden', 'backspace should hide on an empty field');
+      win.CX_keyOpen('123');
+      expect(back.style.visibility === 'visible', 'backspace should come back with a number');
+    });
+
+    input.setSelectionRange(1, 1);
+    doc.querySelector('.cx-key[data-digit="9"]').click();
+    check('digit keys insert at the cursor, not just at the end', () => {
+      expect(input.value === '1923', 'value was ' + input.value);
+      expect(input.selectionStart === 2, 'caret was ' + input.selectionStart);
+    });
+
+    back.dispatchEvent(new win.MouseEvent('mousedown', { bubbles: true, cancelable: true }));
+    back.dispatchEvent(new win.MouseEvent('mouseup', { bubbles: true }));
+    check('backspace deletes the digit before the cursor', () => {
+      expect(input.value === '123', 'value was ' + input.value);
+      expect(input.selectionStart === 1, 'caret was ' + input.selectionStart);
+    });
+
+    input.setSelectionRange(0, 2);
+    doc.querySelector('.cx-key[data-digit="8"]').click();
+    check('typing replaces the current selection', () => {
+      /* '123' with the first two digits selected, replaced by '8' -> '83' */
+      expect(input.value === '83', 'value was ' + input.value);
+    });
+
+    input.setSelectionRange(input.value.length, input.value.length);
+    input.dispatchEvent(new win.Event('contextmenu', { bubbles: true, cancelable: true }));
+    check('long-press paste inserts the cleaned clipboard number at the cursor', () => {
+      /* '+880 1711-222333' cleaned and inserted at the end (a mid-number '+' is dropped) */
+      expect(input.value === '838801711222333', 'value was ' + input.value);
+    });
+
+    win.CX_keyOpen('');
+    doc.querySelector('.cx-key[data-digit="0"]').click();
+    doc.querySelector('.cx-key[data-digit="1"]').click();
+    const firstRow = sug.querySelector('.cx-sug-row');
+    check('suggestions render in their own separate card', () => {
+      expect(sug.style.display === 'block', 'card not shown, display was ' + sug.style.display);
+      expect(!!firstRow, 'no suggestion row');
+      expect(sug.querySelector('.cx-sug-title') && sug.textContent.indexOf('Contacts') !== -1, 'card heading missing');
+      expect(sug.closest('#cx-key-grid') === null, 'suggestions are still inside the key grid');
+      expect(sug.closest('.cx-key-head') === null, 'suggestions are still inside the number row');
+    });
+    const sugNum = firstRow.getAttribute('data-num');
+    firstRow.click();
+    check('tapping a suggestion lifts its number into the dial field', () => {
+      expect(input.value.replace(/[^0-9*#]/g, '') === sugNum.replace(/[^0-9*#]/g, ''), 'value was ' + input.value + ', wanted ' + sugNum);
+      expect(sug.style.display === 'none', 'suggestion card should hide after picking');
+    });
+
+    win.CX_keyOpen('01712345678');
+    back.dispatchEvent(new win.MouseEvent('mousedown', { bubbles: true, cancelable: true }));
+    await sleep(1300);
+    back.dispatchEvent(new win.MouseEvent('mouseup', { bubbles: true }));
+    check('holding backspace repeats and clears the number', () => {
+      expect(input.value === '', 'value was ' + input.value);
+      expect(back.style.visibility === 'hidden', 'backspace should hide again once empty');
+    });
+
+    check('keypad editing produced no page errors', () => {
+      expect(errors.length === 0, errors.join('; '));
+    });
+    win.close();
+  }
+
   let failed = 0;
   for (const [ok, name] of results) {
     console.log(`${ok ? 'ok  ' : 'FAIL'}  ${name}`);

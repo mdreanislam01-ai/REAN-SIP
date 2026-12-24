@@ -297,28 +297,28 @@ internal fun MoreOptions2Body(activity: MainActivity) {
     MoreRow(
         Icons.Filled.ImageNotSupported,
         lx("Hide contact photos (initials only)", "কন্ট্যাক্ট ছবি লুকান (শুধু নামের আদ্যক্ষর)"),
-        remember(tick) { if (More2.hidePhotos(context)) lx("On · initials shown", "চালু · আদ্যক্ষর দেখাবে") else lx("Off · contact photos shown", "বন্ধ · কন্ট্যাক্ট ছবি দেখাবে") },
+        lx("Initials are shown instead of contact photos", "ছবির বদলে নামের আদ্যক্ষর দেখাবে"),
         toggle = true, checked = remember(tick) { More2.hidePhotos(context) },
         onClick = { prefs.edit().putBoolean("more:hidePhotos", !More2.hidePhotos(context)).apply(); bump() }
     )
     MoreRow(
         Icons.Filled.Dialpad,
         lx("Compact dialer keypad", "কম্প্যাক্ট ডায়ালপ্যাড"),
-        remember(tick) { if (More2.dialerCompact(context)) lx("On · smaller keys, more room above", "চালু · ছোট বাটন, উপরে বেশি জায়গা") else lx("Off · standard key size", "বন্ধ · স্বাভাবিক বাটন") },
+        lx("Smaller keys, more room above", "ছোট বাটন, উপরে বেশি জায়গা"),
         toggle = true, checked = remember(tick) { More2.dialerCompact(context) },
         onClick = { prefs.edit().putBoolean("more:dialerCompact", !More2.dialerCompact(context)).apply(); bump() }
     )
     MoreRow(
         Icons.Filled.History,
         lx("Last dialed preview on keypad", "কীপ্যাডে শেষ ডায়াল করা নম্বর"),
-        remember(tick) { if (More2.showLastDialed(context)) lx("On · chip above the keypad when empty", "চালু · খালি থাকলে কীপ্যাডের উপরে দেখাবে") else lx("Off", "বন্ধ") },
+        lx("Chip above the keypad when empty", "খালি থাকলে কীপ্যাডের উপরে দেখাবে"),
         toggle = true, checked = remember(tick) { More2.showLastDialed(context) },
         onClick = { prefs.edit().putBoolean("more:showLastDialed", !More2.showLastDialed(context)).apply(); bump() }
     )
     MoreRow(
         Icons.Filled.Timer,
         lx("Show call timer during a call", "কলে থাকা অবস্থায় টাইমার দেখান"),
-        remember(tick) { if (More2.hideCallTimer(context)) lx("Hidden", "লুকানো") else lx("Shown", "দেখানো") },
+        lx("Call duration shown on the call screen", "কল স্ক্রিনে কলের সময় দেখাবে"),
         toggle = true, checked = remember(tick) { !More2.hideCallTimer(context) },
         onClick = { prefs.edit().putBoolean("more:hideCallTimer", !More2.hideCallTimer(context)).apply(); bump() }
     )
@@ -327,14 +327,14 @@ internal fun MoreOptions2Body(activity: MainActivity) {
     MoreRow(
         Icons.Filled.Star,
         lx("Show Favorites tab", "প্রিয় ট্যাব দেখান"),
-        remember(tick) { if (More2.hideFavorites(context)) lx("Hidden from the bottom bar", "নিচের বারে লুকানো") else lx("Shown in the bottom bar", "নিচের বারে দেখানো") },
+        lx("Shown in the bottom bar", "নিচের বারে দেখানো হবে"),
         toggle = true, checked = remember(tick) { !More2.hideFavorites(context) },
         onClick = { prefs.edit().putBoolean("more:hideFavorites", !More2.hideFavorites(context)).apply(); bump() }
     )
     MoreRow(
         Icons.AutoMirrored.Filled.Message,
         lx("Show Messages tab", "মেসেজ ট্যাব দেখান"),
-        remember(tick) { if (More2.hideMessages(context)) lx("Hidden from the bottom bar", "নিচের বারে লুকানো") else lx("Shown in the bottom bar", "নিচের বারে দেখানো") },
+        lx("Shown in the bottom bar", "নিচের বারে দেখানো হবে"),
         toggle = true, checked = remember(tick) { !More2.hideMessages(context) },
         onClick = { prefs.edit().putBoolean("more:hideMessages", !More2.hideMessages(context)).apply(); bump() }
     )
@@ -343,14 +343,14 @@ internal fun MoreOptions2Body(activity: MainActivity) {
     MoreRow(
         Icons.Filled.VolumeUp,
         lx("Volume up answers an incoming call", "ভলিউম আপ চাপলে কল রিসিভ"),
-        remember(tick) { if (More2.volumeAnswer(context)) lx("On · press Vol+ while ringing", "চালু · রিং হলে Vol+ চাপুন") else lx("Off", "বন্ধ") },
+        lx("Press Vol+ while ringing to answer", "রিং হলে Vol+ চাপলে রিসিভ হবে"),
         toggle = true, checked = remember(tick) { More2.volumeAnswer(context) },
         onClick = { prefs.edit().putBoolean("more:volumeAnswer", !More2.volumeAnswer(context)).apply(); bump() }
     )
     MoreRow(
         Icons.Filled.Badge,
         lx("Show SIP caller name", "SIP কলারের নাম দেখান"),
-        remember(tick) { if (More2.showSipName(context)) lx("On · provider display name shown", "চালু · প্রোভাইডারের দেওয়া নাম দেখাবে") else lx("Off · number shown instead", "বন্ধ · নামের বদলে নম্বর দেখাবে") },
+        lx("Provider display name shown for SIP callers", "SIP কলারের ক্ষেত্রে প্রোভাইডারের নাম দেখাবে"),
         toggle = true, checked = remember(tick) { More2.showSipName(context) },
         onClick = { prefs.edit().putBoolean("more:showSipName", !More2.showSipName(context)).apply(); bump() }
     )
@@ -375,7 +375,7 @@ internal fun MoreOptions2Body(activity: MainActivity) {
     MoreRow(
         Icons.Filled.VisibilityOff,
         lx("Hide details in lock-screen notifications", "লক স্ক্রিন নোটিফিকেশনে বিস্তারিত লুকান"),
-        remember(tick) { if (More2.notifPrivacy(context)) lx("On · missed-call notification shows only “Missed call”", "চালু · মিসড নোটিফিকেশনে শুধু “মিসড কল” দেখাবে") else lx("Off · name and number shown", "বন্ধ · নাম ও নম্বর দেখাবে") },
+        lx("Missed-call notification shows only “Missed call”", "মিসড নোটিফিকেশনে শুধু “মিসড কল” দেখাবে"),
         toggle = true, checked = remember(tick) { More2.notifPrivacy(context) },
         onClick = { prefs.edit().putBoolean("more:notifPrivacy", !More2.notifPrivacy(context)).apply(); bump() }
     )

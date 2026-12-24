@@ -393,11 +393,13 @@ internal fun MoreRow(
     subtitle: String,
     toggle: Boolean = false,
     checked: Boolean = false,
+    toggleEnabled: Boolean = true,
     onClick: () -> Unit
 ) {
     val tint = MaterialTheme.colorScheme.primary
+    /* Whole row tappable: flips a toggle row anywhere, opens a navigation row as before. */
     Row(
-        Modifier.fillMaxWidth().clickable { if (!toggle) onClick() }.padding(horizontal = 18.dp, vertical = 11.dp),
+        Modifier.fillMaxWidth().clickable { onClick() }.padding(horizontal = 18.dp, vertical = 11.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
         Box(
@@ -411,7 +413,16 @@ internal fun MoreRow(
             Text(title, fontSize = 15.sp, fontWeight = FontWeight.Medium, color = MaterialTheme.colorScheme.onSurface)
             Text(subtitle, fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
-        if (toggle) Switch(checked = checked, onCheckedChange = { onClick() }, colors = SwitchDefaults.colors(checkedTrackColor = MaterialTheme.colorScheme.primary))
+        if (toggle) {
+            /* ON/OFF in words beside the switch, so the state reads at a glance. */
+            Text(
+                if (checked) lx("ON", "চালু") else lx("OFF", "বন্ধ"),
+                fontSize = 11.sp, fontWeight = FontWeight.Bold,
+                color = if (checked) Color(0xFF16A34A) else MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.width(34.dp)
+            )
+            Switch(checked = checked, onCheckedChange = { onClick() }, enabled = toggleEnabled, colors = SwitchDefaults.colors(checkedTrackColor = MaterialTheme.colorScheme.primary))
+        }
         else Icon(Icons.Filled.ChevronRight, null, tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(18.dp))
     }
     HorizontalDivider(Modifier.padding(start = 75.dp), color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f))
@@ -630,7 +641,7 @@ internal fun MoreOptionsBody(activity: MainActivity) {
     MoreRow(
         Icons.Filled.VisibilityOff,
         lx("Incognito calls", "ইনকগনিটো কল"),
-        remember(tick) { if (MoreOpt.incognito(context)) lx("On · new SIP calls are not saved to history", "চালু · নতুন SIP কল হিস্টোরিতে সেভ হবে না") else lx("Off · calls are logged normally", "বন্ধ · কল স্বাভাবিকভাবে লগ হবে") },
+        lx("New SIP calls are not saved to history", "নতুন SIP কল হিস্টোরিতে সেভ হবে না"),
         toggle = true, checked = remember(tick) { MoreOpt.incognito(context) },
         onClick = { prefs.edit().putBoolean("more:incognito", !MoreOpt.incognito(context)).apply(); bump() }
     )
@@ -645,7 +656,7 @@ internal fun MoreOptionsBody(activity: MainActivity) {
     MoreRow(
         Icons.Filled.PhoneDisabled,
         lx("Block private / hidden numbers", "প্রাইভেট / হিডেন নম্বর ব্লক"),
-        remember(tick) { if (MoreOpt.blockPrivate(context)) lx("On · callers without a number are declined", "চালু · নম্বর ছাড়া কলার কাটবে") else lx("Off · hidden numbers ring", "বন্ধ · হিডেন নম্বর রিং হবে") },
+        lx("Callers without a number are declined", "নম্বর ছাড়া কলার কাটবে"),
         toggle = true, checked = remember(tick) { MoreOpt.blockPrivate(context) },
         onClick = { prefs.edit().putBoolean("more:blockPrivate", !MoreOpt.blockPrivate(context)).apply(); bump() }
     )
@@ -658,7 +669,7 @@ internal fun MoreOptionsBody(activity: MainActivity) {
     MoreRow(
         Icons.Filled.Security,
         lx("Screenshot protection", "স্ক্রিনশট প্রোটেকশন"),
-        remember(tick) { if (MoreOpt.secureScreen(context)) lx("On · screenshots and recents preview are blocked", "চালু · স্ক্রিনশট ও রিসেন্ট প্রিভিউ বন্ধ") else lx("Off · screenshots allowed", "বন্ধ · স্ক্রিনশট নেওয়া যাবে") },
+        lx("Screenshots and recents preview are blocked", "স্ক্রিনশট ও রিসেন্ট প্রিভিউ বন্ধ থাকবে"),
         toggle = true, checked = remember(tick) { MoreOpt.secureScreen(context) },
         onClick = { prefs.edit().putBoolean("more:secureScreen", !MoreOpt.secureScreen(context)).apply(); bump() }
     )

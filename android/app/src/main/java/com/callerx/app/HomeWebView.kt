@@ -166,7 +166,7 @@ private class CallerXJsBridge(private val holder: WebHomeHolder) {
         run { a.openApp(app, number, email) }
     }
 
-    /** Real clipboard text for the dialpad's "Paste" button (returns "" when empty). */
+    /** Real clipboard text for the dialpad's long-press paste (returns "" when empty). */
     @JavascriptInterface
     fun pasteNumber(): String {
         return try {
