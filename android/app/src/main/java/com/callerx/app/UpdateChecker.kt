@@ -163,10 +163,18 @@ object UpdateChecker {
                 }
                 return null
             }
-            val asset = find { n -> wantArm64 && n.contains("arm64-v8a") && n.endsWith(".apk") }
-                ?: find { n -> n == "app-debug.apk" }
-                ?: find { n -> n.endsWith(".apk") }
-                ?: run {
+            /* Exact CI names first: the universal APK is CallerX-vX.Y.Z.apk, the 64-bit one adds
+               -arm64-v8a. Never hand a 32-bit phone the arm64-only file (or vice versa) — the
+               installer would reject it even though a compatible APK sits in the same release. */
+            val asset = (if (wantArm64) {
+                find { n -> n == "CallerX-v$version-arm64-v8a.apk" }
+                    ?: find { n -> n == "CallerX-v$version.apk" }
+                    ?: find { n -> n.contains("arm64-v8a") && n.endsWith(".apk") }
+                    ?: find { n -> n.endsWith(".apk") && !n.contains("armeabi") }
+            } else {
+                find { n -> n == "CallerX-v$version.apk" }
+                    ?: find { n -> n.endsWith(".apk") && !n.contains("arm64") }
+            }) ?: run {
                     /* release exists but has no asset yet (CI still uploading): keep the tag */
                     val name = if (wantArm64) "CallerX-v$version-arm64-v8a.apk" else "CallerX-v$version.apk"
                     return UpdateInfo(

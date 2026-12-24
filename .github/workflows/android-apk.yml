@@ -144,6 +144,14 @@ jobs:
           body: |
             Installable CallerX Android APK.
 
+            v1.5.112 — dialpad redesign, floating call bubble, clear ON/OFF switches, in-call contact picker, ICC fix:
+            - Dialpad rebuilt like a normal dialer: round neutral keys, editable number field with proper caret typing/backspace/paste, suggestions in a separate card.
+            - The "call in progress" strip is replaced by a draggable Messenger-style floating bubble (tap to reopen the call, Back returns to the bubble).
+            - Every on/off option in Settings now shows a clear ON/OFF switch and the whole row toggles.
+            - During a call, Add call / Transfer show searchable contacts + recent calls (tap to call); merge no longer drops calls, and the red button ends only the foreground call while a held call resumes automatically.
+            - ICC / IP-PBX panels: outgoing calls now dial number@<proxy host> automatically when the panel bounces the identity-domain form back to our own extension (account online + incoming worked, outgoing never arrived). No new settings needed.
+            - Version bumped so installed copies actually see this update in the automatic in-app updater.
+
             v1.5.111 — automatic in-app updates + 40+ new customization options:
             - Automatic updates now work without opening GitHub or the Settings screen: the keep-alive
               service checks the release feed every 30 minutes (and every app open), downloads + verifies
