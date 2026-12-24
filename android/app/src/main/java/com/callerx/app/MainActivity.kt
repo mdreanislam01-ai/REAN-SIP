@@ -14097,6 +14097,18 @@ private fun SettingsScreen(
     var showVibration by remember { mutableStateOf(false) }
     val vibrationStyle = prefs.getInt("setting:vibration", 1)
     var autoCodec by remember { mutableStateOf(prefs.getBoolean("setting:autoCodec", true)) }
+    var vmSip by remember { mutableStateOf(prefs.getBoolean("setting:vmSip", false)) }
+    var callWaiting by remember { mutableStateOf(prefs.getBoolean("setting:callWaiting", true)) }
+    var keypadTone by remember { mutableStateOf(prefs.getBoolean("setting:keypadTone", true)) }
+    var ringLouder by remember { mutableStateOf(prefs.getBoolean("setting:ringLouder", false)) }
+    var silentDuringCall by remember { mutableStateOf(prefs.getBoolean("setting:silentDuringCall", false)) }
+    var autoAudioRepair by remember { mutableStateOf(prefs.getBoolean("setting:autoAudioRepair", true)) }
+    var blockUnknown by remember { mutableStateOf(prefs.getBoolean("setting:blockUnknown", false)) }
+    var autoSwitchAudio by remember { mutableStateOf(activity.autoSwitchAudioEnabled()) }
+    var screeningOn by remember { mutableStateOf(activity.screeningEnabled()) }
+    var pinSkipCall by remember { mutableStateOf(activity.pinSkipDuringCall()) }
+    var callOverLock by remember { mutableStateOf(activity.callOverLockEnabled()) }
+    var autoUpdate by remember { mutableStateOf(activity.autoUpdateEnabled()) }
     var missedSms by remember { mutableStateOf(prefs.getBoolean("setting:missedSms", false)) }
     var missedText by remember { mutableStateOf(prefs.getString("setting:missedSmsText", "") ?: "") }
     var voicemail by remember { mutableStateOf(prefs.getString("setting:voicemail", "") ?: "") }
@@ -14600,7 +14612,7 @@ private fun SettingsScreen(
                 text = {
                     Column(Modifier.heightIn(max = 400.dp).verticalScroll(rememberScrollState())) {
                         Text("Calls still arrive during quiet hours, but the ringtone and vibration stay silent. The call screen shows the call as usual.", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        Row(Modifier.fillMaxWidth().padding(top = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Row(Modifier.fillMaxWidth().clickable { qOn = !qOn }.padding(top = 10.dp), verticalAlignment = Alignment.CenterVertically) {
                             Text("Quiet hours on", fontSize = 13.sp, modifier = Modifier.weight(1f))
                             Switch(checked = qOn, onCheckedChange = { qOn = it }, colors = SwitchDefaults.colors(checkedTrackColor = MaterialTheme.colorScheme.primary))
                         }
@@ -14757,7 +14769,7 @@ private fun SettingsScreen(
                     modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp)
                 ) {
                     Row(
-                        Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp),
+                        Modifier.fillMaxWidth().clickable { onDark(!dark) }.padding(horizontal = 16.dp, vertical = 12.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Box(
@@ -14798,6 +14810,12 @@ private fun SettingsScreen(
                                 Text(lx("Theme", "থিম"), fontSize = 11.sp, fontWeight = FontWeight.SemiBold, color = MaterialTheme.colorScheme.primary)
                             }
                         }
+                        Text(
+                            if (dark) lx("ON", "চালু") else lx("OFF", "বন্ধ"),
+                            fontSize = 11.sp, fontWeight = FontWeight.Bold,
+                            color = if (dark) Color(0xFF16A34A) else MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.width(34.dp)
+                        )
                         Switch(checked = dark, onCheckedChange = { onDark(it) }, colors = SwitchDefaults.colors(checkedTrackColor = MaterialTheme.colorScheme.primary))
                     }
                 }
@@ -14887,23 +14905,25 @@ private fun SettingsScreen(
                     )
                     val bCfg = BudgetStore.load(context)
                     SettingRow(Icons.Filled.AccountBalanceWallet, Palette[3], lx("Monthly minute budget & cost", "মাসিক মিনিট বাজেট ও খরচ"), if (bCfg.sipLimitMin > 0 || bCfg.simLimitMin > 0) "SIP ${bCfg.sipLimitMin}m · SIM ${bCfg.simLimitMin}m" else lx("Set monthly minute limits & call rates", "মাসিক মিনিট সীমা ও রেট সেট করুন"), onClick = onAnalytics)
-                    SettingRow(Icons.Filled.SwapCalls, Palette[6], lx("Ask before each call", "কলের আগে জিজ্ঞাসা"), if (ask) lx("Choose SIP or SIM every time", "প্রতিবার SIP বা SIM বেছে নিন") else lx("Use default route automatically", "স্বয়ংক্রিয়ভাবে ডিফল্ট রুট ব্যবহার"), onClick = {
+                    SettingRow(Icons.Filled.SwapCalls, Palette[6], lx("Ask before each call", "কলের আগে জিজ্ঞাসা"), lx("Choose SIP or SIM every time", "প্রতিবার SIP বা SIM বেছে নিন"), toggle = true, checked = ask, onClick = {
                         ask = !ask; prefs.edit().putBoolean("setting:Ask before each call", ask).apply()
                     })
-                    SettingRow(Icons.Filled.SimCard, Palette[0], "SIM 1", if (sim1) lx("Shown in the call sheet", "কল শিটে দেখানো হবে") else lx("Hidden from the call sheet", "কল শিট থেকে লুকানো"), onClick = {
+                    SettingRow(Icons.Filled.SimCard, Palette[0], "SIM 1", lx("Shown in the call sheet", "কল শিটে দেখানো হবে"), toggle = true, checked = sim1, onClick = {
                         sim1 = !sim1; prefs.edit().putBoolean("setting:SIM 1", sim1).apply()
                     })
-                    SettingRow(Icons.Filled.SimCard, Palette[1], "SIM 2", if (sim2) lx("Shown in the call sheet", "কল শিটে দেখানো হবে") else lx("Hidden from the call sheet", "কল শিট থেকে লুকানো"), onClick = {
+                    SettingRow(Icons.Filled.SimCard, Palette[1], "SIM 2", lx("Shown in the call sheet", "কল শিটে দেখানো হবে"), toggle = true, checked = sim2, onClick = {
                         sim2 = !sim2; prefs.edit().putBoolean("setting:SIM 2", sim2).apply()
                     })
                     SettingRow(Icons.Filled.Dialpad, Palette[5], lx("Speed dial", "স্পিড ডায়াল"), lx("Hold 1-9 in dial pad to call", "ডায়ালপ্যাডে ১-৯ চেপে ধরে কল করুন"), onClick = { showSpeedSlots = true })
                     SettingRow(Icons.Filled.Voicemail, Palette[3], lx("Voicemail number", "ভয়েসমেইল নম্বর"), if (voicemail.isBlank()) lx("Not set · hold 1 to call", "সেট নেই · ১ চেপে ধরে কল") else "$voicemail · ${lx("hold 1 to call", "১ চেপে ধরে কল")}", onClick = { showVoicemail = true })
-                    SettingRow(Icons.Filled.CloudQueue, Palette[0], lx("Call voicemail over SIP", "SIP দিয়ে ভয়েসমেইল কল"), if (prefs.getBoolean("setting:vmSip", false)) lx("On · dials via SIP line", "চালু · SIP লাইনে কল যাবে") else lx("Off · dials via SIM 1", "বন্ধ · SIM 1 দিয়ে কল যাবে"), onClick = {
-                        prefs.edit().putBoolean("setting:vmSip", !prefs.getBoolean("setting:vmSip", false)).apply()
+                    SettingRow(Icons.Filled.CloudQueue, Palette[0], lx("Call voicemail over SIP", "SIP দিয়ে ভয়েসমেইল কল"), lx("Voicemail calls go via SIP instead of SIM 1", "ভয়েসমেইল কল SIM 1-এর বদলে SIP দিয়ে যাবে"), toggle = true, checked = vmSip, onClick = {
+                        vmSip = !vmSip
+                        prefs.edit().putBoolean("setting:vmSip", vmSip).apply()
                         activity.resumeTick++
                     })
-                    SettingRow(Icons.Filled.PhoneCallback, Palette[7], lx("Call waiting", "কল ওয়েটিং"), if (prefs.getBoolean("setting:callWaiting", true)) lx("On · second call offers Answer & hold", "চালু · দ্বিতীয় কল ধরার সুযোগ দেবে") else lx("Off · second caller hears busy", "বন্ধ · দ্বিতীয় কলার ব্যস্ত পাবে"), onClick = {
-                        prefs.edit().putBoolean("setting:callWaiting", !prefs.getBoolean("setting:callWaiting", true)).apply()
+                    SettingRow(Icons.Filled.PhoneCallback, Palette[7], lx("Call waiting", "কল ওয়েটিং"), lx("Second call offers Answer & hold", "দ্বিতীয় কল ধরার সুযোগ দেবে"), toggle = true, checked = callWaiting, onClick = {
+                        callWaiting = !callWaiting
+                        prefs.edit().putBoolean("setting:callWaiting", callWaiting).apply()
                         activity.resumeTick++
                     })
                     SettingRow(Icons.Filled.Schedule, Palette[8], lx("Time format in call history", "কল ইতিহাসে সময়ের ফরম্যাট"), if (prefs.getBoolean("setting:time24", false)) lx("24-hour · 14:30", "২৪-ঘণ্টা · ১৪:৩০") else lx("Follow phone setting", "ফোনের সেটিং অনুযায়ী"), onClick = { showTimeFormat = true })
@@ -14914,36 +14934,40 @@ private fun SettingsScreen(
                     SettingRow(Icons.Filled.RecordVoiceOver, Palette[1], lx("Voice clarity & noise control", "ভয়েস ক্লিয়ারিটি ও নয়েজ কন্ট্রোল"), "${VoiceProfileConfig.label(VoiceProfileConfig.current(context))} · ${lx("Echo cancel", "ইকো ক্যান্সেল")} ${if (VoiceProfileConfig.echoCancelEnabled(context)) lx("on", "চালু") else lx("off", "বন্ধ")}", onClick = { showVoiceProfile = true })
                     SettingRow(Icons.Filled.MusicNote, Palette[4], lx("Ringtone", "রিংটোন"), activity.ringtoneLabel(), onClick = { activity.pickRingtone() })
                     SettingRow(Icons.Filled.Vibration, Palette[5], lx("Incoming vibration", "কল আসার ভাইব্রেশন"), MoreOpt.vibrationName(context), onClick = { showVibration = true })
-                    SettingRow(Icons.Filled.Dialpad, Palette[1], lx("Keypad tones", "কীপ্যাড টোন"), if (prefs.getBoolean("setting:keypadTone", true)) lx("On · tone plays on key press", "চালু · বোতাম চাপলে শব্দ হবে") else lx("Off · silent dial pad", "বন্ধ · নীরব ডায়ালপ্যাড"), onClick = {
-                        prefs.edit().putBoolean("setting:keypadTone", !prefs.getBoolean("setting:keypadTone", true)).apply()
+                    SettingRow(Icons.Filled.Dialpad, Palette[1], lx("Keypad tones", "কীপ্যাড টোন"), lx("Tone plays on key press", "বোতাম চাপলেই টোন বাজবে"), toggle = true, checked = keypadTone, onClick = {
+                        keypadTone = !keypadTone
+                        prefs.edit().putBoolean("setting:keypadTone", keypadTone).apply()
                         activity.resumeTick++
                     })
-                    SettingRow(Icons.Filled.Campaign, Palette[3], lx("Louder ringtone", "উচ্চ শব্দে রিংটোন"), if (prefs.getBoolean("setting:ringLouder", false)) lx("On · full volume", "চালু · পূর্ণ ভলিউমে") else lx("Off · 60% volume", "বন্ধ · ৬০% ভলিউমে"), onClick = {
-                        prefs.edit().putBoolean("setting:ringLouder", !prefs.getBoolean("setting:ringLouder", false)).apply()
+                    SettingRow(Icons.Filled.Campaign, Palette[3], lx("Louder ringtone", "উচ্চ শব্দে রিংটোন"), lx("Rings at full volume", "পূর্ণ ভলিউমে রিং হবে"), toggle = true, checked = ringLouder, onClick = {
+                        ringLouder = !ringLouder
+                        prefs.edit().putBoolean("setting:ringLouder", ringLouder).apply()
                         activity.resumeTick++
                     })
-                    SettingRow(Icons.Filled.NotificationsOff, Palette[2], lx("Silent during active call", "কলের মাঝে নীরব"), if (prefs.getBoolean("setting:silentDuringCall", false)) lx("On · second call stays quiet", "চালু · কানের কাছে রিং বাজবে না") else lx("Off · second call rings", "বন্ধ · দ্বিতীয় কল রিং হবে"), onClick = {
-                        prefs.edit().putBoolean("setting:silentDuringCall", !prefs.getBoolean("setting:silentDuringCall", false)).apply()
+                    SettingRow(Icons.Filled.NotificationsOff, Palette[2], lx("Silent during active call", "কলের মাঝে নীরব"), lx("Second call stays quiet while one is active", "চলমান কলের সময় দ্বিতীয় কল নীরব থাকবে"), toggle = true, checked = silentDuringCall, onClick = {
+                        silentDuringCall = !silentDuringCall
+                        prefs.edit().putBoolean("setting:silentDuringCall", silentDuringCall).apply()
                         activity.resumeTick++
                     })
                     /* v1.5.95 — automatic one-way-audio repair. */
                     SettingRow(Icons.Filled.AutoFixHigh, Palette[1], lx("Auto-repair call audio", "কল অডিও স্বয়ংক্রিয় মেরামত"),
-                        if (prefs.getBoolean("setting:autoAudioRepair", true)) lx("On · fixes one-way audio while the call is up", "চালু · কল চলাকালীন একমুখী অডিও নিজেই ঠিক করে")
-                        else lx("Off · only the manual restart in the call screen", "বন্ধ · শুধু কল স্ক্রিনের ম্যানুয়াল রিস্টার্ট"),
+                        lx("Fixes one-way audio while the call is up", "কল চলাকালীন একমুখী অডিও নিজেই ঠিক করে"),
+                        toggle = true, checked = autoAudioRepair,
                         onClick = {
-                            prefs.edit().putBoolean("setting:autoAudioRepair", !prefs.getBoolean("setting:autoAudioRepair", true)).apply()
+                            autoAudioRepair = !autoAudioRepair
+                            prefs.edit().putBoolean("setting:autoAudioRepair", autoAudioRepair).apply()
                             activity.resumeTick++
                         })
                     SettingRow(Icons.Filled.Bedtime, Palette[5], lx("Quiet hours", "কোয়ায়েট আওয়ার"), if (prefs.getBoolean("setting:quietOn", false)) {
                         "${lx("On", "চালু")} · ${prefs.getInt("setting:quietStart", 22)}:00 – ${prefs.getInt("setting:quietEnd", 7)}:00"
                     } else lx("Off · calls always ring", "বন্ধ · সবসময় রিং হবে"), onClick = { showQuietHours = true })
-                    SettingRow(Icons.Filled.Star, Palette[3], lx("Allow Favorites during Quiet Hours", "কোয়ায়েট আওয়ারে প্রিয় কন্টাক্ট রিং"), if (quietFavs) lx("On · starred contacts still ring normally", "চালু · প্রিয় নম্বর থেকে কল এলে রিং হবে") else lx("Off · all calls stay silent during quiet hours", "বন্ধ · সব কল নীরব থাকবে"), onClick = {
+                    SettingRow(Icons.Filled.Star, Palette[3], lx("Allow Favorites during Quiet Hours", "কোয়ায়েট আওয়ারে প্রিয় কন্টাক্ট রিং"), lx("Starred contacts still ring during quiet hours", "কোয়ায়েট আওয়ারেও প্রিয় নম্বর থেকে কল এলে রিং হবে"), toggle = true, checked = quietFavs, onClick = {
                         quietFavs = !quietFavs; prefs.edit().putBoolean("setting:quietFavs", quietFavs).apply()
                     })
-                    SettingRow(Icons.Filled.ScreenRotation, Palette[7], lx("Flip phone face-down to silence", "ফোন উল্টালে রিং বন্ধ"), if (flipToSilence) lx("On · flip phone during ringing to mute immediately", "চালু · কল আসার সময় ফোন উল্টালে রিং থামবে") else lx("Off", "বন্ধ"), onClick = {
+                    SettingRow(Icons.Filled.ScreenRotation, Palette[7], lx("Flip phone face-down to silence", "ফোন উল্টালে রিং বন্ধ"), lx("Flip phone during ringing to mute immediately", "কল আসার সময় ফোন উল্টালে রিং থামবে"), toggle = true, checked = flipToSilence, onClick = {
                         flipToSilence = !flipToSilence; prefs.edit().putBoolean("setting:flipToSilence", flipToSilence).apply()
                     })
-                    SettingRow(Icons.Filled.GraphicEq, Palette[1], lx("Adaptive audio (weak network)", "অ্যাডাপ্টিভ অডিও (দুর্বল নেটওয়ার্ক)"), if (autoCodec) lx("On · drop bitrate when quality falls", "চালু · নেটওয়ার্ক দুর্বল হলে বিটরেট কমাবে") else lx("Off · always HD audio", "বন্ধ · সবসময় HD অডিও"), onClick = {
+                    SettingRow(Icons.Filled.GraphicEq, Palette[1], lx("Adaptive audio (weak network)", "অ্যাডাপ্টিভ অডিও (দুর্বল নেটওয়ার্ক)"), lx("Drops bitrate when call quality falls", "কলের মান কমলে বিটরেট কমাবে"), toggle = true, checked = autoCodec, onClick = {
                         autoCodec = !autoCodec; prefs.edit().putBoolean("setting:autoCodec", autoCodec).apply()
                     })
                     SettingRow(Icons.Filled.Tune, Palette[0], lx("Audio codecs & bandwidth", "অডিও কোডেক ও ব্যান্ডউইথ"), SipCodecConfig.order(context).joinToString(" → ") + if (SipCodecConfig.isLowBandwidth(context)) " · low BW" else "", onClick = {
@@ -14951,25 +14975,28 @@ private fun SettingsScreen(
                     })
                     SettingRow(Icons.Filled.Troubleshoot, Palette[8], lx("Audio diagnostics", "অডিও ডায়াগনস্টিকস"), lx("Inspect speaker / USB-C / Bluetooth devices", "স্পিকার / USB-C / ব্লুটুথ ডিভাইস দেখুন"), onClick = { showAudioDiag = true })
                     /* Ported from the abandoned v1.5.36 branch: the setting was never shipped. */
-                    SettingRow(Icons.Filled.Hearing, Palette[6], lx("Move audio to a new headset automatically", "নতুন হেডসেটে অডিও নিজে থেকেই যাবে"), if (activity.autoSwitchAudioEnabled()) lx("On · plugging a headset during a call rebuilds the audio stream", "চালু · কলে হেডসেট লাগালে অডিও সেখানে চলে যাবে") else lx("Off · choose the route yourself in ⋮ → Audio output", "বন্ধ · ⋮ → Audio output থেকে নিজে বেছে নিন"), onClick = {
-                        activity.setAutoSwitchAudio(!activity.autoSwitchAudioEnabled())
+                    SettingRow(Icons.Filled.Hearing, Palette[6], lx("Move audio to a new headset automatically", "নতুন হেডসেটে অডিও নিজে থেকেই যাবে"), lx("Plugging a headset during a call moves audio there", "কলের সময় হেডসেট লাগালে অডিও সেখানে চলে যাবে"), toggle = true, checked = autoSwitchAudio, onClick = {
+                        autoSwitchAudio = !autoSwitchAudio
+                        activity.setAutoSwitchAudio(autoSwitchAudio)
                     })
                 }
 
                 /* ---------- Security & privacy ---------- */
                 "security" -> if (!rowVisible("security")) { } else {
-                    SettingRow(Icons.Filled.Security, Palette[1], lx("Encrypted SIP transport (TLS)", "এনক্রিপ্টেড SIP ট্রান্সপোর্ট (TLS)"), if (tls) lx("On · uses TLS on port 5061", "চালু · ৫০৬১ পোর্টে TLS ব্যবহার হবে") else lx("Off · account default transport", "বন্ধ · অ্যাকাউন্টের নিজস্ব ট্রান্সপোর্ট"), onClick = {
+                    SettingRow(Icons.Filled.Security, Palette[1], lx("Encrypted SIP transport (TLS)", "এনক্রিপ্টেড SIP ট্রান্সপোর্ট (TLS)"), lx("Uses TLS on port 5061", "৫০৬১ পোর্টে TLS ব্যবহার হবে"), toggle = true, checked = tls, onClick = {
                         tls = !tls; prefs.edit().putBoolean("setting:tls", tls).apply(); activity.applyAccounts()
                     })
-                    SettingRow(Icons.Filled.EnhancedEncryption, Palette[0], lx("Encrypt call audio (SRTP)", "কল অডিও এনক্রিপশন (SRTP)"), if (srtp) lx("On · end-to-end media encryption", "চালু · কথা এনক্রিপ্টেড থাকবে") else lx("Off · unencrypted RTP", "বন্ধ · সাধারণ RTP"), onClick = {
+                    SettingRow(Icons.Filled.EnhancedEncryption, Palette[0], lx("Encrypt call audio (SRTP)", "কল অডিও এনক্রিপশন (SRTP)"), lx("End-to-end media encryption", "কথা এনক্রিপ্টেড থাকবে"), toggle = true, checked = srtp, onClick = {
                         srtp = !srtp; prefs.edit().putBoolean("setting:srtp", srtp).apply(); activity.applyAccounts()
                     })
                     SettingRow(Icons.Filled.Block, Palette[2], lx("Blocked numbers", "ব্লকড নম্বর"), "${activity.blockedNumbers().size} ${lx("numbers blocked", "টি নম্বর ব্লক করা")}", onClick = onBlocked)
-                    SettingRow(Icons.Filled.Shield, Palette[3], lx("Block before ringing", "রিং হওয়ার আগেই ব্লক"), if (activity.screeningEnabled()) lx("On · blocked numbers never ring", "চালু · ব্লক নম্বর কখনো রিং হবে না") else lx("Off · rings once then declines", "বন্ধ · একবার রিং হয়ে কাটবে"), onClick = {
-                        activity.setScreening(!activity.screeningEnabled())
+                    SettingRow(Icons.Filled.Shield, Palette[3], lx("Block before ringing", "রিং হওয়ার আগেই ব্লক"), lx("Blocked numbers never ring", "ব্লক নম্বর কখনো রিং হবে না"), toggle = true, checked = screeningOn, onClick = {
+                        screeningOn = !screeningOn
+                        activity.setScreening(screeningOn)
                     })
-                    SettingRow(Icons.Filled.PersonOff, Palette[2], lx("Block unknown callers", "অজানা কলার ব্লক"), if (prefs.getBoolean("setting:blockUnknown", false)) lx("On · non-contacts declined + auto-reply", "চালু · কন্টাক্টের বাইরের নম্বর কাটবে") else lx("Off · unknown numbers ring normally", "বন্ধ · অজানা নম্বর স্বাভাবিকভাবে রিং হবে"), onClick = {
-                        prefs.edit().putBoolean("setting:blockUnknown", !prefs.getBoolean("setting:blockUnknown", false)).apply()
+                    SettingRow(Icons.Filled.PersonOff, Palette[2], lx("Block unknown callers", "অজানা কলার ব্লক"), lx("Non-contacts are declined automatically", "কন্টাক্টের বাইরের নম্বর স্বয়ংক্রিয়ভাবে কাটবে"), toggle = true, checked = blockUnknown, onClick = {
+                        blockUnknown = !blockUnknown
+                        prefs.edit().putBoolean("setting:blockUnknown", blockUnknown).apply()
                         activity.resumeTick++
                     })
                     SettingRow(Icons.Filled.FileUpload, Palette[4], lx("Export blocked list", "ব্লক তালিকা এক্সপোর্ট"), "${activity.blockedNumbers().size} ${lx("numbers · text file", "টি নম্বর · টেক্সট ফাইল")}", onClick = { activity.exportBlockedList() })
@@ -14978,7 +15005,7 @@ private fun SettingsScreen(
 
                 /* ---------- Missed calls & voicemail ---------- */
                 "missed" -> if (!rowVisible("missed")) { } else {
-                    SettingRow(Icons.Filled.Message, Palette[1], lx("Auto-SMS on missed call", "মিসড কলে অটো-SMS"), if (missedSms) lx("On · sends SMS on missed SIP call", "চালু · SIP কল মিস হলে SMS যাবে") else lx("Off · logged only", "বন্ধ · শুধু লগ থাকবে"), onClick = {
+                    SettingRow(Icons.Filled.Message, Palette[1], lx("Auto-SMS on missed call", "মিসড কলে অটো-SMS"), lx("Sends SMS on missed SIP call", "SIP কল মিস হলে SMS যাবে"), toggle = true, checked = missedSms, onClick = {
                         missedSms = !missedSms
                         prefs.edit().putBoolean("setting:missedSms", missedSms).apply()
                         if (missedSms) activity.requestSendSmsPermission()
@@ -15006,7 +15033,7 @@ private fun SettingsScreen(
                 "backup" -> if (!rowVisible("backup")) { } else {
                     SettingRow(Icons.Filled.Person, Palette[0], lx("Profile & backup account", "প্রোফাইল ও ব্যাকআপ অ্যাকাউন্ট"), if (activity.googleBackupAccount().isNotBlank()) "Google · ${activity.googleBackupAccount()}" else lx("Profile, Google backup & phone storage", "প্রোফাইল, গুগল ব্যাকআপ ও ফোন স্টোরেজ"), onClick = onProfile)
                     SettingRow(Icons.Filled.Folder, Palette[3], lx("Automatic backup folder", "অটো ব্যাকআপ ও ক্লাউড ফোল্ডার"), activity.autoBackupFolderLabel(), onClick = { activity.chooseBackupFolder() })
-                    SettingRow(Icons.Filled.Sync, Palette[1], lx("Auto-sync notes & recordings", "নোট ও রেকর্ডিং অটো-সিঙ্ক"), if (cloudAutoSync) lx("On · uploads notes & recordings to backup folder", "চালু · ব্যাকআপ ফোল্ডারে স্বয়ংক্রিয়ভাবে সেভ হয়") else lx("Off · tap to enable folder auto-sync", "বন্ধ · চালু করতে ট্যাপ করুন"), toggle = true, checked = cloudAutoSync, onClick = {
+                    SettingRow(Icons.Filled.Sync, Palette[1], lx("Auto-sync notes & recordings", "নোট ও রেকর্ডিং অটো-সিঙ্ক"), lx("Uploads notes & recordings to the backup folder", "ব্যাকআপ ফোল্ডারে নোট ও রেকর্ডিং আপলোড হবে"), toggle = true, checked = cloudAutoSync, onClick = {
                         cloudAutoSync = !cloudAutoSync
                         CloudSyncHelper.setAutoSync(context, cloudAutoSync)
                     })
@@ -15024,8 +15051,8 @@ private fun SettingsScreen(
                         CallerXLang.set(context, !CallerXLang.bangla); activity.resumeTick++
                     })
                     SettingRow(Icons.Filled.Palette, Palette[4], lx("Theme color", "থিম রঙ"), lx("Accent applies to the whole app", "পুরো অ্যাপের রঙ পরিবর্তন করুন"), onClick = onTheme)
-                    SettingRow(Icons.Filled.DarkMode, Palette[5], lx("Dark mode", "ডার্ক মোড"), if (dark) lx("On · dark colours everywhere", "চালু · সর্বত্র ডার্ক থিম") else lx("Off · light colours everywhere", "বন্ধ · সর্বত্র লাইট থিম"), onClick = { onDark(!dark) })
-                    SettingRow(Icons.Filled.Contrast, Palette[8], lx("AMOLED black", "AMOLED কালো"), if (amoled) lx("On · pure black background", "চালু · খাঁটি কালো ব্যাকগ্রাউন্ড") else lx("Off · dark grey background", "বন্ধ · গাঢ় ধূসর ব্যাকগ্রাউন্ড"), onClick = { onAmoled(!amoled) })
+                    SettingRow(Icons.Filled.DarkMode, Palette[5], lx("Dark mode", "ডার্ক মোড"), lx("Dark colours everywhere", "সর্বত্র ডার্ক থিম"), toggle = true, checked = dark, onClick = { onDark(!dark) })
+                    SettingRow(Icons.Filled.Contrast, Palette[8], lx("AMOLED black", "AMOLED কালো"), lx("Pure black background in dark mode", "ডার্ক মোডে খাঁটি কালো ব্যাকগ্রাউন্ড"), toggle = true, checked = amoled, onClick = { onAmoled(!amoled) })
                     SettingRow(Icons.Filled.FormatSize, Palette[1], lx("Text size", "লেখার আকার"), when { fontScale < 0.95f -> lx("Small (85%)", "ছোট (৮৫%)"); fontScale > 1.25f -> lx("Extra large (130%)", "খুব বড় (১৩০%)"); fontScale > 1.05f -> lx("Large (115%)", "বড় (১১৫%)"); else -> lx("Default (100%)", "স্বাভাবিক (১০০%)") }, onClick = { showFontSize = true })
                 }
 
@@ -15037,18 +15064,20 @@ private fun SettingsScreen(
                 /* ---------- App lock & call alerts ---------- */
                 "lock" -> if (!rowVisible("lock")) { } else {
                     SettingRow(Icons.Filled.Lock, Palette[5], lx("App lock (PIN)", "অ্যাপ লক (পিন)"), if (pinDraft.isBlank()) lx("Off · lock with 4-digit PIN", "বন্ধ · ৪-অঙ্কের পিন দিন") else lx("On · PIN required on open", "চালু · অ্যাপ খুলতে পিন লাগবে"), onClick = { showPinDialog = true })
-                    SettingRow(Icons.Filled.Fingerprint, Palette[1], lx("Biometric / Fingerprint unlock", "ফিঙ্গারপ্রিন্ট আনলক"), if (!activity.canUseBiometric()) lx("No biometric hardware enrolled", "ডিভাইসে বায়োমেট্রিক সেট করা নেই") else if (bioLock) lx("On · unlock with fingerprint / face", "চালু · ফিঙ্গারপ্রিন্ট দিয়ে আনলক হবে") else lx("Off · use PIN only", "বন্ধ · শুধু পিন ব্যবহার হবে"), onClick = {
+                    SettingRow(Icons.Filled.Fingerprint, Palette[1], lx("Biometric / Fingerprint unlock", "ফিঙ্গারপ্রিন্ট আনলক"), if (!activity.canUseBiometric()) lx("No biometric hardware enrolled", "ডিভাইসে বায়োমেট্রিক সেট করা নেই") else lx("Unlock with fingerprint / face", "ফিঙ্গারপ্রিন্ট/ফেস দিয়ে আনলক হবে"), toggle = true, checked = bioLock, toggleEnabled = activity.canUseBiometric(), onClick = {
                         if (pinDraft.isBlank()) {
                             activity.errorMessage = lx("Set a 4-digit PIN first before enabling biometric lock.", "বায়োমেট্রিক চালুর আগে একটি ৪-অঙ্কের পিন সেট করুন।")
                         } else if (activity.canUseBiometric()) {
                             bioLock = !bioLock; prefs.edit().putBoolean("setting:biometricLock", bioLock).apply()
                         }
                     })
-                    SettingRow(Icons.Filled.Pin, Palette[0], lx("Skip app PIN during calls", "কলের সময় পিন এড়ান"), if (activity.pinSkipDuringCall()) lx("On · incoming calls appear immediately", "চালু · কল আসলে পিন ছাড়াই দেখাবে") else lx("Off · PIN covers calls too", "বন্ধ · কলে পিন লাগবে"), onClick = {
-                        prefs.edit().putBoolean("setting:pinSkipCall", !activity.pinSkipDuringCall()).apply(); activity.resumeTick++
+                    SettingRow(Icons.Filled.Pin, Palette[0], lx("Skip app PIN during calls", "কলের সময় পিন এড়ান"), lx("Incoming calls appear immediately, no PIN", "কল আসলে পিন ছাড়াই সাথে সাথে দেখাবে"), toggle = true, checked = pinSkipCall, onClick = {
+                        pinSkipCall = !pinSkipCall
+                        prefs.edit().putBoolean("setting:pinSkipCall", pinSkipCall).apply(); activity.resumeTick++
                     })
-                    SettingRow(Icons.Filled.LockOpen, Palette[3], lx("Show calls over lock screen", "লক স্ক্রিনে কল দেখান"), if (activity.callOverLockEnabled()) lx("On · ringing call appears on lock screen", "চালু · লক থাকা অবস্থায়ও কল স্ক্রিন দেখাবে") else lx("Off · notification only", "বন্ধ · শুধু নোটিফিকেশন দেখাবে"), onClick = {
-                        prefs.edit().putBoolean("setting:callOverLock", !activity.callOverLockEnabled()).apply(); activity.resumeTick++
+                    SettingRow(Icons.Filled.LockOpen, Palette[3], lx("Show calls over lock screen", "লক স্ক্রিনে কল দেখান"), lx("Ringing call appears on the lock screen", "লক স্ক্রিনেও রিং হওয়া কল দেখাবে"), toggle = true, checked = callOverLock, onClick = {
+                        callOverLock = !callOverLock
+                        prefs.edit().putBoolean("setting:callOverLock", callOverLock).apply(); activity.resumeTick++
                     })
                     SettingRow(Icons.Filled.NotificationsActive, Palette[2], lx("Full-screen call alerts", "ফুল-স্ক্রিন কল অ্যালার্ট"), if (activity.fullScreenCallAlertsAllowed()) lx("Allowed · instant call screen", "অনুমতি আছে · সাথে সাথে কল স্ক্রিন আসবে") else lx("Blocked · tap to allow", "বন্ধ আছে · চালু করতে ট্যাপ করুন"), onClick = {
                         activity.openFullScreenAlertSettings()
@@ -15091,8 +15120,9 @@ private fun SettingsScreen(
                     }, onClick = {
                         if (activity.updateInfo != null) activity.showUpdateDialog = true else activity.checkForUpdates(manual = true)
                     })
-                    SettingRow(Icons.Filled.WifiTethering, Palette[1], lx("Check for updates automatically", "স্বয়ংক্রিয় আপডেট যাচাই"), if (activity.autoUpdateEnabled()) lx("On · checks, downloads and installs automatically", "চালু · নিজে থেকেই যাচাই, ডাউনলোড ও ইনস্টল করে") else lx("Off · manual only", "বন্ধ · শুধু ম্যানুয়াল"), onClick = {
-                        activity.setAutoUpdate(!activity.autoUpdateEnabled())
+                    SettingRow(Icons.Filled.WifiTethering, Palette[1], lx("Check for updates automatically", "স্বয়ংক্রিয় আপডেট যাচাই"), lx("Checks, downloads and installs updates automatically", "নিজে থেকেই আপডেট যাচাই, ডাউনলোড ও ইনস্টল করবে"), toggle = true, checked = autoUpdate, onClick = {
+                        autoUpdate = !autoUpdate
+                        activity.setAutoUpdate(autoUpdate)
                     })
                     SettingRow(Icons.Filled.Troubleshoot, Palette[6], lx("Audio diagnostics", "অডিও ডায়াগনস্টিকস"), lx("Speaker / USB-C / Bluetooth devices report", "স্পিকার / USB-C / ব্লুটুথ ডিভাইস রিপোর্ট"), onClick = { showAudioDiag = true })
                     SettingRow(Icons.Filled.BugReport, Palette[2], lx("Crash log", "ক্র্যাশ লগ"), if (activity.hasCrashLog()) lx("Error recorded · tap to share log", "ত্রুটি রেকর্ড হয়েছে · শেয়ার করতে ট্যাপ করুন") else lx("No error recorded", "কোনো ত্রুটি পাওয়া যায়নি"), onClick = { activity.shareCrashLog() })
@@ -15412,16 +15442,28 @@ private fun NavigationRow(
 }
 
 @Composable
-private fun SettingRow(icon: ImageVector, tint: Color, title: String, subtitle: String, onClick: () -> Unit, onRoute: (() -> Unit)? = null, toggle: Boolean = false, checked: Boolean = false) {
+private fun SettingRow(icon: ImageVector, tint: Color, title: String, subtitle: String, onClick: () -> Unit, onRoute: (() -> Unit)? = null, toggle: Boolean = false, checked: Boolean = false, toggleEnabled: Boolean = true) {
     val action = onRoute ?: onClick
-    Row(Modifier.fillMaxWidth().clickable { if (!toggle) action() }.padding(horizontal = 18.dp, vertical = 11.dp), verticalAlignment = Alignment.CenterVertically) {
+    /* The whole row is tappable: a toggle row flips its setting anywhere on the row
+       (the switch itself does the same thing), a navigation row opens as before. */
+    Row(Modifier.fillMaxWidth().clickable { action() }.padding(horizontal = 18.dp, vertical = 11.dp), verticalAlignment = Alignment.CenterVertically) {
         Box(Modifier.size(44.dp).clip(CircleShape).background(tint.copy(alpha = 0.13f)), contentAlignment = Alignment.Center) { Icon(icon, null, tint = tint, modifier = Modifier.size(20.dp)) }
         Spacer(Modifier.width(13.dp))
         Column(Modifier.weight(1f)) {
             Text(title, fontSize = 15.sp, fontWeight = FontWeight.Medium, color = MaterialTheme.colorScheme.onSurface)
             Text(subtitle, fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
-        if (toggle) Switch(checked = checked, onCheckedChange = { onClick() }, colors = SwitchDefaults.colors(checkedTrackColor = MaterialTheme.colorScheme.primary))
+        if (toggle) {
+            /* ON/OFF in words beside the switch, so the state reads at a glance in any
+               theme or accent colour — not only from the thumb position. */
+            Text(
+                if (checked) lx("ON", "চালু") else lx("OFF", "বন্ধ"),
+                fontSize = 11.sp, fontWeight = FontWeight.Bold,
+                color = if (checked) Color(0xFF16A34A) else MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.width(34.dp)
+            )
+            Switch(checked = checked, onCheckedChange = { onClick() }, enabled = toggleEnabled, colors = SwitchDefaults.colors(checkedTrackColor = MaterialTheme.colorScheme.primary))
+        }
         else Icon(Icons.Filled.ChevronRight, null, tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(18.dp))
     }
     HorizontalDivider(Modifier.padding(start = 75.dp), color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f))
@@ -16966,12 +17008,11 @@ private fun ThemeScreen(
                 Icons.Filled.LightMode,
                 Color(0xFF9AA6B2),
                 lx("White theme", "সাদা থিম"),
-                if (white && !dark) lx("On · every surface pure white", "চালু · সব জায়গা সাদা")
-                else lx("Off · keep the soft slate tint", "বন্ধ · হালকা ধূসর আভা থাকবে"),
+                lx("Every surface pure white", "সব জায়গা খাঁটি সাদা"),
                 toggle = true, checked = white && !dark,
                 onClick = { onWhite(!(white && !dark)) }
             )
-            SettingRow(Icons.Filled.DarkMode, MaterialTheme.colorScheme.primary, lx("Dark Mode", "ডার্ক মোড"), if (dark) lx("On", "চালু") else lx("Off", "বন্ধ"), toggle = true, checked = dark, onClick = { onDark(!dark) })
+            SettingRow(Icons.Filled.DarkMode, MaterialTheme.colorScheme.primary, lx("Dark Mode", "ডার্ক মোড"), lx("Dark colours everywhere", "সর্বত্র ডার্ক থিম"), toggle = true, checked = dark, onClick = { onDark(!dark) })
         }
     }
 }
