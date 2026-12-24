@@ -3187,7 +3187,9 @@ object SipEngine {
             ).toMutableList()
             codecOrderInEngine = SipCodecConfig.order(ctx).joinToString(",")
             SipCodecConfig.order(ctx).forEachIndexed { idx, mime ->
-                val rate = if (mime == "opus") "16000" else "8000"
+                /* G.722 is a 16 kHz codec: writing rate=8000 (the old else-branch) clocked a
+                   negotiated G.722 stream wrong at the engine — garbled, choppy voice. */
+                val rate = if (mime == "opus" || mime.equals("G722", true)) "16000" else "8000"
                 lines += listOf("[audio_codec_$idx]", "mime=$mime", "rate=$rate", "channels=1", "enabled=1", "")
             }
             lines += listOf(
@@ -3219,6 +3221,16 @@ object SipEngine {
         val c = core ?: return
         val ctx = appContext ?: return
         try {
+            /* Jitter buffer: jittery mobile paths (BD 4G to an IPTSP server) underrun the stock
+               ~60 ms nominal buffer audibly — speech arrives in pieces. Adaptive jitter
+               compensation on with a 120 ms nominal size absorbs typical spikes at a modest
+               latency cost. Reflection because the binding name varies between liblinphone builds. */
+            try {
+                c.javaClass.methods.firstOrNull { it.name == "enableAudioAdaptiveJittcomp" && it.parameterTypes.size == 1 }?.invoke(c, true)
+            } catch (_: Throwable) { }
+            try {
+                c.javaClass.methods.firstOrNull { it.name == "setAudioJittcomp" && it.parameterTypes.size == 1 }?.invoke(c, 120)
+            } catch (_: Throwable) { }
             val lowBw = SipCodecConfig.isLowBandwidth(ctx) || VoiceProfileConfig.current(ctx) == VoiceProfileConfig.LOW_DATA
             val wanted = SipCodecConfig.order(ctx)
             c.audioPayloadTypes.forEach { pt ->
@@ -5079,12 +5091,16 @@ object SipEngine {
        (narrowband, no Opus) with a reINVITE when the measured quality stays poor. */
     private var codecWatch: Runnable? = null
     private var codecFallbackApplied = false
+    private var codecFallbackReverted = false
     private var poorQualitySamples = 0
+    private var goodQualitySamples = 0
+    private var codecWatchStartedAt = 0L
 
     private fun startCodecWatch() {
         stopCodecWatch()
         val ctx = appContext ?: return
         if (!ctx.getSharedPreferences("callerx", Context.MODE_PRIVATE).getBoolean("setting:autoCodec", true)) return
+        codecWatchStartedAt = System.currentTimeMillis()
         val r = object : Runnable {
             override fun run() {
                 val call = liveCall()
@@ -5098,11 +5114,35 @@ object SipEngine {
                 }
                 if (CallBridge.activity?.recording == true) { mainHandler.postDelayed(this, 4000); return }
                 val quality = try { call.currentQuality } catch (_: Exception) { -1f }
-                if (quality in 0.05f..1.6f) poorQualitySamples++ else poorQualitySamples = 0
-                if (!codecFallbackApplied && poorQualitySamples >= 2) {
+                /* Warm-up grace: the first seconds of a mobile-data call often measure badly
+                   while the path, jitter buffer and adaptive rate control settle. The old
+                   watcher switched to low-bandwidth (narrowband, no Opus) on two such early
+                   samples and never switched back — the whole call stayed muffled and broken
+                   sounding ("voice is not clear"). Wait ~15 s, demand sustained poor quality,
+                   and restore full bandwidth if the dip turns out to be transient. */
+                val warmupDone = System.currentTimeMillis() - codecWatchStartedAt > 15_000L
+                if (warmupDone && quality in 0.05f..1.6f) {
+                    poorQualitySamples++
+                    goodQualitySamples = 0
+                } else if (quality > 2.2f) {
+                    goodQualitySamples++
+                    poorQualitySamples = 0
+                } else {
+                    poorQualitySamples = 0
+                    goodQualitySamples = 0
+                }
+                if (!codecFallbackApplied && poorQualitySamples >= 4) {
                     if (updateCallParams(call) { p -> p.setLowBandwidthEnabled(true); true }) {
                         codecFallbackApplied = true
-                        CallBridge.activity?.errorMessage = "Weak network detected · switched to low-bandwidth audio to keep the call stable."
+                        CallBridge.activity?.errorMessage = "Weak network detected \u00b7 switched to low-bandwidth audio to keep the call stable."
+                    }
+                } else if (codecFallbackApplied && !codecFallbackReverted && goodQualitySamples >= 3) {
+                    /* The dip was transient: give the caller full-bandwidth audio back instead
+                       of leaving the rest of the call narrowband. One revert per call. */
+                    if (updateCallParams(call) { p -> p.setLowBandwidthEnabled(false); true }) {
+                        codecFallbackReverted = true
+                        codecFallbackApplied = false
+                        goodQualitySamples = 0
                     }
                 }
                 mainHandler.postDelayed(this, 4000)
@@ -5116,7 +5156,10 @@ object SipEngine {
         codecWatch?.let { mainHandler.removeCallbacks(it) }
         codecWatch = null
         codecFallbackApplied = false
+        codecFallbackReverted = false
         poorQualitySamples = 0
+        goodQualitySamples = 0
+        codecWatchStartedAt = 0L
     }
 
     /* ---------- DTMF keypad during a call (IVR menus, PIN codes) ---------- */
