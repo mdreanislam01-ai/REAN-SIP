@@ -97,6 +97,7 @@ import androidx.compose.foundation.gestures.ScrollScope
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
+import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.layout.navigationBarsPadding
@@ -164,6 +165,11 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import androidx.compose.ui.window.Popup
+import androidx.compose.ui.window.PopupProperties
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.unit.IntOffset
+import kotlin.math.roundToInt
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.lifecycleScope
 import org.linphone.core.*
@@ -8514,10 +8520,10 @@ private fun CallerXApp(activity: MainActivity) {
                 bottomBar = { }
             ) { padding ->
                 Column(Modifier.fillMaxSize().padding(padding)) {
-                    /* v1.5.92 — a call that is still running must stay visible after the user
-                       presses back. This strip sits in the layout (not as an overlay: an
-                       AndroidView is drawn above Compose overlays) right above the HTML home. */
-                    if (liveCall) LiveCallBar(activity, dark) { screen = "call" }
+                    /* No in-layout strip here any more: while a call is running after the user
+                       presses back, the floating call bubble is shown from the root as a
+                       Compose Popup (its own window), so it floats above this WebView, never
+                       overlaps the status bar and never pushes the page down. */
                     /* The designer's HTML home stays MOUNTED the whole time: leaving the Calls tab
                        only covers it, so coming back is instant - no WebView re-attach and no
                        white repaint. The tab body is a plain `when` now: the old Crossfade
@@ -9211,12 +9217,16 @@ private fun CallerXApp(activity: MainActivity) {
             )
         }
 
-            /* v1.5.92 — same "call is running" strip on every screen that is not the call
-               screen and not the WebView home (which has its own copy inside its column). */
-            if (liveCall && screen != "call" && screen != "home") {
-                Box(Modifier.fillMaxWidth().align(Alignment.TopCenter)) {
-                    LiveCallBar(activity, dark) { screen = "call" }
-                }
+            /* Floating "call is running" bubble on every screen except the call screen
+               (the old full-width strip is gone). Its spot is remembered here so it comes
+               back to the same place after a trip to the full-screen call. It stays hidden
+               behind the PIN lock, like everything else except a live call screen. */
+            var callBubbleX by remember { mutableFloatStateOf(-1f) }
+            var callBubbleY by remember { mutableFloatStateOf(-1f) }
+            if (liveCall && screen != "call" && (appPin.isBlank() || unlocked)) {
+                LiveCallBubble(activity, dark, callBubbleX, callBubbleY, { x, y ->
+                    callBubbleX = x; callBubbleY = y
+                }) { screen = "call" }
             }
             }
       }
@@ -9224,12 +9234,28 @@ private fun CallerXApp(activity: MainActivity) {
 }
 
 /* ---------------------------------------------------------------------------
-   v1.5.92 — "a call is running" strip. Shown on every screen except the call
-   screen, for SIP and cellular calls alike, so pressing back never hides the
-   fact that the line is still busy. One tap goes straight back to the call.
+   Floating "a call is running" bubble (Messenger-style chat head). Shown on
+   every screen except the call screen, for SIP and cellular calls alike, so
+   pressing back from a call never hides the fact that the line is still busy.
+
+   It replaces the old full-width strip that sat in the layout at the very top
+   of the screen: that strip had no status-bar inset, so it overlapped the
+   clock/battery icons and looked cut off, and on the WebView home it pushed
+   the whole page down. This bubble is a Compose Popup (its own window), so it
+   floats above everything including the WebView, stays fully below the
+   status bar, and can be dragged anywhere — it snaps to the nearest screen
+   edge on release and remembers its place. One tap reopens the full-screen
+   call at once; pressing back there brings the bubble straight back.
    --------------------------------------------------------------------------- */
 @Composable
-private fun LiveCallBar(activity: MainActivity, dark: Boolean, onOpen: () -> Unit) {
+private fun LiveCallBubble(
+    activity: MainActivity,
+    dark: Boolean,
+    initialX: Float,
+    initialY: Float,
+    onPositionChanged: (Float, Float) -> Unit,
+    onOpen: () -> Unit
+) {
     val cell = TelecomCallBridge.currentCall != null
     val number = if (cell) TelecomCallBridge.remoteNumber else activity.activeNumber
     val name = if (cell) {
@@ -9241,47 +9267,132 @@ private fun LiveCallBar(activity: MainActivity, dark: Boolean, onOpen: () -> Uni
     var now by remember { mutableStateOf(System.currentTimeMillis()) }
     LaunchedEffect(Unit) { while (true) { delay(500); now = System.currentTimeMillis() } }
     val secs = if (connected && started > 0L) ((now - started) / 1000).coerceAtLeast(0) else -1L
-    val timer = if (secs >= 0) String.format(" %02d:%02d", secs / 60, secs % 60) else ""
     val incoming = stateText.startsWith("Incoming")
     val green = Color(0xFF10B981)
-    Surface(
-        color = green.copy(alpha = if (dark) 0.22f else 0.14f),
-        modifier = Modifier.fillMaxWidth().clickable { onOpen() }
+    val greenText = if (dark) Color(0xFF4ADE80) else Color(0xFF047857)
+    val title = when {
+        name.isNotBlank() -> name
+        number.isNotBlank() -> number
+        else -> if (cell) lx("Phone call", "ফোন কল") else lx("SIP call", "SIP কল")
+    }
+    val subtitle = when {
+        secs >= 0 -> String.format("%02d:%02d", secs / 60, secs % 60)
+        incoming -> lx("Incoming…", "ইনকামিং…")
+        else -> lx("Calling…", "কল হচ্ছে…")
+    }
+
+    /* Bubble geometry: screen size and the system-bar insets, in pixels, so the
+       bubble can never be dragged (or placed) under the status/navigation bars. */
+    val density = LocalDensity.current
+    val config = LocalConfiguration.current
+    val screenW = with(density) { config.screenWidthDp.dp.toPx() }
+    val screenH = with(density) { config.screenHeightDp.dp.toPx() }
+    val statusTop = WindowInsets.statusBars.getTop(density).toFloat()
+    val navBottom = WindowInsets.navigationBars.getBottom(density).toFloat()
+    val margin = with(density) { 10.dp.toPx() }
+
+    var bubbleW by remember { mutableStateOf(0) }
+    var bubbleH by remember { mutableStateOf(0) }
+    var offX by remember { mutableFloatStateOf(initialX) }
+    var offY by remember { mutableFloatStateOf(initialY) }
+    var lastDragEndAt by remember { mutableStateOf(0L) }
+
+    fun clamped(x: Float, y: Float): Pair<Float, Float> {
+        val w = if (bubbleW > 0) bubbleW.toFloat() else with(density) { 190.dp.toPx() }
+        val h = if (bubbleH > 0) bubbleH.toFloat() else with(density) { 56.dp.toPx() }
+        val minX = margin
+        val maxX = (screenW - w - margin).coerceAtLeast(minX)
+        val minY = statusTop + margin
+        val maxY = (screenH - navBottom - h - margin).coerceAtLeast(minY)
+        return x.coerceIn(minX, maxX) to y.coerceIn(minY, maxY)
+    }
+
+    /* First layout (and any resize/rotation): take the remembered spot, or the
+       right edge just below the status bar when there is none yet, and keep
+       the whole bubble on screen. */
+    LaunchedEffect(bubbleW, bubbleH, screenW, screenH) {
+        if (bubbleW <= 0 || bubbleH <= 0) return@LaunchedEffect
+        val startX = if (offX < 0f) screenW - bubbleW - margin else offX
+        val startY = if (offY < 0f) statusTop + with(density) { 88.dp.toPx() } else offY
+        val c = clamped(startX, startY)
+        offX = c.first
+        offY = c.second
+        onPositionChanged(offX, offY)
+    }
+
+    val tint = avatarTint(title, MaterialTheme.colorScheme.primary)
+    val initial = title.trim().take(1).uppercase().ifBlank { "#" }
+
+    Popup(
+        alignment = Alignment.TopStart,
+        properties = PopupProperties(focusable = false, dismissOnBackPress = false, dismissOnClickOutside = false)
     ) {
-        Row(
-            Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 7.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        Surface(
+            shape = RoundedCornerShape(999.dp),
+            color = MaterialTheme.colorScheme.surface,
+            shadowElevation = 10.dp,
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+            onClick = {
+                /* A tap that ends a drag must not also reopen the call. */
+                if (System.currentTimeMillis() - lastDragEndAt > 300) onOpen()
+            },
+            modifier = Modifier
+                .offset { IntOffset(offX.roundToInt(), offY.roundToInt()) }
+                .onSizeChanged { size -> bubbleW = size.width; bubbleH = size.height }
+                .graphicsLayer { alpha = if (offX >= 0f && offY >= 0f) 1f else 0f }
+                .pointerInput(screenW, screenH, statusTop, navBottom) {
+                    detectDragGestures(
+                        onDragEnd = {
+                            lastDragEndAt = System.currentTimeMillis()
+                            /* Snap to the nearest horizontal edge, Messenger-style. */
+                            val w = if (bubbleW > 0) bubbleW.toFloat() else with(density) { 190.dp.toPx() }
+                            val minX = margin
+                            val maxX = (screenW - w - margin).coerceAtLeast(minX)
+                            offX = if (offX + w / 2f < screenW / 2f) minX else maxX
+                            onPositionChanged(offX, offY)
+                        },
+                        onDragCancel = { lastDragEndAt = System.currentTimeMillis() },
+                        onDrag = { change, dragAmount ->
+                            change.consume()
+                            val c = clamped(offX + dragAmount.x, offY + dragAmount.y)
+                            offX = c.first
+                            offY = c.second
+                        }
+                    )
+                }
         ) {
-            Box(Modifier.size(8.dp).clip(CircleShape).background(green))
-            Column(Modifier.weight(1f)) {
-                Text(
-                    if (incoming) lx("Incoming call · tap to open", "ইনকামিং কল · খুলতে ট্যাপ করুন")
-                    else lx("Call in progress$timer", "কল চলছে$timer"),
-                    color = MaterialTheme.colorScheme.onSurface,
-                    fontSize = 12.sp, fontWeight = FontWeight.Bold, maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-                Text(
-                    when {
-                        name.isNotBlank() && number.isNotBlank() && name != number -> "$name · $number"
-                        name.isNotBlank() -> name
-                        number.isNotBlank() -> number
-                        else -> if (cell) lx("Phone call", "ফোন কল") else lx("SIP call", "SIP কল")
-                    },
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis
-                )
+            Row(
+                Modifier.padding(start = 6.dp, end = 10.dp, top = 6.dp, bottom = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Box(
+                    Modifier.size(40.dp).clip(CircleShape).background(tint.copy(alpha = 0.16f)),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(initial, color = tint, fontSize = 16.sp, fontWeight = FontWeight.Bold, maxLines = 1)
+                }
+                Column(Modifier.widthIn(max = 104.dp)) {
+                    Text(
+                        title,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold,
+                        maxLines = 1, overflow = TextOverflow.Ellipsis
+                    )
+                    Text(
+                        subtitle,
+                        color = if (secs >= 0) greenText else MaterialTheme.colorScheme.onSurfaceVariant,
+                        fontSize = 11.sp, fontWeight = FontWeight.Medium,
+                        maxLines = 1, overflow = TextOverflow.Ellipsis
+                    )
+                }
+                Box(
+                    Modifier.size(28.dp).clip(CircleShape).background(green),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(Icons.Filled.Call, null, tint = Color.White, modifier = Modifier.size(15.dp))
+                }
             }
-            Text(
-                lx("Return", "ফিরুন"),
-                color = Color(0xFF047857),
-                fontSize = 11.5.sp, fontWeight = FontWeight.Bold,
-                modifier = Modifier
-                    .clip(RoundedCornerShape(999.dp))
-                    .background(Color.White.copy(alpha = 0.55f))
-                    .padding(horizontal = 10.dp, vertical = 4.dp)
-            )
         }
     }
 }
