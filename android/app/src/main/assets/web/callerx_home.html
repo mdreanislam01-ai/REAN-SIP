@@ -153,50 +153,63 @@
            screen on some WebViews, where the dynamic viewport unit resolved to 0.) */
         #app-shell { overflow-x: clip !important; overflow-y: visible !important; }
 
-        /* ---------------- Dial keypad (Google-Phone style, per the reference) ---------------- */
-        .cx-dial-handle { width: 42px; height: 5px; border-radius: 999px; background: #D6DEE7; margin: 0 auto; }
+        /* ---------------- Dial keypad (normal dialer style: round keys, neutral colours) ---------------- */
+        .cx-dial-handle { width: 42px; height: 5px; border-radius: 999px; background: #DADCE0; margin: 0 auto; }
         html.dark .cx-dial-handle { background: #3A4351; }
-        .cx-dial-head { display: grid; grid-template-columns: 74px 1fr 56px; align-items: center; margin-bottom: 18px; }
-        .cx-dial-paste { justify-self: start; font-size: 15px; font-weight: 600; color: var(--cx-accent, #2563EB); padding: 6px 2px; }
+        .cx-dial-head { display: grid; grid-template-columns: 46px 1fr 46px; align-items: center; min-height: 54px; margin-bottom: 12px; }
+        /* Empty spacer where the old permanent "Paste" label used to sit: paste now happens by
+           long-pressing the number itself (or Ctrl+V), exactly like a normal dialer. */
+        .cx-dial-head-spacer { width: 46px; height: 46px; }
         .cx-dial-display { width: 100%; min-width: 0; background: transparent; border: 0; outline: none; text-align: center;
-            font-size: 26px; font-weight: 400; letter-spacing: .02em; color: #101828; font-variant-numeric: tabular-nums; }
-        .cx-dial-display::placeholder { color: #C3CAD3; font-weight: 400; }
-        html.dark .cx-dial-display { color: #F2F5F8; }
-        html.dark .cx-dial-display::placeholder { color: #566173; }
-        .cx-dial-back { justify-self: end; width: 44px; height: 44px; display: flex; align-items: center; justify-content: center;
-            border-radius: 999px; color: #4A5563; }
-        html.dark .cx-dial-back { color: #C7D0DA; }
+            font-size: 28px; font-weight: 400; letter-spacing: .02em; color: #202124; caret-color: var(--cx-accent, #2563EB);
+            font-variant-numeric: tabular-nums; padding: 6px 0; }
+        .cx-dial-display::placeholder { color: #BDC1C6; font-size: 19px; font-weight: 400; }
+        html.dark .cx-dial-display { color: #E8EAED; }
+        html.dark .cx-dial-display::placeholder { color: #5F6368; }
+        .cx-dial-back { justify-self: center; width: 46px; height: 46px; display: flex; align-items: center; justify-content: center;
+            border-radius: 999px; color: #5F6368; transition: opacity .15s ease; }
+        html.dark .cx-dial-back { color: #9AA0A6; }
         #dialpad-panel { padding-bottom: calc(22px + env(safe-area-inset-bottom, 0px)) !important; }
         .cx-dial-foot { margin-bottom: 2px; }
-        .cx-dial-suggest { max-height: 150px; overflow-y: auto; margin: -6px 0 14px; border-top: 1px solid #EEF1F5; }
-        html.dark .cx-dial-suggest { border-top-color: #232B3A; }
-        .cx-dial-sug { width: 100%; display: flex; align-items: center; gap: 10px; padding: 9px 4px; text-align: left; }
-        .cx-dial-sug + .cx-dial-sug { border-top: 1px solid #F3F5F8; }
-        html.dark .cx-dial-sug + .cx-dial-sug { border-top-color: #1F2734; }
-        .cx-dial-sug-dot { width: 30px; height: 30px; border-radius: 999px; background: #EEF2F7; color: #5B6673;
+        /* Suggestions are their own separate card — never mixed into the keys — so the keypad
+           itself never moves while matches scroll inside the card. */
+        .cx-dial-suggest { max-height: 208px; overflow-y: auto; -webkit-overflow-scrolling: touch; margin: 2px 0 16px;
+            background: #F1F3F5; border: 1px solid #E3E7EC; border-radius: 20px; padding: 8px 10px; }
+        html.dark .cx-dial-suggest { background: #1C2432; border-color: #2A3446; }
+        .cx-dial-sug-title { font-size: 10.5px; font-weight: 700; letter-spacing: .12em; text-transform: uppercase; color: #80868B; padding: 4px 6px 6px; }
+        html.dark .cx-dial-sug-title { color: #7A8494; }
+        .cx-dial-sug { width: 100%; display: flex; align-items: center; gap: 11px; padding: 9px 6px; text-align: left; border-radius: 14px; }
+        .cx-dial-sug:active { background: #E2E5EA; }
+        html.dark .cx-dial-sug:active { background: #28334A; }
+        .cx-dial-sug + .cx-dial-sug { border-top: 1px solid rgba(15,23,42,.06); }
+        html.dark .cx-dial-sug + .cx-dial-sug { border-top-color: rgba(255,255,255,.06); }
+        .cx-dial-sug-dot { width: 34px; height: 34px; border-radius: 999px; background: #E8EAED; color: #5F6368;
             display: flex; align-items: center; justify-content: center; font-size: 13px; font-weight: 700; flex-shrink: 0; }
-        html.dark .cx-dial-sug-dot { background: #232C3C; color: #C7D0DA; }
+        html.dark .cx-dial-sug-dot { background: #2E3A4E; color: #C7D0DA; }
+        .cx-dial-sug-hl { color: #1A73E8; font-weight: 700; }
+        html.dark .cx-dial-sug-hl { color: #8AB4F8; }
         .cx-dial-sug-main { min-width: 0; flex: 1; }
         .cx-dial-sug-name { display: block; font-size: 13.5px; font-weight: 600; color: #101828; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
         html.dark .cx-dial-sug-name { color: #F2F5F8; }
         .cx-dial-sug-num { display: block; font-size: 11.5px; color: #8B95A1; font-variant-numeric: tabular-nums; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
         .cx-dial-sug-line { font-size: 10.5px; font-weight: 700; color: #9AA6B2; flex-shrink: 0; }
-        .cx-dial-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 11px; margin-bottom: 22px; }
-        .cx-dial-key { height: 68px; border-radius: 18px; background: #F4F6F9; display: flex; flex-direction: column;
-            align-items: center; justify-content: center; transition: transform .1s ease, background .15s ease; }
-        .cx-dial-key:active { transform: scale(.95); background: #E9EDF3; }
-        html.dark .cx-dial-key { background: #1C2432; }
-        html.dark .cx-dial-key:active { background: #232C3C; }
-        .cx-dial-digit { font-size: 24px; font-weight: 500; line-height: 1; color: #101828; }
-        html.dark .cx-dial-digit { color: #F2F5F8; }
-        .cx-dial-sub { font-size: 10px; font-weight: 600; letter-spacing: .18em; margin-top: 7px; color: #9AA5B1; }
-        html.dark .cx-dial-sub { color: #6B7889; }
+        .cx-dial-grid { display: grid; grid-template-columns: repeat(3, 76px); justify-content: center; gap: 14px 20px; margin-bottom: 20px; }
+        .cx-dial-key { width: 76px; height: 76px; border-radius: 50%; background: #F1F3F5; display: flex; flex-direction: column;
+            align-items: center; justify-content: center; -webkit-tap-highlight-color: transparent;
+            transition: transform .1s ease, background .15s ease; }
+        .cx-dial-key:active { transform: scale(.93); background: #E2E5EA; }
+        html.dark .cx-dial-key { background: #232B3A; }
+        html.dark .cx-dial-key:active { background: #2E3A4E; }
+        .cx-dial-digit { font-size: 26px; font-weight: 500; line-height: 1; color: #202124; }
+        html.dark .cx-dial-digit { color: #E8EAED; }
+        .cx-dial-sub { font-size: 9px; font-weight: 600; letter-spacing: .14em; margin-top: 3px; color: #80868B; }
+        html.dark .cx-dial-sub { color: #7A8494; }
         .cx-dial-foot { display: grid; grid-template-columns: repeat(3, 1fr); align-items: center; min-height: 72px; }
-        .cx-dial-hide { justify-self: center; width: 52px; height: 52px; border-radius: 999px; background: #F1F4F8;
-            color: #5B6673; display: flex; align-items: center; justify-content: center; }
+        .cx-dial-hide { justify-self: center; width: 52px; height: 52px; border-radius: 999px; background: #F1F3F5;
+            color: #5F6368; display: flex; align-items: center; justify-content: center; }
         .cx-dial-hide:active { transform: scale(.94); }
-        html.dark .cx-dial-hide { background: #1C2432; color: #C7D0DA; }
-        .cx-dial-call { justify-self: center; width: 68px; height: 68px; border-radius: 999px; background: #00C853; color: #fff;
+        html.dark .cx-dial-hide { background: #232B3A; color: #C7D0DA; }
+        .cx-dial-call { justify-self: center; width: 64px; height: 64px; border-radius: 999px; background: #00C853; color: #fff;
             display: flex; align-items: center; justify-content: center;
             box-shadow: 0 12px 26px -8px rgba(0, 200, 83, .65), 0 0 0 0 rgba(0, 200, 83, .35); }
         .cx-dial-call:active { transform: scale(.94); }
@@ -668,9 +681,10 @@
                 </div>
 
                 <div class="cx-dial-head">
-                    <button id="dialpad-paste-btn" type="button" class="cx-dial-paste">Paste</button>
-                    <input id="dialpad-display" type="text" readonly value="" placeholder="Enter number"
-                           class="cx-dial-display" />
+                    <span class="cx-dial-head-spacer" aria-hidden="true"></span>
+                    <input id="dialpad-display" type="tel" inputmode="none" autocomplete="off" autocapitalize="off"
+                           autocorrect="off" spellcheck="false" maxlength="22" value="" placeholder="Enter number"
+                           aria-label="Phone number" class="cx-dial-display" />
                     <button id="dialpad-backspace" type="button" aria-label="Backspace" class="cx-dial-back">
                         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" style="width:24px;height:24px">
                             <path d="M20 6H9.5L3.5 12l6 6H20a1 1 0 001-1V7a1 1 0 00-1-1z"/>
@@ -2055,6 +2069,7 @@
             { num: '*', sub: '' }, { num: '0', sub: '+' }, { num: '#', sub: '' }
         ];
         const dialpadDisplay = document.getElementById('dialpad-display');
+        const dialpadBackBtn = document.getElementById('dialpad-backspace');
         document.getElementById('dialpad-keys').innerHTML = dialpadKeys.map(k => `
             <button type="button" data-digit="${k.num}" class="dial-key cx-dial-key">
                 <span class="cx-dial-digit">${k.num}</span>
@@ -2062,15 +2077,183 @@
             </button>
         `).join('');
 
+        /* Caret-aware editing, like a normal dialer: keys insert where the cursor is, Backspace
+           deletes before the cursor (hold to repeat / clear), the number field can be tapped to
+           move the cursor, and long-pressing it pastes. No permanent "Paste" label. */
+        function dialCleanNumber(v) {
+            const raw = String(v == null ? '' : v);
+            const firstDigit = raw.search(/[0-9*#]/);
+            const plusIdx = raw.indexOf('+');
+            const plus = plusIdx >= 0 && (firstDigit < 0 || plusIdx < firstDigit);
+            return ((plus ? '+' : '') + raw.replace(/[^0-9*#]/g, '')).slice(0, 22);
+        }
+        function dialSyncBack() {
+            if (!dialpadBackBtn) return;
+            dialpadBackBtn.style.visibility = dialpadDisplay.value.length > 0 ? 'visible' : 'hidden';
+        }
+        function dialFocusAt(pos) {
+            try { dialpadDisplay.focus({ preventScroll: true }); } catch (e) { try { dialpadDisplay.focus(); } catch (e2) { } }
+            try {
+                const p = Math.max(0, Math.min(pos == null ? dialpadDisplay.value.length : pos, dialpadDisplay.value.length));
+                dialpadDisplay.setSelectionRange(p, p);
+            } catch (e) { }
+        }
+        function dialInsertAtCaret(text) {
+            const el = dialpadDisplay;
+            let s = el.selectionStart, e = el.selectionEnd;
+            if (s == null) { s = el.value.length; e = s; }
+            let ins = String(text == null ? '' : text).replace(/[^0-9*#+]/g, '');
+            ins = (s === 0 && ins.charAt(0) === '+')
+                ? '+' + ins.slice(1).replace(/\+/g, '')
+                : ins.replace(/\+/g, '');
+            let merged = el.value.slice(0, s) + ins + el.value.slice(e);
+            merged = merged.charAt(0) === '+'
+                ? '+' + merged.slice(1).replace(/\+/g, '')
+                : merged.replace(/\+/g, '');
+            merged = merged.slice(0, 22);
+            el.value = merged;
+            dialFocusAt(Math.min(s + ins.length, merged.length));
+            dialSyncBack();
+        }
+        function dialDeleteAtCaret() {
+            const el = dialpadDisplay;
+            let s = el.selectionStart, e = el.selectionEnd;
+            if (s == null) { s = el.value.length; e = s; }
+            if (e > s) {
+                el.value = el.value.slice(0, s) + el.value.slice(e);
+                dialFocusAt(s);
+            } else if (s > 0) {
+                el.value = el.value.slice(0, s - 1) + el.value.slice(s);
+                dialFocusAt(s - 1);
+            } else { dialSyncBack(); return; }
+            dialSyncBack();
+        }
         document.querySelectorAll('.dial-key').forEach(btn => btn.addEventListener('click', () => {
-            if (dialpadDisplay.value.length < 16) dialpadDisplay.value += btn.dataset.digit;
+            if (dialPlusFired && btn.dataset.digit === '0') { dialPlusFired = false; return; }
+            dialInsertAtCaret(btn.dataset.digit);
         }));
-        document.getElementById('dialpad-backspace').addEventListener('click', () => dialpadDisplay.value = dialpadDisplay.value.slice(0, -1));
-        /* No demo number here: the real clipboard handler is attached below. */
+        /* Backspace: tap deletes one digit before the cursor; holding repeats (and clears). */
+        let dialBackHold = 0, dialBackRepeat = 0, dialBackAt = 0;
+        function dialBackDown(ev) {
+            if (ev && ev.cancelable) ev.preventDefault();
+            dialBackAt = Date.now();
+            dialDeleteAtCaret();
+            clearTimeout(dialBackHold); clearInterval(dialBackRepeat);
+            dialBackHold = setTimeout(() => {
+                dialBackRepeat = setInterval(() => { dialBackAt = Date.now(); dialDeleteAtCaret(); }, 70);
+            }, 480);
+        }
+        function dialBackUp() { clearTimeout(dialBackHold); clearInterval(dialBackRepeat); }
+        if (dialpadBackBtn) {
+            dialpadBackBtn.addEventListener('touchstart', dialBackDown, { passive: false });
+            dialpadBackBtn.addEventListener('mousedown', dialBackDown);
+            ['touchend', 'touchcancel', 'mouseup', 'mouseleave'].forEach(n => dialpadBackBtn.addEventListener(n, dialBackUp, { passive: true }));
+            dialpadBackBtn.addEventListener('contextmenu', ev => ev.preventDefault());
+            dialpadBackBtn.addEventListener('click', () => {
+                if (Date.now() - dialBackAt < 700) return;
+                dialBackAt = Date.now();
+                dialDeleteAtCaret();
+            });
+        }
+        /* Hold 0 for "+" (inserted at the very start, like every normal dialer). */
+        let dialPlusTimer = 0, dialPlusFired = false;
+        function dialPlusStart(ev) {
+            const b = ev.target && ev.target.closest ? ev.target.closest('.dial-key') : null;
+            if (!b || b.dataset.digit !== '0') return;
+            dialPlusFired = false;
+            clearTimeout(dialPlusTimer);
+            dialPlusTimer = setTimeout(() => {
+                dialPlusFired = true;
+                if (dialpadDisplay.value.charAt(0) !== '+') {
+                    const caret = dialpadDisplay.selectionStart == null ? dialpadDisplay.value.length : dialpadDisplay.selectionStart;
+                    dialpadDisplay.value = ('+' + dialpadDisplay.value).slice(0, 22);
+                    dialFocusAt(Math.min(caret + 1, dialpadDisplay.value.length));
+                    dialSyncBack();
+                }
+                try { if (navigator.vibrate) navigator.vibrate(15); } catch (e) { }
+            }, 450);
+        }
+        const dialKeysBox = document.getElementById('dialpad-keys');
+        if (dialKeysBox) {
+            dialKeysBox.addEventListener('touchstart', dialPlusStart, { passive: true });
+            dialKeysBox.addEventListener('mousedown', dialPlusStart);
+            ['touchend', 'touchmove', 'touchcancel', 'mouseup', 'mouseleave'].forEach(n => dialKeysBox.addEventListener(n, () => clearTimeout(dialPlusTimer), { passive: true }));
+            dialKeysBox.addEventListener('contextmenu', ev => ev.preventDefault());
+        }
+        /* Physical keyboard + native paste: the field is editable (inputmode="none" keeps the
+           on-screen system keyboard out of the way), so typing, arrows and Ctrl+V all work. */
+        dialpadDisplay.addEventListener('keydown', (ev) => {
+            const k = ev.key || '';
+            if (k === 'Enter') { ev.preventDefault(); const cb = document.getElementById('dialpad-call-btn'); if (cb) cb.click(); return; }
+            if (ev.ctrlKey || ev.metaKey) return;
+            if (k.length === 1) {
+                const s = dialpadDisplay.selectionStart;
+                const ok = /[0-9*#]/.test(k) || (k === '+' && (s == null || s === 0) && dialpadDisplay.value.charAt(0) !== '+');
+                if (!ok) ev.preventDefault();
+            }
+        });
+        dialpadDisplay.addEventListener('input', () => {
+            const raw = dialpadDisplay.value;
+            const clean = dialCleanNumber(raw);
+            if (clean !== raw) {
+                let s = dialpadDisplay.selectionStart;
+                if (s == null) s = raw.length;
+                let caret = 0, seenDigit = false, seenPlus = false;
+                for (let i = 0; i < s && i < raw.length; i++) {
+                    const ch = raw.charAt(i);
+                    if (ch === '+') { if (!seenDigit && !seenPlus) { seenPlus = true; caret++; } }
+                    else if (/[0-9*#]/.test(ch)) { seenDigit = true; caret++; }
+                }
+                dialpadDisplay.value = clean;
+                dialFocusAt(Math.min(caret, clean.length));
+            }
+            dialSyncBack();
+        });
+        let dialPasteAt = 0;
+        function dialPasteFromClipboard() {
+            if (Date.now() - dialPasteAt < 600) return;
+            dialPasteAt = Date.now();
+            let text = '';
+            try { const b = window.AndroidBridge; if (b && b.pasteNumber) text = b.pasteNumber() || ''; } catch (e) { text = ''; }
+            const apply = (t) => {
+                const clean = dialCleanNumber(t);
+                if (clean) { dialInsertAtCaret(clean); try { showToast('Number pasted'); } catch (e) { } }
+                else { try { showToast('Clipboard is empty'); } catch (e) { } }
+            };
+            if (dialCleanNumber(text)) { apply(text); return; }
+            if (navigator.clipboard && navigator.clipboard.readText) {
+                navigator.clipboard.readText().then(apply, () => apply(''));
+            } else apply('');
+        }
+        dialpadDisplay.addEventListener('paste', (ev) => {
+            let t = '';
+            try { t = (ev.clipboardData || window.clipboardData).getData('text'); } catch (e) { t = ''; }
+            if (t) {
+                ev.preventDefault();
+                dialPasteAt = Date.now();
+                const clean = dialCleanNumber(t);
+                if (clean) dialInsertAtCaret(clean); else { try { showToast('Clipboard is empty'); } catch (e) { } }
+            }
+        });
+        dialpadDisplay.addEventListener('contextmenu', (ev) => { ev.preventDefault(); dialPasteFromClipboard(); });
+        /* Long-press the number field itself to paste — no permanent Paste button. */
+        let dialPressTimer = 0;
+        const dialPressStart = () => {
+            clearTimeout(dialPressTimer);
+            dialPressTimer = setTimeout(dialPasteFromClipboard, 550);
+        };
+        const dialPressCancel = () => clearTimeout(dialPressTimer);
+        dialpadDisplay.addEventListener('touchstart', dialPressStart, { passive: true });
+        dialpadDisplay.addEventListener('mousedown', dialPressStart);
+        ['touchend', 'touchmove', 'touchcancel', 'mouseup', 'mouseleave'].forEach(n => dialpadDisplay.addEventListener(n, dialPressCancel, { passive: true }));
+
+        dialSyncBack();
 
         function openDialpadWithNumber(num = '') {
-            dialpadDisplay.value = num;
+            dialpadDisplay.value = dialCleanNumber(num);
             openSheet('dialpad-overlay', 'dialpad-backdrop', 'dialpad-panel');
+            dialFocusAt(dialpadDisplay.value.length);
+            dialSyncBack();
         }
         document.getElementById('dialpad-fab').addEventListener('click', () => openDialpadWithNumber(''));
         document.getElementById('close-dialpad-btn').addEventListener('click', () => closeSheet('dialpad-overlay', 'dialpad-backdrop', 'dialpad-panel'));
@@ -2253,17 +2436,9 @@
            inside the page so the numbers, the key animations and the drag handle behave,
            and the call button still goes through the native route picker */
 
-        /* Paste: read the real clipboard through the bridge instead of the demo number */
-        var cxPasteBtn = document.getElementById('dialpad-paste-btn');
-        if (cxPasteBtn) cxPasteBtn.addEventListener('click', function (e) {
-            e.stopPropagation(); e.preventDefault();
-            var txt = '';
-            try { txt = String(NB.pasteNumber() || ''); } catch (err) { txt = ''; }
-            var num = txt.replace(/[^0-9*#+]/g, '').slice(0, 20);
-            var disp = document.getElementById('dialpad-display');
-            if (disp) disp.value = num;
-            try { showToast(num ? 'Number pasted' : 'Clipboard is empty'); } catch (err2) { }
-        });
+        /* Paste: there is no permanent "Paste" label on the keypad any more. Long-pressing the
+           number field (or Ctrl+V / the system paste event) reads the real clipboard through
+           NB.pasteNumber() and inserts it at the cursor — wired up with the dialpad itself. */
 
         /* swipe-left / menu delete: remove here at once, tell the phone after the Undo window */
         var pendingDelete = [];
@@ -2564,59 +2739,63 @@
 '#cx-key-root{position:fixed;inset:0;z-index:2147483000;display:none;align-items:flex-end;justify-content:center;}\n' +
 '#cx-key-root.open{display:flex;}\n' +
 '#cx-key-scrim{position:absolute;inset:0;background:rgba(15,23,42,.42);animation:cxKeyFade .18s ease both;}\n' +
-'#cx-key-sheet{position:relative;width:100%;max-width:520px;background:#FFFFFF;border-radius:26px 26px 0 0;' +
-'padding:10px 18px 18px;padding-bottom:calc(18px + env(safe-area-inset-bottom,0px));' +
+'#cx-key-sheet{position:relative;width:100%;max-width:520px;background:#FFFFFF;border-radius:28px 28px 0 0;' +
+'padding:12px 20px 20px;padding-bottom:calc(20px + env(safe-area-inset-bottom,0px));' +
 'box-shadow:0 -18px 44px -14px rgba(15,23,42,.38);max-height:calc(100% - 8px);overflow-y:auto;' +
 '-webkit-overflow-scrolling:touch;animation:cxKeyUp .26s cubic-bezier(.22,1,.36,1) both;font-family:inherit;}\n' +
 '#cx-key-sheet *{box-sizing:border-box;}\n' +
 'html.dark #cx-key-sheet{background:#151E32;}\n' +
 '@keyframes cxKeyUp{from{transform:translateY(102%);}to{transform:translateY(0);}}\n' +
 '@keyframes cxKeyFade{from{opacity:0;}to{opacity:1;}}\n' +
-'#cx-key-handle{width:42px;height:5px;border-radius:99px;background:#D6DEE7;margin:0 auto 12px;}\n' +
+'#cx-key-handle{width:42px;height:5px;border-radius:99px;background:#DADCE0;margin:0 auto 12px;}\n' +
 'html.dark #cx-key-handle{background:#3A4351;}\n' +
-'.cx-key-head{display:grid;grid-template-columns:66px 1fr 46px;align-items:center;gap:4px;padding-top:2px;}\n' +
-'#cx-key-paste{background:transparent;border:0;padding:6px 2px;text-align:left;font-size:14px;font-weight:600;' +
-'color:var(--cx-accent,#2563EB);}\n' +
+'.cx-key-head{display:grid;grid-template-columns:46px 1fr 46px;align-items:center;gap:4px;min-height:54px;padding-top:2px;}\n' +
+'.cx-key-head-spacer{width:46px;height:46px;}\n' +
 '#cx-key-input{width:100%;min-width:0;border:0;outline:none;background:transparent;text-align:center;' +
-'font-size:25px;letter-spacing:.02em;color:#101828;font-variant-numeric:tabular-nums;padding:4px 0;}\n' +
-'#cx-key-input::placeholder{color:#C3CAD3;font-size:18px;}\n' +
-'html.dark #cx-key-input{color:#F2F5F8;}\n' +
-'html.dark #cx-key-input::placeholder{color:#566173;}\n' +
-'#cx-key-back{background:transparent;border:0;height:44px;border-radius:99px;color:#4A5563;' +
+'font-size:28px;letter-spacing:.02em;color:#202124;caret-color:#2563EB;font-variant-numeric:tabular-nums;padding:6px 0;}\n' +
+'#cx-key-input::placeholder{color:#BDC1C6;font-size:19px;}\n' +
+'html.dark #cx-key-input{color:#E8EAED;}\n' +
+'html.dark #cx-key-input::placeholder{color:#5F6368;}\n' +
+'#cx-key-back{background:transparent;border:0;width:46px;height:46px;border-radius:99px;color:#5F6368;' +
 'display:flex;align-items:center;justify-content:center;}\n' +
 'html.dark #cx-key-back{color:#C7D0DA;}\n' +
-'#cx-key-sug{display:none;max-height:138px;overflow-y:auto;-webkit-overflow-scrolling:touch;margin:0 0 10px;' +
-'border-bottom:1px solid #EEF1F5;}\n' +
-'html.dark #cx-key-sug{border-bottom-color:#232B3A;}\n' +
-'.cx-sug-row{width:100%;display:flex;align-items:center;gap:10px;padding:8px 2px;background:transparent;' +
-'border:0;text-align:left;}\n' +
-'.cx-sug-row + .cx-sug-row{border-top:1px solid #F3F5F8;}\n' +
-'html.dark .cx-sug-row + .cx-sug-row{border-top-color:#1F2734;}\n' +
-'.cx-sug-dot{width:30px;height:30px;border-radius:99px;background:#EEF2F7;color:#5B6673;display:flex;' +
+'#cx-key-sug{display:none;max-height:212px;overflow-y:auto;-webkit-overflow-scrolling:touch;margin:2px 0 14px;' +
+'background:#F1F3F5;border:1px solid #E3E7EC;border-radius:20px;padding:8px 10px;}\n' +
+'html.dark #cx-key-sug{background:#1C2432;border-color:#2A3446;}\n' +
+'.cx-sug-title{font-size:10.5px;font-weight:700;letter-spacing:.12em;text-transform:uppercase;color:#80868B;padding:4px 6px 6px;}\n' +
+'html.dark .cx-sug-title{color:#7A8494;}\n' +
+'.cx-sug-row{width:100%;display:flex;align-items:center;gap:11px;padding:9px 6px;background:transparent;' +
+'border:0;border-radius:14px;text-align:left;-webkit-tap-highlight-color:transparent;}\n' +
+'.cx-sug-row:active{background:#E2E5EA;}\n' +
+'html.dark .cx-sug-row:active{background:#28334A;}\n' +
+'.cx-sug-row + .cx-sug-row{border-top:1px solid rgba(15,23,42,.06);}\n' +
+'html.dark .cx-sug-row + .cx-sug-row{border-top-color:rgba(255,255,255,.06);}\n' +
+'.cx-sug-dot{width:34px;height:34px;border-radius:99px;background:#E8EAED;color:#5F6368;display:flex;' +
 'align-items:center;justify-content:center;font-size:13px;font-weight:700;flex:0 0 auto;}\n' +
-'html.dark .cx-sug-dot{background:#232C3C;color:#C7D0DA;}\n' +
 '.cx-sug-txt{flex:1 1 auto;min-width:0;}\n' +
-'.cx-sug-name{display:block;font-size:13.5px;font-weight:600;color:#101828;white-space:nowrap;overflow:hidden;' +
+'.cx-sug-name{display:block;font-size:13.5px;font-weight:600;color:#202124;white-space:nowrap;overflow:hidden;' +
 'text-overflow:ellipsis;}\n' +
-'html.dark .cx-sug-name{color:#F2F5F8;}\n' +
-'.cx-sug-num{display:block;font-size:11.5px;color:#8B95A1;font-variant-numeric:tabular-nums;white-space:nowrap;' +
+'html.dark .cx-sug-name{color:#E8EAED;}\n' +
+'.cx-sug-num{display:block;font-size:11.5px;color:#80868B;font-variant-numeric:tabular-nums;white-space:nowrap;' +
 'overflow:hidden;text-overflow:ellipsis;}\n' +
-'#cx-key-grid{display:grid;grid-template-columns:repeat(3,1fr);gap:10px;}\n' +
-'.cx-key{height:64px;border:0;border-radius:18px;background:#F4F6F9;display:flex;flex-direction:column;' +
-'align-items:center;justify-content:center;-webkit-tap-highlight-color:transparent;' +
+'.cx-sug-hl{color:#1A73E8;font-weight:700;}\n' +
+'html.dark .cx-sug-hl{color:#8AB4F8;}\n' +
+'#cx-key-grid{display:grid;grid-template-columns:repeat(3,76px);justify-content:center;gap:14px 20px;}\n' +
+'.cx-key{width:76px;height:76px;border:0;border-radius:50%;background:#F1F3F5;display:flex;flex-direction:column;' +
+'align-items:center;justify-content:center;-webkit-tap-highlight-color:transparent;padding:0;' +
 'transition:transform .1s ease,background .15s ease;}\n' +
-'.cx-key:active{transform:scale(.95);background:#E9EDF3;}\n' +
-'html.dark .cx-key{background:#1C2432;}\n' +
-'html.dark .cx-key:active{background:#232C3C;}\n' +
-'.cx-key-digit{font-size:23px;font-weight:500;line-height:1;color:#101828;}\n' +
-'html.dark .cx-key-digit{color:#F2F5F8;}\n' +
-'.cx-key-sub{font-size:9px;font-weight:600;letter-spacing:.18em;margin-top:6px;color:#9AA5B1;}\n' +
-'html.dark .cx-key-sub{color:#6B7889;}\n' +
-'#cx-key-foot{display:grid;grid-template-columns:1fr 1fr 1fr;align-items:center;margin-top:16px;min-height:64px;}\n' +
-'#cx-key-hide{justify-self:center;width:52px;height:52px;border-radius:99px;background:#F1F4F8;border:0;' +
-'color:#5B6673;display:flex;align-items:center;justify-content:center;}\n' +
-'html.dark #cx-key-hide{background:#1C2432;color:#C7D0DA;}\n' +
-'#cx-key-call{justify-self:center;width:66px;height:66px;border-radius:99px;border:0;background:#00C853;' +
+'.cx-key:active{transform:scale(.93);background:#E2E5EA;}\n' +
+'html.dark .cx-key{background:#232B3A;}\n' +
+'html.dark .cx-key:active{background:#2E3A4E;}\n' +
+'.cx-key-digit{font-size:26px;font-weight:500;line-height:1;color:#202124;}\n' +
+'html.dark .cx-key-digit{color:#E8EAED;}\n' +
+'.cx-key-sub{font-size:9px;font-weight:600;letter-spacing:.14em;margin-top:3px;color:#80868B;}\n' +
+'html.dark .cx-key-sub{color:#7A8494;}\n' +
+'#cx-key-foot{display:grid;grid-template-columns:1fr 1fr 1fr;align-items:center;margin-top:18px;min-height:64px;}\n' +
+'#cx-key-hide{justify-self:center;width:52px;height:52px;border-radius:99px;background:#F1F3F5;border:0;' +
+'color:#5F6368;display:flex;align-items:center;justify-content:center;}\n' +
+'html.dark #cx-key-hide{background:#232B3A;color:#C7D0DA;}\n' +
+'#cx-key-call{justify-self:center;width:64px;height:64px;border-radius:99px;border:0;background:#00C853;' +
 'color:#FFFFFF;display:flex;align-items:center;justify-content:center;' +
 'box-shadow:0 12px 26px -8px rgba(0,200,83,.6);}\n';
 
@@ -2631,13 +2810,15 @@
                 '<div id="cx-key-scrim"></div>' +
                 '<div id="cx-key-sheet" role="dialog" aria-label="Keypad">' +
                     '<div id="cx-key-handle"></div>' +
-                    /* Suggestions live ABOVE the number row: the sheet grows upward, so the
-                       Paste/digits/Backspace row stays locked on top of the 1-2-3 row. */
+                    /* Suggestions live ABOVE the number row in their own separate card: the sheet
+                       grows upward, so the number row stays locked directly on top of the 1-2-3
+                       row and the keys never move while matches scroll inside the card. */
                     '<div id="cx-key-sug"></div>' +
                     '<div class="cx-key-head">' +
-                        '<button type="button" id="cx-key-paste">Paste</button>' +
-                        '<input id="cx-key-input" type="tel" inputmode="tel" autocomplete="off" ' +
-                            'spellcheck="false" placeholder="Enter number" readonly>' +
+                        '<span class="cx-key-head-spacer" aria-hidden="true"></span>' +
+                        '<input id="cx-key-input" type="tel" inputmode="none" autocomplete="off" ' +
+                            'autocapitalize="off" autocorrect="off" spellcheck="false" maxlength="22" ' +
+                            'placeholder="Enter number" aria-label="Phone number">' +
                         '<button type="button" id="cx-key-back" aria-label="Backspace">' +
                             '<svg width="25" height="25" viewBox="0 0 24 24" fill="none" stroke="currentColor" ' +
                             'stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">' +
@@ -2696,7 +2877,26 @@
                 return window.AndroidBridge || window.NB || null;
             }
 
-            /* ---------------- contact suggestions ---------------- */
+            /* ---------------- contact suggestions (their own separate card) ---------------- */
+            var AVATAR_TINTS = [
+                ['#E8F0FE', '#1A73E8'], ['#E6F4EA', '#137333'], ['#FEF7E0', '#B06000'],
+                ['#FCE8E6', '#C5221F'], ['#F3E8FD', '#813D9C'], ['#E8EAED', '#5F6368']
+            ];
+
+            function avatarTint(name, number) {
+                var s = String(name || '') + String(number || ''), h = 0;
+                for (var i = 0; i < s.length; i++) h = (h * 31 + s.charCodeAt(i)) >>> 0;
+                return AVATAR_TINTS[h % AVATAR_TINTS.length];
+            }
+
+            function hlNum(numText, q) {
+                var raw = String(numText || '');
+                var at = q ? raw.indexOf(q) : -1;
+                if (at < 0) return esc(raw);
+                return esc(raw.slice(0, at)) + '<b class="cx-sug-hl">' +
+                    esc(raw.slice(at, at + q.length)) + '</b>' + esc(raw.slice(at + q.length));
+            }
+
             function renderSuggest() {
                 var q = digitsOf(input.value);
                 if (!sugBox) return;
@@ -2706,16 +2906,18 @@
                 try { list = Array.isArray(contacts) ? contacts : []; } catch (e) { list = []; }
 
                 var hits = [];
+                var seen = {};
                 for (var i = 0; i < list.length; i++) {
                     var c = list[i];
                     if (!c || !c.id) continue;
                     var nd = digitsOf(c.number);
+                    if (nd && seen[nd]) continue;
                     var score = -1;
                     if (nd.indexOf(q) === 0) score = 0;
                     else if (nd.indexOf(q) > 0) score = 1;
                     else if (nd.length >= q.length && nd.slice(-q.length) === q) score = 2;
                     else if (q.length >= 3 && t9Of(c.name).indexOf(q) >= 0) score = 3;
-                    if (score >= 0) hits.push({ c: c, s: score });
+                    if (score >= 0) { seen[nd] = 1; hits.push({ c: c, s: score }); }
                 }
                 hits.sort(function (a, b) {
                     if (a.s !== b.s) return a.s - b.s;
@@ -2724,31 +2926,107 @@
 
                 if (!hits.length) { sugBox.style.display = 'none'; sugBox.innerHTML = ''; return; }
 
-                sugBox.innerHTML = hits.slice(0, 6).map(function (h) {
-                    var name = h.c.name || h.c.number || '';
-                    var initial = h.c.initial || String(name).trim().charAt(0).toUpperCase() || '#';
-                    return '<button type="button" class="cx-sug-row" data-num="' + esc(h.c.number) + '">' +
-                        '<span class="cx-sug-dot">' + esc(initial) + '</span>' +
-                        '<span class="cx-sug-txt">' +
-                            '<span class="cx-sug-name">' + esc(name) + '</span>' +
-                            '<span class="cx-sug-num">' + esc(h.c.number || '') + '</span>' +
-                        '</span>' +
-                    '</button>';
-                }).join('');
+                sugBox.innerHTML = '<div class="cx-sug-title">Contacts</div>' +
+                    hits.slice(0, 6).map(function (h) {
+                        var name = h.c.name || h.c.number || '';
+                        var initial = h.c.initial || String(name).trim().charAt(0).toUpperCase() || '#';
+                        var tint = avatarTint(name, h.c.number);
+                        return '<button type="button" class="cx-sug-row" data-num="' + esc(h.c.number) + '">' +
+                            '<span class="cx-sug-dot" style="background:' + tint[0] + ';color:' + tint[1] + '">' + esc(initial) + '</span>' +
+                            '<span class="cx-sug-txt">' +
+                                '<span class="cx-sug-name">' + esc(name) + '</span>' +
+                                '<span class="cx-sug-num">' + hlNum(h.c.number || '', q) + '</span>' +
+                            '</span>' +
+                        '</button>';
+                    }).join('');
                 sugBox.style.display = 'block';
             }
 
-            /* ---------------- keypad state ---------------- */
-            function setValue(v) {
-                var clean = String(v == null ? '' : v).replace(/[^0-9*#+]/g, '').slice(0, 22);
-                input.value = clean;
+            /* ---------------- keypad state ----------------
+               Caret-aware editing like a normal dialer: the number field is editable
+               (inputmode="none" keeps the system soft keyboard away from the custom pad),
+               keys insert where the cursor is, Backspace deletes before the cursor, and
+               long-pressing the number pastes. There is no permanent Paste button/label. */
+            var backBtn = document.getElementById('cx-key-back');
+
+            function cleanNumber(v) {
+                var raw = String(v == null ? '' : v);
+                var firstDigit = raw.search(/[0-9*#]/);
+                var plusIdx = raw.indexOf('+');
+                var plus = plusIdx >= 0 && (firstDigit < 0 || plusIdx < firstDigit);
+                return ((plus ? '+' : '') + raw.replace(/[^0-9*#]/g, '')).slice(0, 22);
+            }
+
+            function focusInput(pos) {
+                try { input.focus({ preventScroll: true }); } catch (e) { try { input.focus(); } catch (e2) { } }
+                try {
+                    var p = (pos == null ? input.value.length : pos);
+                    p = Math.max(0, Math.min(p, input.value.length));
+                    input.setSelectionRange(p, p);
+                } catch (e) { }
+            }
+
+            function syncBackBtn() {
+                if (backBtn) backBtn.style.visibility = input.value.length > 0 ? 'visible' : 'hidden';
+            }
+
+            function afterChange(caret) {
                 renderSuggest();
+                syncBackBtn();
+                focusInput(caret);
+            }
+
+            function setValue(v) {
+                input.value = cleanNumber(v);
+                renderSuggest();
+                syncBackBtn();
+            }
+
+            function insertAtCaret(text) {
+                var s = input.selectionStart, e = input.selectionEnd;
+                if (s == null) { s = input.value.length; e = s; }
+                var ins = String(text == null ? '' : text).replace(/[^0-9*#+]/g, '');
+                ins = (s === 0 && ins.charAt(0) === '+')
+                    ? '+' + ins.slice(1).replace(/\+/g, '')
+                    : ins.replace(/\+/g, '');
+                var merged = input.value.slice(0, s) + ins + input.value.slice(e);
+                merged = merged.charAt(0) === '+'
+                    ? '+' + merged.slice(1).replace(/\+/g, '')
+                    : merged.replace(/\+/g, '');
+                merged = merged.slice(0, 22);
+                input.value = merged;
+                afterChange(Math.min(s + ins.length, merged.length));
+            }
+
+            function deleteAtCaret() {
+                var s = input.selectionStart, e = input.selectionEnd;
+                if (s == null) { s = input.value.length; e = s; }
+                if (e > s) {
+                    input.value = input.value.slice(0, s) + input.value.slice(e);
+                    afterChange(s);
+                } else if (s > 0) {
+                    input.value = input.value.slice(0, s - 1) + input.value.slice(s);
+                    afterChange(s - 1);
+                } else {
+                    syncBackBtn();
+                }
+            }
+
+            /* Hold 0 for "+": prepended at the very start, like every normal dialer. */
+            function insertPlus() {
+                if (input.value.charAt(0) === '+') return;
+                var caret = input.selectionStart;
+                if (caret == null) caret = input.value.length;
+                input.value = ('+' + input.value).slice(0, 22);
+                afterChange(Math.min(caret + 1, input.value.length));
             }
 
             function open(num) {
                 setValue(num == null ? '' : num);
                 root.classList.add('open');
                 try { root.scrollTop = 0; } catch (e) { }
+                syncBackBtn();
+                focusInput(input.value.length);
             }
 
             function close() {
@@ -2797,7 +3075,7 @@
                 clearTimeout(plusTimer);
                 plusTimer = setTimeout(function () {
                     plusFired = true;
-                    setValue(input.value + '+');
+                    insertPlus();
                     try { if (navigator.vibrate) navigator.vibrate(15); } catch (e) { }
                 }, 450);
             }
@@ -2812,39 +3090,148 @@
                 if (!btn) return;
                 ev.preventDefault();
                 if (plusFired && btn.getAttribute('data-digit') === '0') { plusFired = false; return; }
-                setValue(input.value + btn.getAttribute('data-digit'));
+                insertAtCaret(btn.getAttribute('data-digit'));
             });
 
-            bindTap(document.getElementById('cx-key-back'), function () {
-                setValue(input.value.slice(0, -1));
-            });
+            /* Backspace: tap deletes one digit before the cursor; holding repeats (and clears),
+               exactly like a normal dialer. The follow-up click is de-duplicated. */
+            var backHoldTimer = 0, backRepeatTimer = 0, lastBackAt = 0;
+            function backDown(ev) {
+                if (ev && ev.cancelable) ev.preventDefault();
+                lastBackAt = Date.now();
+                deleteAtCaret();
+                clearTimeout(backHoldTimer);
+                clearInterval(backRepeatTimer);
+                backHoldTimer = setTimeout(function () {
+                    backRepeatTimer = setInterval(function () {
+                        lastBackAt = Date.now();
+                        deleteAtCaret();
+                    }, 70);
+                }, 480);
+            }
+            function backUp() {
+                clearTimeout(backHoldTimer);
+                clearInterval(backRepeatTimer);
+            }
+            if (backBtn) {
+                backBtn.addEventListener('touchstart', backDown, { passive: false });
+                backBtn.addEventListener('mousedown', backDown);
+                ['touchend', 'touchcancel', 'mouseup', 'mouseleave'].forEach(function (n) {
+                    backBtn.addEventListener(n, backUp, { passive: true });
+                });
+                backBtn.addEventListener('contextmenu', function (ev) { ev.preventDefault(); });
+                backBtn.addEventListener('click', function () {
+                    if (Date.now() - lastBackAt < 700) return;
+                    lastBackAt = Date.now();
+                    deleteAtCaret();
+                });
+            }
 
-            bindTap(document.getElementById('cx-key-paste'), function () {
+            /* Paste with no permanent label: long-press the number field (or right-click /
+               Ctrl+V) and the clipboard number is inserted at the cursor. */
+            var lastPasteAt = 0;
+            function applyPasteText(t) {
+                var clean = cleanNumber(t);
+                if (clean) {
+                    insertAtCaret(clean);
+                    safeToast('Number pasted');
+                } else {
+                    safeToast('Clipboard is empty');
+                }
+            }
+            function pasteFromClipboard() {
+                if (Date.now() - lastPasteAt < 600) return;
+                lastPasteAt = Date.now();
                 var text = '';
                 try {
                     var b = bridge();
                     if (b && b.pasteNumber) text = b.pasteNumber() || '';
                 } catch (e) { text = ''; }
-                var clean = String(text || '').replace(/[^0-9*#+]/g, '');
-                if (!clean) {
-                    if (navigator.clipboard && navigator.clipboard.readText) {
-                        navigator.clipboard.readText().then(function (t) {
-                            var c2 = String(t || '').replace(/[^0-9*#+]/g, '');
-                            if (c2) setValue(c2); else safeToast('Clipboard is empty');
-                        }, function () { safeToast('Clipboard is empty'); });
-                    } else {
-                        safeToast('Clipboard is empty');
-                    }
+                if (cleanNumber(text)) { applyPasteText(text); return; }
+                if (navigator.clipboard && navigator.clipboard.readText) {
+                    navigator.clipboard.readText().then(function (t) {
+                        applyPasteText(t || '');
+                    }, function () { safeToast('Clipboard is empty'); });
+                } else {
+                    safeToast('Clipboard is empty');
+                }
+            }
+
+            input.addEventListener('keydown', function (ev) {
+                var k = ev.key || '';
+                if (k === 'Enter') {
+                    ev.preventDefault();
+                    var cb = document.getElementById('cx-key-call');
+                    if (cb) cb.click();
                     return;
                 }
-                setValue(clean);
+                if (ev.ctrlKey || ev.metaKey) return;
+                if (k.length === 1) {
+                    var s = input.selectionStart;
+                    var ok = /[0-9*#]/.test(k) ||
+                        (k === '+' && (s == null || s === 0) && input.value.charAt(0) !== '+');
+                    if (!ok) ev.preventDefault();
+                }
             });
+
+            /* Native edits (physical keyboard, hardware Backspace, selection deletes):
+               keep only dialable characters and put the caret back where the user left it. */
+            input.addEventListener('input', function () {
+                var raw = input.value;
+                var clean = cleanNumber(raw);
+                if (clean !== raw) {
+                    var s = input.selectionStart;
+                    if (s == null) s = raw.length;
+                    var caret = 0, seenDigit = false, seenPlus = false;
+                    for (var i = 0; i < s && i < raw.length; i++) {
+                        var ch = raw.charAt(i);
+                        if (ch === '+') { if (!seenDigit && !seenPlus) { seenPlus = true; caret++; } }
+                        else if (/[0-9*#]/.test(ch)) { seenDigit = true; caret++; }
+                    }
+                    input.value = clean;
+                    focusInput(Math.min(caret, clean.length));
+                }
+                renderSuggest();
+                syncBackBtn();
+            });
+
+            input.addEventListener('paste', function (ev) {
+                var t = '';
+                try { t = (ev.clipboardData || window.clipboardData).getData('text'); } catch (e) { t = ''; }
+                if (t) {
+                    ev.preventDefault();
+                    lastPasteAt = Date.now();
+                    applyPasteText(t);
+                }
+            });
+
+            input.addEventListener('contextmenu', function (ev) {
+                ev.preventDefault();
+                pasteFromClipboard();
+            });
+
+            /* Long-press the number itself to paste — no tap is stolen, a quick tap just
+               places the cursor for editing. */
+            var pressTimer = 0;
+            function pressStart() {
+                clearTimeout(pressTimer);
+                pressTimer = setTimeout(pasteFromClipboard, 550);
+            }
+            function pressCancel() { clearTimeout(pressTimer); }
+            input.addEventListener('touchstart', pressStart, { passive: true });
+            input.addEventListener('mousedown', pressStart);
+            ['touchend', 'touchmove', 'touchcancel', 'mouseup', 'mouseleave'].forEach(function (n) {
+                input.addEventListener(n, pressCancel, { passive: true });
+            });
+
+            syncBackBtn();
 
             sugBox.addEventListener('click', function (ev) {
                 var row = ev.target && ev.target.closest ? ev.target.closest('[data-num]') : null;
                 if (!row) return;
                 ev.preventDefault();
                 setValue(row.getAttribute('data-num'));
+                focusInput(input.value.length);
                 sugBox.style.display = 'none';
                 sugBox.innerHTML = '';
             });
