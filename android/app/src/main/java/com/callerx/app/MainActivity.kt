@@ -828,6 +828,8 @@ object SipEngine {
     private var dialAccountIndex = -1
     private var dialVideo = false
     private var dialUsedUri = ""
+    private var dialIdentityDomain = ""
+    private var dialProxyHost = ""
     /* v1.5.93 — after every number format is refused with a media-style answer (488/606/415)
        one last attempt goes out with a "trunk compatible" offer: G.711 only, no video. Cheap
        SBCs reject the full Opus/G.722/ICE offer of a modern phone with exactly that code. */
@@ -1408,8 +1410,9 @@ object SipEngine {
                                 handleSelfCallBounce(call)
                             }
                             Call.State.Connected -> {
-                                /* v1.6.0 — the call is never dropped here: it is reported once
-                                   and left running (see handleSelfCallBounce). */
+                                /* A bounce to our own extension walks the dial plan to the next
+                                   form (see handleSelfCallBounce); only the last candidate is
+                                   reported once and left running. */
                                 handleSelfCallBounce(call)
                                 val now = System.currentTimeMillis()
                                 callConnected = true
@@ -1445,6 +1448,7 @@ object SipEngine {
                                     triggerCallAnswerVibration(appContext)
                                 }
                                 if (sipCallIncoming) incomingCallAnswered = true
+                                rememberDialHost(call)
                                 cancelForwardTimer()
                                 if (a != null && a.callWaiting && call.remoteAddress?.username.orEmpty() == a.waitingNumber) {
                                     /* the waiting call was answered: it becomes the live call */
@@ -3501,6 +3505,41 @@ object SipEngine {
 
     private fun dialFormatKey(accountKey: String) = "sip:dialfmt:" + accountKey.trim().lowercase(java.util.Locale.US)
 
+    private fun dialHostKey(accountKey: String) = "sip:dialhost:" + accountKey.trim().lowercase(java.util.Locale.US)
+
+    /** The account's proxy/server host (from its saved proxy field), or "" when it has none. */
+    private fun proxyHostOfAccount(accountKey: String): String = try {
+        val ctx = appContext ?: return ""
+        val m = loadSipAccounts(ctx).firstOrNull { accountKeyOf(it.user, it.domain) == accountKey } ?: return ""
+        val raw = m.proxy.trim().lowercase(java.util.Locale.US)
+        if (raw.isBlank()) "" else raw
+            .removePrefix("sips:").removePrefix("sip:")
+            .substringAfterLast('@')
+            .substringBefore(';').substringBefore('/').substringBefore(':').trim()
+    } catch (_: Exception) { "" }
+
+    /** Which Request-URI host actually routed a call for this account: "proxy" or "identity". */
+    private fun rememberedDialHost(accountKey: String): String = try {
+        if (accountKey.isBlank()) "" else sipPrefs()?.getString(dialHostKey(accountKey), "").orEmpty()
+    } catch (_: Exception) { "" }
+
+    /**
+     * Remembers which R-URI host routed this connected outgoing call, so the next call to the
+     * same account starts with the host the provider accepts (ICC-style panels: the proxy host).
+     * A call bounced back to our own extension never counts as a success.
+     */
+    private fun rememberDialHost(call: Call) {
+        try {
+            if (sipCallIncoming || activeAccountKey.isBlank() || dialUsedUri.isBlank()) return
+            if (isBouncedToSelf(call)) return
+            val mode = if (dialUsedUri.contains('@') && dialProxyHost.isNotBlank() &&
+                dialUsedUri.substringAfter('@').substringBefore(';').substringBefore(':').trim().equals(dialProxyHost, true)) {
+                "proxy"
+            } else "identity"
+            sipPrefs()?.edit()?.putString(dialHostKey(activeAccountKey), mode)?.apply()
+        } catch (_: Throwable) { }
+    }
+
     private fun rememberedDialFormat(accountKey: String): String = try {
         if (accountKey.isBlank()) "" else sipPrefs()?.getString(dialFormatKey(accountKey), "").orEmpty()
     } catch (_: Exception) { "" }
@@ -3615,6 +3654,7 @@ object SipEngine {
                 sipPrefs()?.edit()
                     ?.remove(dialFormatKey(accountKey))
                     ?.remove(outgoingFormatKey(accountKey))
+                    ?.remove(dialHostKey(accountKey))
                     ?.apply()
             }
         } catch (_: Exception) { }
@@ -3658,6 +3698,33 @@ object SipEngine {
      */
     private fun handleSelfCallBounce(call: Call): Boolean {
         if (!isBouncedToSelf(call)) return false
+        /* The provider answered with our own extension: this INVITE form (number format and/or
+           Request-URI host) is unroutable on that panel — ICC-style panels route only
+           number@<proxy host> and bounce number@<identity domain> back to the caller, which is
+           why such an account shows online and receives calls but no outgoing call ever
+           arrives. A leg ringing ourselves has no real party on it, so dropping it and walking
+           the dial plan to the next candidate (like the dial watchdog does on silence) cannot
+           hurt a real conversation. Only when the plan is exhausted is the call left running
+           and reported once, as in v1.6.0. */
+        if (dialRetryFrom !== call && !sipCallIncoming && dialIndex < dialCandidates.lastIndex) {
+            val nextForm = dialCandidates.getOrNull(dialIndex + 1)
+            if (nextForm != null) {
+                dialIndex += 1
+                try {
+                    SipLogBuffer.append("WARN", "dial", "provider connected the INVITE to $dialOriginalNumber back to our own extension ($dialUsedUri) -> trying next form \u201c$nextForm\u201d")
+                } catch (_: Throwable) { }
+                dialRetryFrom = call
+                sipCallLogged = true
+                val stale = activeSipLogTs
+                activeSipLogTs = 0L
+                appContext?.let { removeSipLogRow(it, stale) }
+                try { call.terminate() } catch (_: Throwable) { }
+                mainHandler.postDelayed({
+                    try { startSipCall(dialOriginalNumber, dialName, dialAccountIndex, dialVideo, nextForm) } catch (_: Throwable) { }
+                }, 400L)
+                return true
+            }
+        }
         if (selfBounceNoticed) return true
         selfBounceNoticed = true
         try {
@@ -3996,10 +4063,31 @@ object SipEngine {
                 dialVideo = video
                 /* v1.5.99 — the plan is "as typed" first (see dialFormats). The INVITE goes to
                    <digits>@<account domain> and liblinphone routes it through the account/proxy,
-                   exactly like Linphone does; the old number@serverHost variants sent the request
-                   to a host the panel treated differently and are gone. */
+                   exactly like Linphone does.
+                   ICC / IP-PBX panels (the v1.5.90 case, dropped again in v1.5.99) route ONLY
+                   when the Request-URI host is their proxy/server host: offered the identity
+                   domain they bounce the INVITE back to our own extension, so the account shows
+                   online and receives calls yet no outgoing call reaches its destination —
+                   while Linphone/Zoiper, entered with a single server field, dial
+                   number@<server> and work. So when the account's proxy host differs from its
+                   identity domain, the same formats are appended as sip:<format>@<proxy host>,
+                   tried automatically after the standard forms fail or bounce; providers that
+                   route the identity domain never reach them. A remembered working host
+                   (rememberDialHost) is tried first instead. Automatic — no setting needed. */
                 val plan = dialFormats(clean, activeAccountKey)
-                dialCandidates = plan.take(6)
+                val identityDomain = account?.params?.identityAddress?.domain.orEmpty()
+                val proxyHost = proxyHostOfAccount(activeAccountKey)
+                dialIdentityDomain = identityDomain
+                dialProxyHost = proxyHost
+                val proxyForms = if (proxyHost.isNotBlank() && !proxyHost.equals(identityDomain, true)) {
+                    plan.filter { !it.contains('@') && !it.startsWith("sip:", true) }.map { f -> "sip:$f@$proxyHost" }
+                } else emptyList()
+                val hostFirst = rememberedDialHost(activeAccountKey)
+                dialCandidates = if (hostFirst == "proxy" && proxyForms.isNotEmpty()) {
+                    (proxyForms + plan).distinct()
+                } else {
+                    (plan + proxyForms).distinct()
+                }.take(10)
                 dialIndex = 0
             }
             val attemptRaw = uriNumber.ifBlank { dialCandidates.getOrNull(dialIndex) ?: clean }
@@ -4195,7 +4283,12 @@ object SipEngine {
                 }
             } catch (_: Exception) { null } ?: c.defaultAccount
             val domain = accountForSecond?.params?.identityAddress?.domain.orEmpty()
-            val target = if (clean.startsWith("sip:") || clean.contains("@")) clean else "sip:$clean@$domain"
+            /* ICC-style panels route only number@<proxy host> (see startSipCall): once a normal
+               call has learned that this account needs the proxy host, second calls go there
+               straight away instead of bouncing back to ourselves. */
+            val learnedProxy = if (rememberedDialHost(activeAccountKey) == "proxy") proxyHostOfAccount(activeAccountKey) else ""
+            val hostForSecond = learnedProxy.ifBlank { domain }
+            val target = if (clean.startsWith("sip:") || clean.contains("@")) clean else "sip:$clean@$hostForSecond"
             val address = c.interpretUrl(target) ?: return fail("“$number” is not a valid SIP address.")
             val call = try {
                 val params = c.createCallParams(null)
