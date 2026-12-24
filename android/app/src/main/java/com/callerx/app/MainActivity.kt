@@ -9551,8 +9551,23 @@ private fun LiveCallBubble(
 
     var bubbleW by remember { mutableStateOf(0) }
     var bubbleH by remember { mutableStateOf(0) }
-    var offX by remember { mutableFloatStateOf(initialX) }
-    var offY by remember { mutableFloatStateOf(initialY) }
+    /* Seed a real spot on the very first composition. The old -1 sentinel kept the bubble
+       at alpha 0 until a size-keyed LaunchedEffect ran; when that effect never landed
+       (the reported "back during a call \u2192 home screen, no bubble" case) the bubble stayed
+       invisible forever even though its gate had passed. The effect below still clamps
+       with the measured size, so this estimate only needs to be close. */
+    var offX by remember {
+        mutableFloatStateOf(
+            if (initialX >= 0f) initialX
+            else (screenW - with(density) { 190.dp.toPx() } - margin).coerceAtLeast(margin)
+        )
+    }
+    var offY by remember {
+        mutableFloatStateOf(
+            if (initialY >= 0f) initialY
+            else statusTop + with(density) { 88.dp.toPx() }
+        )
+    }
     var lastDragEndAt by remember { mutableStateOf(0L) }
 
     fun clamped(x: Float, y: Float): Pair<Float, Float> {
@@ -9597,7 +9612,6 @@ private fun LiveCallBubble(
             modifier = Modifier
                 .offset { IntOffset(offX.roundToInt(), offY.roundToInt()) }
                 .onSizeChanged { size -> bubbleW = size.width; bubbleH = size.height }
-                .graphicsLayer { alpha = if (offX >= 0f && offY >= 0f) 1f else 0f }
                 .pointerInput(screenW, screenH, statusTop, navBottom) {
                     detectDragGestures(
                         onDragEnd = {

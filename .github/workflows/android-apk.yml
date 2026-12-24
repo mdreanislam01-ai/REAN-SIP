@@ -144,6 +144,11 @@ jobs:
           body: |
             Installable CallerX Android APK.
 
+            v1.5.115 — the floating call bubble actually appears now:
+            - Fixed the Messenger-style in-call bubble staying invisible after pressing Back during a call: it started at a -1 position with alpha 0 and only became visible if a size-keyed positioning effect ran — on affected devices it never did, so the home screen showed no bubble while the call ran on.
+            - The bubble now seeds a real on-screen position at first composition (right edge below the status bar, or the remembered spot) and is visible immediately; measured-size clamping still applies after layout.
+            - Ships through the automatic in-app updater like every release.
+
             v1.5.114 — clear voice on ICC / BD IPTSP calls:
             - Fixed G.722 being configured at 8000 Hz in the engine config (it is a 16 kHz codec) — a negotiated G.722 stream came out garbled and choppy.
             - The automatic codec watcher no longer degrades the whole call to narrowband because of a bad first few seconds: it waits out the warm-up, needs sustained poor quality before switching, and restores full-bandwidth audio if the network recovers.
