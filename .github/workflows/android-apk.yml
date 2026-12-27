@@ -144,6 +144,23 @@ jobs:
           body: |
             Installable CallerX Android APK.
 
+            v1.5.117 — +88 contacts call on the first try, the balance keeps itself fresh, and
+            calls repeat automatically one after the next:
+            - Saved contacts and numbers written as +880… / 880… / 00880… now lead with the
+              national 0-prefixed form (e.g. 01786721079) — the form the provider routes — so
+              a +88 contact works exactly like a plain 01890047742, with zero manual fixes. The
+              full ladder (national, 880…, +880…, 00880…) still retries automatically, one after
+              another, for every number — more than one attempt, never zero.
+            - Automatic repeated calls ("একের পর এক call"): for ANY number, once every number
+              format, every transport stage and the G.711-only attempt is exhausted, the app
+              keeps dialing one after another automatically — no fixed cap — until the call
+              connects or you stop it with the End button.
+            - The balance keeps showing by itself: the PaceVoice / Royal Green balance page gets
+              a 40 s budget (the portal forces a fresh login every visit — no session history),
+              and the in-app Open Portal dialog keeps polling/auto-logging-in instead of probing
+              only twice. The balance chip is only re-saved when the value actually changes.
+            - Ships through the automatic in-app updater like every release.
+
             v1.5.116 — PaceVoice / Royal Green balance shows automatically:
             - The Royal Green Online provider now pre-fills the real published SIP host
               (sip.pacevoice.com) and the actual PaceVoice balance portal
