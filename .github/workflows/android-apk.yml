@@ -50,12 +50,22 @@ jobs:
           if [ "$result" -ne 0 ]; then
             reason=$(grep -n -E '^e: |FAILED|AssertionError|expected:|Caused by:|junit' test.log | head -n 15 | cut -c1-240)
             while IFS= read -r line; do [ -n "$line" ] && echo "::error::${line}"; done <<< "$reason"
-            # JUnit XML keeps the same message per test, so print it raw if the log had none.
-            if [ -z "$reason" ]; then
-              find android/app/build/test-results -name '*.xml' -exec grep -h -m 5 -E '<failure|<error' {} + | cut -c1-240 | while IFS= read -r line; do
-                echo "::error::${line}"
-              done
-            fi
+            # The assertion message (what actually broke) only lives in the JUnit XML.
+            python3 - <<'PY' || true
+            import glob, re, xml.etree.ElementTree as ET
+            for path in glob.glob("android/app/build/test-results/**/*.xml", recursive=True):
+                try:
+                    root = ET.parse(path).getroot()
+                except Exception:
+                    continue
+                for case in root.iter("testcase"):
+                    for bad in list(case.findall("failure")) + list(case.findall("error")):
+                        text = " ".join(((bad.get("message") or "") + " " + (bad.text or "")).split())
+                        print("::error::%s > %s: %s" % (
+                            case.get("classname", "?").split(".")[-1],
+                            case.get("name", "?"),
+                            text[:1000] or "(no message)"))
+            PY
             exit "$result"
           fi
       - name: Build debug APK
