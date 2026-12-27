@@ -250,7 +250,7 @@ fun SipOnboardingScreen(
                             server = p.host
                             port = p.port
                             portalUrl = SipProviderCatalog.portalFor(p)
-                            if (p.id == "amarip") currency = "৳"
+                            if (p.id == "amarip" || p.id == "royalgreen") currency = "৳"
                             /* a provider that publishes a balance portal starts with it filled in */
                             showBalance = p.portal.isNotBlank()
                             step = "provider"

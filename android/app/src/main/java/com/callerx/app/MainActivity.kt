@@ -14290,9 +14290,12 @@ private fun SipFormScreen(activity: MainActivity, editIndex: Int, onBack: () -> 
                     Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                         OutlinedTextField(domain, {
                             domain = it
-                            if (portalUrl.isBlank() && it.contains("amarip", ignoreCase = true)) {
-                                portalUrl = SipPortalStore.AMARIP_URL
-                                if (currencyHint.isBlank()) currencyHint = "৳"
+                            if (portalUrl.isBlank()) {
+                                val (suggestedUrl, suggestedCur) = SipPortalStore.suggestedPortalAndCurrency(it)
+                                if (suggestedUrl.isNotBlank()) {
+                                    portalUrl = suggestedUrl
+                                    if (currencyHint.isBlank()) currencyHint = suggestedCur
+                                }
                             }
                         }, Modifier.weight(1.6f), label = { Text(lx("SIP Domain / IP *", "SIP ডোমেইন / IP *"), fontSize = 12.sp) }, placeholder = { Text("sip.server.com", fontSize = 13.sp) }, singleLine = true, shape = RoundedCornerShape(14.dp))
                         OutlinedTextField(port, { port = it }, Modifier.weight(0.8f), label = { Text("Port", fontSize = 12.sp) }, singleLine = true, shape = RoundedCornerShape(14.dp))
@@ -14352,6 +14355,15 @@ private fun SipFormScreen(activity: MainActivity, editIndex: Int, onBack: () -> 
                             },
                             leadingIcon = { Icon(Icons.Filled.Language, null, modifier = Modifier.size(14.dp)) },
                             label = { Text("AmarIP (amarip.net)", fontSize = 11.5.sp) }
+                        )
+                        FilterChip(
+                            selected = portalUrl.contains("pacevoice.net", ignoreCase = true),
+                            onClick = {
+                                portalUrl = SipPortalStore.PACEVOICE_URL
+                                if (currencyHint.isBlank()) currencyHint = "৳"
+                            },
+                            leadingIcon = { Icon(Icons.Filled.Language, null, modifier = Modifier.size(14.dp)) },
+                            label = { Text("PaceVoice (pacevoice.net)", fontSize = 11.5.sp) }
                         )
                         if (portalUrl.isNotBlank()) {
                             AssistChip(

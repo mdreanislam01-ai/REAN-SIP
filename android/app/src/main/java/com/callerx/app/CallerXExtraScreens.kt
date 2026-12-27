@@ -1623,11 +1623,21 @@ private fun buildPortalProbeScript(user: String, pass: String, autoLogin: Boolea
                 }
                 if (!hasPwd && window.__cxProbeCount >= 3 && !window.__cxTriedDash) {
                     window.__cxTriedDash = true;
+                    /* v1.5.116 — any server-rendered portal whose dashboard lives on a separate
+                       page (PaceVoice / Royal Green) is navigated to straight away, so the probe
+                       reads the real dashboard instead of a login/error page. SPA-style portals
+                       (AmarIP) keep their hash jump. */
                     var links = Array.prototype.slice.call(document.querySelectorAll('a, button'));
-                    var dash = links.find(function(el) { return /^\s*dashboard\s*$/i.test(el.textContent || ''); });
-                    if (dash) dash.click();
+                    var dash = links.find(function(el) { return /^\s*(dashboard|my\s*account)\s*$/i.test(el.textContent || ''); });
+                    if (dash) { dash.click(); }
                     else if (/amarip\.net/i.test(location.hostname) && location.hash !== '#dashboard' && location.hash !== '#/dashboard') {
                         location.hash = '#dashboard';
+                    } else if (/pacevoice\.net/i.test(location.hostname)) {
+                        var parts = location.pathname.split('/').filter(Boolean);
+                        var last = parts.length ? parts[parts.length - 1] : '';
+                        if (!/^(dashboard|index|login|index\.html|dashboard\.html)$/i.test(last)) {
+                            location.href = '/dashboard/index';
+                        }
                     }
                 }
             } catch(e) {}
