@@ -7855,17 +7855,28 @@ class MainActivity : FragmentActivity() {
         updateDownloading = true
         updateProgress = 0f
         lifecycleScope.launch {
+            var failureReason = ""
             val path = try {
                 withContext(Dispatchers.IO) {
                     try {
                         UpdateChecker.prune(this@MainActivity)
                         val file = UpdateChecker.download(this@MainActivity, info) { p -> updateProgress = p }
                         val problem = UpdateChecker.verify(this@MainActivity, file, info)
-                        if (problem == null) file.absolutePath else ""
-                    } catch (_: Exception) { "" }
+                        if (problem == null) file.absolutePath else { failureReason = problem; "" }
+                    } catch (e: Exception) { failureReason = "download failed: ${e.message ?: e.javaClass.simpleName}"; "" }
                 }
             } finally { AutoUpdate.end() }
             updateDownloading = false
+            /* v1.5.118 — never leave the owner silently on the old version: say WHY the
+               update did not land, and keep the update dialog open so the reason is visible. */
+            if (path.isBlank() && failureReason.isNotBlank()) {
+                updateStatus = ""
+                showUpdateDialog = true
+                errorMessage = "Update v${info.version} could not be downloaded: $failureReason"
+                /* A failed download must not wait out the 10-minute gate: clear the check
+                   timestamp so the very next app open tries again straight away. */
+                try { prefs().edit().remove("update:lastCheck").apply() } catch (_: Exception) { }
+            }
             if (path.isNotBlank()) {
                 updateReadyApk = path
                 updateProgress = 1f
