@@ -136,7 +136,7 @@ class SettingsSearchTest {
     private data class Row(val groupId: String, val titleEn: String, val titleBn: String)
 
     private fun normalize(raw: String): String =
-        raw.lowercase().replace(Regex("[^\\p{L}\\p{N}]+"), " ").trim().replace(Regex("\\s+"), " ")
+        raw.lowercase().replace(Regex("[^\\p{L}\\p{N}\\p{M}]+"), " ").trim().replace(Regex("\\s+"), " ")
 
     /** Same rule as `settingsEntryDescribesRow` in MainActivity.kt. */
     private fun describes(indexTitle: String, rowTitle: String): Boolean {

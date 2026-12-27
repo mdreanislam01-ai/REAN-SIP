@@ -15695,9 +15695,11 @@ internal data class SettingsEntry(
    `null` = no query typed, so nothing is filtered and every other screen keeps its rows. */
 internal val LocalSettingsSearchHits = compositionLocalOf<List<SettingsEntry>?> { null }
 
-/** Lowercase, punctuation-free text so "(ping)", "ping" and "Ping" compare equal. */
+/** Lowercase, punctuation-free text so "(ping)", "ping" and "Ping" compare equal. Bengali vowel
+    signs (\p{M}) are letters for the reader, so they stay part of the word: "আওয়ারে" must not
+    become "আওয়ার", or the "Quiet hours" row would answer a search for a longer Bangla title. */
 internal fun settingsNormalize(raw: String): String =
-    raw.lowercase().replace(Regex("[^\\p{L}\\p{N}]+"), " ").trim().replace(Regex("\\s+"), " ")
+    raw.lowercase().replace(Regex("[^\\p{L}\\p{N}\\p{M}]+"), " ").trim().replace(Regex("\\s+"), " ")
 
 /** True when the row titled [rowTitle] is the row that [entry] describes (English or বাংলা). */
 internal fun settingsEntryDescribesRow(entry: SettingsEntry, rowTitle: String): Boolean {
