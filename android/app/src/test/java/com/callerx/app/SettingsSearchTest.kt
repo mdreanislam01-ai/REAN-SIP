@@ -158,6 +158,10 @@ class SettingsSearchTest {
             Regex("""SettingRow\(\s*(?:Icons\.[\w.]+|[\w.()]+)\s*,\s*(?:Palette\[\d+]|[\w.()]+)\s*,\s*lx\("((?:[^"\\]|\\.)*)"\s*,\s*"((?:[^"\\]|\\.)*)"\)""")
                 .findAll(block)
                 .forEach { m -> out += Row(group, unquote(m.groupValues[1]), unquote(m.groupValues[2])) }
+            /* Rows without an lx() pair ("SIM 1", "SIM 2") are searched by their single title. */
+            Regex("""SettingRow\(\s*(?:Icons\.[\w.]+|[\w.()]+)\s*,\s*(?:Palette\[\d+]|[\w.()]+)\s*,\s*"((?:[^"\\]|\\.)*)"\s*,""")
+                .findAll(block)
+                .forEach { m -> out += Row(group, unquote(m.groupValues[1]), "") }
         }
         /* The "More options" page is one long page built from MoreRow calls in two files. */
         Regex("""MoreRow\(\s*Icons\.[\w.]+\s*,\s*(?:\n\s*)?lx\("((?:[^"\\]|\\.)*)"\s*,\s*"((?:[^"\\]|\\.)*)"\)""")
@@ -220,7 +224,9 @@ class SettingsSearchTest {
                     visible.isNotEmpty()
                 )
                 assertTrue(
-                    "query \"$query\" shows ${visible.size} row(s) in group $groupId but counted ${groupHits.size}",
+                    "query \"$query\": ${visible.size} row(s) vs ${groupHits.size} counted in $groupId; " +
+                        "rows=" + visible.take(8).joinToString { it.titleEn } +
+                        " | hits=" + groupHits.take(8).joinToString { it.titleEn },
                     visible.size <= groupHits.size
                 )
             }
