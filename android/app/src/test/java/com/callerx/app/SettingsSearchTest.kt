@@ -184,7 +184,7 @@ class SettingsSearchTest {
         }
         assertTrue(
             "these rows would vanish from a searched page because no index entry describes them: " +
-                missing.joinToString { "${it.groupId}/${it.titleEn} (${it.titleBn})" },
+                missing.take(12).joinToString { "${it.groupId}/${it.titleEn}" },
             missing.isEmpty()
         )
     }
@@ -198,7 +198,7 @@ class SettingsSearchTest {
         }
         assertTrue(
             "these index entries make a group promise a result that no row shows: " +
-                orphans.joinToString { "${it.groupId}/${it.titleEn}" },
+                orphans.take(12).joinToString { "${it.groupId}/${it.titleEn}" },
             orphans.isEmpty()
         )
     }
