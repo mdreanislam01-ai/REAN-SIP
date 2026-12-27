@@ -39,9 +39,25 @@ jobs:
           node scripts/test-callerx-home.js
       - name: Unit tests
         run: |
-          set -o pipefail
-          gradle --no-daemon :app:testDebugUnitTest --console=plain 2>&1 | tee test.log
-          tail -n 15 test.log
+          # v1.5.119 — a failed test used to be invisible: the step log is only readable from
+          # the run page, so every failure needed a log download. The reason is now printed as
+          # ::error:: annotations (attached to the run) and the full compile/test output tail
+          # stays in the step log.
+          set +e
+          gradle --no-daemon :app:testDebugUnitTest --console=plain > test.log 2>&1
+          result=$?
+          tail -n 25 test.log
+          if [ "$result" -ne 0 ]; then
+            reason=$(grep -n -E '^e: |FAILED|AssertionError|expected:|Caused by:|junit' test.log | head -n 15 | cut -c1-240)
+            while IFS= read -r line; do [ -n "$line" ] && echo "::error::${line}"; done <<< "$reason"
+            # JUnit XML keeps the same message per test, so print it raw if the log had none.
+            if [ -z "$reason" ]; then
+              find android/app/build/test-results -name '*.xml' -exec grep -h -m 5 -E '<failure|<error' {} + | cut -c1-240 | while IFS= read -r line; do
+                echo "::error::${line}"
+              done
+            fi
+            exit "$result"
+          fi
       - name: Build debug APK
         run: |
           set +e
