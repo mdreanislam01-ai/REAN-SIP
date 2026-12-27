@@ -120,9 +120,11 @@ object SipProviderCatalog {
         bd("telebangla", "Tele Bangla (E-Bangla)", "softswitch.telebangla.com", "https://portal.telebangla.com", "09654",
             guess = false, noteEn = "IPTSP 09654 · softswitch confirmed · portal for balance",
             noteBn = "IPTSP ০৯৬৫৪ · সফটসুইচ নিশ্চিত · ব্যালেন্সে পোর্টাল"),
-        bd("royalgreen", "Royal Green Online", "royalgreen.net", "https://royalgreen.net", "09603",
-            noteEn = "IPTSP 09603 · royalgreen.net",
-            noteBn = "IPTSP ০৯৬০৩ · royalgreen.net"),
+        /* Royal Green Limited — published SIP host sip.pacevoice.com (on their own login page)
+           and a server-rendered balance portal at pacevoice.net/dashboard/index. */
+        bd("royalgreen", "Royal Green Online", "sip.pacevoice.com", "https://pacevoice.net/dashboard/index", "09603",
+            guess = false, noteEn = "IPTSP 09603 · sip.pacevoice.com · PaceVoice portal for balance",
+            noteBn = "IPTSP ০৯৬০৩ · sip.pacevoice.com · ব্যালেন্সে PaceVoice পোর্টাল"),
         bd("isn", "ISN (Bangla.net)", "bangla.net", "https://www.bangla.net", "09602",
             noteEn = "IPTSP 09602 · bangla.net",
             noteBn = "IPTSP ০৯৬০২ · bangla.net"),

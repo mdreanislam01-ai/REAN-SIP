@@ -1195,6 +1195,7 @@ fun formatBalanceAge(updatedAt: Long): String {
 
 object SipPortalStore {
     const val AMARIP_URL = "https://amarip.net/"
+    const val PACEVOICE_URL = "https://pacevoice.net/dashboard/index"
     var version by mutableStateOf(0)
     val liveStatus = mutableStateMapOf<String, String>()
     @Volatile var activeWebAccountKey: String = ""
@@ -1202,8 +1203,20 @@ object SipPortalStore {
     fun accountKey(user: String, domain: String): String =
         "${user.trim()}@${domain.trim().lowercase(Locale.US)}"
 
-    fun defaultPortalSuggestion(domain: String): String =
-        if (domain.contains("amarip", ignoreCase = true)) AMARIP_URL else ""
+    fun defaultPortalSuggestion(domain: String): String = when {
+        domain.contains("amarip", ignoreCase = true) -> AMARIP_URL
+        /* PaceVoice (Royal Green Limited, IPTSP 09603) — server-rendered portal, so the exact
+           dashboard URL the company publishes is the one CallerX should load. */
+        domain.contains("pacevoice", ignoreCase = true) || domain.contains("royalgreen", ignoreCase = true) -> PACEVOICE_URL
+        else -> ""
+    }
+
+    /** Portal URL + currency hint for a SIP domain, empty when the domain has no known portal. */
+    fun suggestedPortalAndCurrency(domain: String): Pair<String, String> {
+        val url = defaultPortalSuggestion(domain)
+        if (url.isBlank()) return "" to ""
+        return url to "৳"
+    }
 
     fun getConfig(context: Context, accountKey: String): SipPortalConfig {
         if (accountKey.isBlank()) return SipPortalConfig()
@@ -1211,8 +1224,8 @@ object SipPortalStore {
             .getString("portal:cfg:$accountKey", "") ?: ""
         if (raw.isBlank()) {
             val dom = accountKey.substringAfter("@", "")
-            val suggested = defaultPortalSuggestion(dom)
-            return if (suggested.isNotBlank()) SipPortalConfig(portalUrl = suggested) else SipPortalConfig()
+            val (suggestedUrl, suggestedCur) = suggestedPortalAndCurrency(dom)
+            return if (suggestedUrl.isNotBlank()) SipPortalConfig(portalUrl = suggestedUrl, currencyHint = suggestedCur) else SipPortalConfig()
         }
         return try {
             val o = JSONObject(raw)

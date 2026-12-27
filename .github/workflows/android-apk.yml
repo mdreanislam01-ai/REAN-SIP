@@ -144,6 +144,17 @@ jobs:
           body: |
             Installable CallerX Android APK.
 
+            v1.5.116 — PaceVoice / Royal Green balance shows automatically:
+            - The Royal Green Online provider now pre-fills the real published SIP host
+              (sip.pacevoice.com) and the actual PaceVoice balance portal
+              (pacevoice.net/dashboard/index) instead of the old royalgreen.net guess, in the
+              setup wizard, the account dialog and the provider catalogue.
+            - The app now suggests the PaceVoice balance portal automatically for that domain,
+              with a one-tap "PaceVoice (pacevoice.net)" chip in the SIP account dialog and ৳ currency.
+            - The in-app balance probe now navigates to the PaceVoice dashboard after login, so
+              the balance chip fills in by itself at startup, on account switch and every 2 minutes.
+            - Ships through the automatic in-app updater like every release.
+
             v1.5.115 — the floating call bubble actually appears now:
             - Fixed the Messenger-style in-call bubble staying invisible after pressing Back during a call: it started at a -1 position with alpha 0 and only became visible if a size-keyed positioning effect ran — on affected devices it never did, so the home screen showed no bubble while the call ran on.
             - The bubble now seeds a real on-screen position at first composition (right edge below the status bar, or the remembered spot) and is visible immediately; measured-size clamping still applies after layout.
