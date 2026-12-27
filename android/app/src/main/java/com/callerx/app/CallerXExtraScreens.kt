@@ -1752,7 +1752,11 @@ fun SipBalanceBackgroundWorker(
                     completeWith(null, lx("Timed out reading balance · open portal once to sign in", "সময় শেষ · একবার পোর্টাল খুলে লগইন করুন"))
                 }
             }
-            mainHandler.postDelayed(timeoutRunnable, 20_000L)
+            /* v1.5.117 — the PaceVoice / Royal Green portal is server-rendered and forces a fresh
+               login on every visit (no session history), so the fetch is given a bigger budget
+               before it is declared a timeout; amarip-style portals keep the 20 s budget. */
+            val fetchTimeoutMs = if (portalUrl.contains("pacevoice.net", ignoreCase = true)) 40_000L else 20_000L
+            mainHandler.postDelayed(timeoutRunnable, fetchTimeoutMs)
             onDispose {
                 finished = true
                 mainHandler.removeCallbacksAndMessages(null)
@@ -1888,8 +1892,22 @@ fun SipPortalWebDialog(
     val mainHandler = remember { Handler(Looper.getMainLooper()) }
     var webViewRef by remember { mutableStateOf<WebView?>(null) }
     var loading by remember { mutableStateOf(true) }
+    /* v1.5.117 — generation counter that cancels stale probes when a newer page finishes. */
+    val pollGen = remember(accountKey) { java.util.concurrent.atomic.AtomicInteger(0) }
     val balVer = SipPortalStore.version
     val balInfo = remember(accountKey, balVer) { SipPortalStore.getBalance(context, accountKey) }
+
+    /* v1.5.117 — pacevoice.net forces a fresh login on every visit (no portal history), so the
+       dialog keeps polling the login page like the background worker does, instead of only
+       probing twice. Other portals keep the original two-shot probe. */
+    fun schedulePortalProbe(view: WebView?, generation: Int, step: Int = 0) {
+        if (generation != pollGen.get()) return
+        if (step >= 30) return                                    // ~30 s of polling, like the background worker
+        try {
+            view?.evaluateJavascript(buildPortalProbeScript(effectiveUser, effectivePass, step == 0), null)
+        } catch (_: Throwable) { }
+        mainHandler.postDelayed({ schedulePortalProbe(view, generation, step + 1) }, 1150L)
+    }
 
     Dialog(
         onDismissRequest = onDismiss,
@@ -1954,33 +1972,32 @@ fun SipPortalWebDialog(
                                 settings.mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
 
                                 val bridge = object {
+                                    /* v1.5.117 — don't re-save a balance that is already known: the
+                                       dialog polls every ~1.15 s and saving the same value each
+                                       time would recompose the screen forever. */
+                                    fun saveOnlyIfChanged(parsed: String) {
+                                        val prev = SipPortalStore.getBalance(context, accountKey)
+                                        if (prev.balanceText == parsed && System.currentTimeMillis() - prev.updatedAt < 60_000L) return
+                                        mainHandler.post {
+                                            SipPortalStore.saveBalance(
+                                                context,
+                                                accountKey,
+                                                SipBalanceInfo(balanceText = parsed, updatedAt = System.currentTimeMillis(), status = "ok")
+                                            )
+                                        }
+                                    }
+
                                     @JavascriptInterface
                                     fun onJsonPayload(json: String) {
                                         val parsed = extractBalanceFromJson(json, config.currencyHint)
-                                        if (!parsed.isNullOrBlank()) {
-                                            mainHandler.post {
-                                                SipPortalStore.saveBalance(
-                                                    context,
-                                                    accountKey,
-                                                    SipBalanceInfo(balanceText = parsed, updatedAt = System.currentTimeMillis(), status = "ok")
-                                                )
-                                            }
-                                        }
+                                        if (!parsed.isNullOrBlank()) saveOnlyIfChanged(parsed)
                                     }
 
                                     @JavascriptInterface
                                     fun onTextSnapshot(text: String, hasPasswordInput: Boolean) {
                                         if (!hasPasswordInput) {
                                             val parsed = extractBalanceFromText(text, config.currencyHint)
-                                            if (!parsed.isNullOrBlank()) {
-                                                mainHandler.post {
-                                                    SipPortalStore.saveBalance(
-                                                        context,
-                                                        accountKey,
-                                                        SipBalanceInfo(balanceText = parsed, updatedAt = System.currentTimeMillis(), status = "ok")
-                                                    )
-                                                }
-                                            }
+                                            if (!parsed.isNullOrBlank()) saveOnlyIfChanged(parsed)
                                         }
                                     }
                                 }
@@ -1993,12 +2010,18 @@ fun SipPortalWebDialog(
                                     }
                                     override fun onPageFinished(view: WebView?, url: String?) {
                                         loading = false
-                                        mainHandler.postDelayed({
-                                            try { view?.evaluateJavascript(buildPortalProbeScript(effectiveUser, effectivePass, true), null) } catch (_: Throwable) { }
-                                        }, 650L)
-                                        mainHandler.postDelayed({
-                                            try { view?.evaluateJavascript(buildPortalProbeScript(effectiveUser, effectivePass, false), null) } catch (_: Throwable) { }
-                                        }, 2200L)
+                                        val host = url?.let { try { java.net.URI(it).host ?: "" } catch (_: Exception) { "" } }.orEmpty()
+                                        if (host.contains("pacevoice.net", ignoreCase = true)) {
+                                            val generation = pollGen.incrementAndGet()
+                                            mainHandler.postDelayed({ schedulePortalProbe(view, generation, 0) }, 650L)
+                                        } else {
+                                            mainHandler.postDelayed({
+                                                try { view?.evaluateJavascript(buildPortalProbeScript(effectiveUser, effectivePass, true), null) } catch (_: Throwable) { }
+                                            }, 650L)
+                                            mainHandler.postDelayed({
+                                                try { view?.evaluateJavascript(buildPortalProbeScript(effectiveUser, effectivePass, false), null) } catch (_: Throwable) { }
+                                            }, 2200L)
+                                        }
                                     }
                                 }
                                 val startLoad = {

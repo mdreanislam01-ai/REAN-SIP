@@ -853,6 +853,12 @@ object SipEngine {
     private var dialRescueStages: List<String> = listOf("tcp", "tls", "tcp+g711")
     private var dialTransportStage = 0
     private var dialRescuedTransport = ""
+    /* v1.5.117 — automatic repeated dialing (একের পর এক call): for ANY number, once every
+       number format, every transport rescue stage and the G.711-only attempt are exhausted,
+       the app keeps dialing one after the next automatically — no fixed cap — until the call
+       connects or the user stops the call (End / Decline). */
+    private var dialLoopActive = false
+    private var dialLoopGen = 0
     private var dialWatchdog: Runnable? = null
     /* v1.6.0 — one "this call went to your own number" notice per dial. */
     private var selfBounceNoticed = false
@@ -1643,7 +1649,32 @@ object SipEngine {
                                         } catch (_: Throwable) { }
                                         applyDialCodecProfile(false)
                                         dialMediaCompat = false
-                                        if (a != null) a.errorMessage = outgoingDialHelp(dialOriginalNumber, why)
+                                        if (dialLoopActive && !sipCallIncoming) {
+                                            /* v1.5.117 — no fixed cap: keep dialing one after the
+                                               next automatically until the call connects or the
+                                               user stops the call (End / Decline). */
+                                            try {
+                                                SipLogBuffer.append("WARN", "dial", "no number format or transport left for “$dialOriginalNumber” → retrying automatically (একের পর এক call)")
+                                            } catch (_: Throwable) { }
+                                            try {
+                                                val ctx = appContext
+                                                if (ctx != null) mainHandler.post {
+                                                    try { android.widget.Toast.makeText(ctx, lx("Retrying automatically — the provider is not letting this call through…", "স্বয়ংক্রিয়ভাবে আবার চেষ্টা করা হচ্ছে — প্রোভাইডারটি কলটি যেতে দিচ্ছে না…"), android.widget.Toast.LENGTH_LONG).show() } catch (_: Throwable) { }
+                                                }
+                                            } catch (_: Throwable) { }
+                                            /* Mark this call as the one meant to be replaced: its
+                                               late teardown must not reset the fresh call. */
+                                            dialRetryFrom = call
+                                            sipCallLogged = true
+                                            val stale = activeSipLogTs
+                                            activeSipLogTs = 0L
+                                            appContext?.let { removeSipLogRow(it, stale) }
+                                            /* Don't flash the dead “call failed” screen — a fresh dial is coming. */
+                                            a?.errorMessage = ""
+                                            scheduleDialLoopRetry(call, 2_000L)
+                                        } else {
+                                            if (a != null) a.errorMessage = outgoingDialHelp(dialOriginalNumber, why)
+                                        }
                                     }
                                 }
                                 /* Logged from the engine, not from the Activity: on MIUI/HyperOS the
@@ -1743,6 +1774,14 @@ object SipEngine {
                                 stopCodecWatch()
                                 scheduleReleaseCallLocks()
                                 releaseAudioFocus()
+                                /* v1.5.117 — a clean End/Released (remote hung up, or a successful
+                                   call) is the end of the dial: disarm the automatic retry loop.
+                                   Only for outgoing calls — an incoming leg ending must not
+                                   kill an active outgoing loop — and Error-with-loop is
+                                   handled by the give-up branch above. */
+                                if (!sipCallIncoming && state != Call.State.Error && retryDialUri == null && pendingRetryStage == null) {
+                                    dialLoopActive = false
+                                }
                                 /* Start the next attempt once this one is fully torn down. */
                                 if (pendingRetryStage != null) {
                                     val stage = pendingRetryStage
@@ -3614,6 +3653,27 @@ object SipEngine {
         val out = mutableListOf<String>()
         fun push(v: String) { val x = v.trim(); if (x.isNotBlank() && !out.contains(x)) out.add(x) }
 
+        /* v1.5.117 — Bangladesh country-code numbers (+880…, 880…, 00880…).
+           A saved contact written as +8801786721079 used to be tried first and the provider
+           answered "number is wrong", while the same number typed as 01890047742 went through.
+           The national 0-prefixed form is what routes, so it is tried first — a saved contact
+           with a +88 prefix now works by itself, with zero manual fixes. Every other legal form
+           (national, 880…, +880…, 00880…) stays behind it as the automatic retry ladder, and the
+           as-typed form is always kept as one of them so nothing is ever lost. */
+        val intlDigits = digits.removePrefix("00")
+        if (intlDigits.startsWith("880") && intlDigits.length in 12..14) {
+            val national = intlDigits.substring(3).removePrefix("0")
+            if (national.length in 6..12 && national.all { it.isDigit() }) {
+                push("0" + national)                 // 0178... : the form the provider routes
+                push(national)                        // bare national: 178...
+                push("880" + national)                // international, no '+'
+                if (typed.startsWith("+")) push(typed)            // as typed (with '+')
+                else push("+880" + national)                      // +880178...
+                push("00" + intlDigits)               // 00... : 00-prefix fallback
+                if (out.size > 1) return out.take(5)
+            }
+        }
+
         /* 1 — exactly what was dialled. Nothing else is ever tried before this. */
         push(typed)
 
@@ -3819,7 +3879,23 @@ object SipEngine {
                         }, 400L)
                         return
                     }
-                    val stage = nextTransportStage() ?: return
+                    val stage = nextTransportStage()
+                    if (stage == null) {
+                        /* v1.5.117 — no number format or transport stage left: keep dialing one
+                           after the next automatically, until the call connects or the user stops. */
+                        if (dialLoopActive) {
+                            try {
+                                SipLogBuffer.append("WARN", "dial", "no SIP reply to the INVITE to ${dialUsedUri} for 18 s and no format or transport left → retrying automatically (একের পর এক call)")
+                            } catch (_: Throwable) { }
+                            dialRetryFrom = call
+                            sipCallLogged = true
+                            val stale = activeSipLogTs
+                            activeSipLogTs = 0L
+                            appContext?.let { removeSipLogRow(it, stale) }
+                            scheduleDialLoopRetry(call, 2_000L)
+                        }
+                        return
+                    }
                     try {
                         SipLogBuffer.append("WARN", "dial", "no SIP reply to the INVITE to ${dialUsedUri} for 18 s → trying $stage")
                     } catch (_: Throwable) { }
@@ -3840,6 +3916,32 @@ object SipEngine {
     private fun disarmDialWatchdog() {
         try { dialWatchdog?.let { mainHandler.removeCallbacks(it) } } catch (_: Exception) { }
         dialWatchdog = null
+    }
+
+    /** v1.5.117 — stop the automatic retry loop (user pressed End / Decline, or a new dial superseded it). */
+    private fun cancelDialLoop() {
+        dialLoopActive = false
+        dialLoopGen += 1
+    }
+
+    /**
+     * v1.5.117 — schedules the next full-cycle retry of the current dial (every number format,
+     * every transport rescue stage, the G.711-only attempt — one after the next, automatically,
+     * with no fixed cap). Stale timers die on the generation check.
+     */
+    private fun scheduleDialLoopRetry(call: Call?, delayMs: Long) {
+        if (!dialLoopActive) return
+        val gen = dialLoopGen
+        val number = dialOriginalNumber
+        val name = dialName
+        val account = dialAccountIndex
+        val video = dialVideo
+        if (number.isBlank()) return
+        mainHandler.postDelayed({
+            if (!dialLoopActive || gen != dialLoopGen) return@postDelayed
+            try { call?.terminate() } catch (_: Throwable) { }
+            try { startSipCall(number, name, account, video) } catch (_: Throwable) { }
+        }, delayMs)
     }
 
     /**
@@ -4061,7 +4163,12 @@ object SipEngine {
             val account = chosen ?: c.defaultAccount
             /* A fresh call builds the dial plan; a retry passes the next format in uriNumber. */
             if (uriNumber.isBlank()) {
-                dialRetryFrom = null
+                dialLoopGen += 1              /* invalidate stale scheduled loop retries */
+                dialLoopActive = true
+                /* NOTE (v1.5.117): do NOT clear dialRetryFrom here. A scheduled loop redial
+                   leaves an old, already-torn-down call as dialRetryFrom; the fresh dial
+                   must NOT reset that guard, otherwise the old call's late End/Released
+                   event would tear this fresh call's mirror down. */
                 dialCompatTried = false
                 dialTransportStage = 0
                 dialRescuedTransport = ""
@@ -4440,6 +4547,7 @@ object SipEngine {
     }
 
     fun endCall() {
+        cancelDialLoop()
         stopIncomingVibration()
         acquireCallLocks()
         terminateLiveCallsPass()
@@ -4455,6 +4563,7 @@ object SipEngine {
        an attended transfer must never kill the first conversation. Returns true when a
        held call was resumed (the call screen stays up). */
     fun endForegroundCall(preferIncoming: Boolean = false): Boolean {
+        cancelDialLoop()
         val c = core ?: return false
         return try {
             fun liveState(s: Call.State) = s != Call.State.End && s != Call.State.Error && s != Call.State.Released
