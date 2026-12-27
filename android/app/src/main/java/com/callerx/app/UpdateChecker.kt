@@ -442,7 +442,14 @@ object AutoUpdate {
                     }
                     val file = UpdateChecker.download(c, info) { }
                     val problem = UpdateChecker.verify(c, file, info)
-                    if (problem != null) { UpdateChecker.lastError = problem; return@Thread }
+                    if (problem != null) {
+                        UpdateChecker.lastError = problem
+                        /* v1.5.118 — the app must tell the owner why the update did not land:
+                           silently sitting on the old version is how an auto-updater reads as
+                           "broken". A short notification with the reason is the honest signal. */
+                        notifyFailure(c, info, problem)
+                        return@Thread
+                    }
                     rememberReady(c, file, info.version)
                     try { UpdateChecker.prune(c) } catch (_: Throwable) { }
                     prefs.edit().putLong("update:lastBgCheck", System.currentTimeMillis()).apply()
@@ -493,6 +500,36 @@ object AutoUpdate {
             }
             return ok
         } catch (_: Throwable) { return false }
+    }
+
+    /** Posts a short, honest “update did not land” notification with the reason. */
+    private fun notifyFailure(c: Context, info: UpdateInfo, reason: String) {
+        try {
+            if (Build.VERSION.SDK_INT >= 33 &&
+                c.checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) return
+            val nm = c.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && nm.getNotificationChannel("callerx_update") == null) {
+                nm.createNotificationChannel(NotificationChannel("callerx_update", "App updates", NotificationManager.IMPORTANCE_HIGH))
+            }
+            val open = Intent(c, MainActivity::class.java)
+                .addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP)
+            val pi = PendingIntent.getActivity(
+                c, 7300, open,
+                PendingIntent.FLAG_UPDATE_CURRENT or (if (Build.VERSION.SDK_INT >= 31) PendingIntent.FLAG_IMMUTABLE else 0)
+            )
+            val notif = androidx.core.app.NotificationCompat.Builder(c, "callerx_update")
+                .setSmallIcon(android.R.drawable.stat_sys_download_done)
+                .setContentTitle("CallerX v${info.version} update could not be downloaded")
+                .setContentText("${reason.take(160)}")
+                .setStyle(androidx.core.app.NotificationCompat.BigTextStyle().bigText(
+                    "CallerX v${info.version} is available but the download/verify did not finish: ${reason.take(400)}. Open CallerX and tap Updates to retry. Your SIP accounts, recordings and settings are untouched."
+                ))
+                .setPriority(androidx.core.app.NotificationCompat.PRIORITY_DEFAULT)
+                .setAutoCancel(true)
+                .setContentIntent(pi)
+                .build()
+            nm.notify(7300, notif)
+        } catch (_: Throwable) { }
     }
 
     private fun notifyReady(c: Context, info: UpdateInfo) {
