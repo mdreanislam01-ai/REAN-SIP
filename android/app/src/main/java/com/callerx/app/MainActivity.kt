@@ -15330,6 +15330,15 @@ private fun SettingsScreen(
                     "appearance" to Palette[4], "more" to Palette[6], "backup" to Palette[0], "dialer" to Palette[1], "updates" to Palette[8]
                 )
                 sections.forEach { (secTitle, ids) ->
+                    /* v1.5.119 — with a query typed, groups whose rows all miss are dropped
+                       instead of printed as "No matching option" cards; a section title only
+                       stays when it still has a group under it. */
+                    val shownGroups = ids.mapNotNull { groupMap[it] }.filter { g ->
+                        settingsQuery.isBlank() || matchSettingsEntries(
+                            SettingsIndex.filter { it.groupId == g.id }, settingsQuery
+                        ).isNotEmpty()
+                    }
+                    if (shownGroups.isEmpty()) return@forEach
                     SectionTitle(secTitle)
                     Card(
                         shape = RoundedCornerShape(20.dp),
@@ -15337,7 +15346,7 @@ private fun SettingsScreen(
                         modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp)
                     ) {
                         Column(Modifier.fillMaxWidth()) {
-                            ids.mapNotNull { groupMap[it] }.forEachIndexed { idx, g ->
+                            shownGroups.forEachIndexed { idx, g ->
                                 /* With a query typed, each group shows how many of its rows match and
                                    opens with only those rows visible. */
                                 val groupHits = if (settingsQuery.isBlank()) -1 else matchSettingsEntries(
@@ -15351,7 +15360,7 @@ private fun SettingsScreen(
                                         else "$groupHits " + lx("matching option(s)", "টি অপশন মিলেছে")
                                     } else groupSubtitle(g.id),
                                     tint = groupTints[g.id] ?: MaterialTheme.colorScheme.primary,
-                                    showDivider = idx != ids.lastIndex,
+                                    showDivider = idx != shownGroups.lastIndex,
                                     highlight = groupHits > 0,
                                     onClick = { openGroupId = g.id }
                                 )
@@ -15373,7 +15382,37 @@ private fun SettingsScreen(
                     onClear = { settingsQuery = "" },
                     onBackToGroups = { openGroupId = null }
                 )
-            } else when (openGroup.id) {
+            } else CompositionLocalProvider(
+                /* v1.5.119 — the rows of this page get the entries that matched inside this
+                   group; every row that is not one of them hides itself. */
+                LocalSettingsSearchHits provides if (settingsQuery.isBlank()) null
+                else matchSettingsEntries(SettingsIndex.filter { it.groupId == openGroup.id }, settingsQuery)
+            ) {
+                /* v1.5.119 — the search box lives on the first page, so a filtered group page used
+                   to hide the fact that a query was still active. This chip says which query is
+                   filtering the page and clears it in one tap. */
+                if (settingsQuery.isNotBlank()) {
+                    Surface(
+                        onClick = { settingsQuery = "" },
+                        shape = RoundedCornerShape(50),
+                        color = MaterialTheme.colorScheme.primary.copy(alpha = 0.12f),
+                        modifier = Modifier.padding(start = 16.dp, top = 10.dp, end = 16.dp)
+                    ) {
+                        Row(
+                            Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(Icons.Filled.Search, null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(14.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text(
+                                "\"$settingsQuery\" · " + lx("clear search", "সার্চ মুছুন"),
+                                fontSize = 12.sp,
+                                color = MaterialTheme.colorScheme.primary
+                            )
+                        }
+                    }
+                }
+                when (openGroup.id) {
 
                 /* ---------- SIP account & PBX ---------- */
                 "sip" -> if (!rowVisible("sip")) { } else {
@@ -15627,6 +15666,7 @@ private fun SettingsScreen(
                 }
 
                 else -> { }
+                }
             }
         }
     }
@@ -15646,6 +15686,27 @@ internal data class SettingsEntry(
     val keys: String = ""
 ) {
     fun haystack(): String = (titleEn + " " + titleBn + " " + keys).lowercase()
+}
+
+/* v1.5.119 — settings audit, part 1: the search used to stop at the group level. Opening a
+   group while a query was typed listed every row of that page (the group header said
+   "3 matching option(s)" but the page showed 25 rows). Every row now checks itself against the
+   matched entries of its own group, so a searched page shows only what the query found.
+   `null` = no query typed, so nothing is filtered and every other screen keeps its rows. */
+internal val LocalSettingsSearchHits = compositionLocalOf<List<SettingsEntry>?> { null }
+
+/** Lowercase, punctuation-free text so "(ping)", "ping" and "Ping" compare equal. */
+internal fun settingsNormalize(raw: String): String =
+    raw.lowercase().replace(Regex("[^\\p{L}\\p{N}]+"), " ").trim().replace(Regex("\\s+"), " ")
+
+/** True when the row titled [rowTitle] is the row that [entry] describes (English or বাংলা). */
+internal fun settingsEntryDescribesRow(entry: SettingsEntry, rowTitle: String): Boolean {
+    val row = settingsNormalize(rowTitle)
+    if (row.isBlank()) return false
+    return listOf(entry.titleEn, entry.titleBn).any { candidate ->
+        val e = settingsNormalize(candidate)
+        e.isNotBlank() && (e == row || e.startsWith("$row ") || row.startsWith("$e "))
+    }
 }
 
 internal val SettingsIndex: List<SettingsEntry> = listOf(
@@ -15669,9 +15730,9 @@ internal val SettingsIndex: List<SettingsEntry> = listOf(
     SettingsEntry("calls", "SIM 2", "", "sim card slot two show hide dual"),
     SettingsEntry("calls", "Speed dial", "স্পিড ডায়াল", "speed dial quick key hold 1-9 favourite"),
     SettingsEntry("calls", "Voicemail number", "ভয়েসমেইল নম্বর", "voicemail inbox missed message number"),
-    SettingsEntry("calls", "Call voicemail over SIP", "SIP দিয়ে ভয়েসমেইল", "voicemail sip line sim"),
+    SettingsEntry("calls", "Call voicemail over SIP", "SIP দিয়ে ভয়েসমেইল কল", "voicemail sip line sim"),
     SettingsEntry("calls", "Call waiting", "কল ওয়েটিং", "waiting second call busy hold"),
-    SettingsEntry("calls", "Time format in call history", "কল ইতিহাসে সময়ের ফরম্যাট", "time clock 24 hour am pm format"),
+    SettingsEntry("calls", "Time format in call history", "কল ইতিহাসে সময়ের ফরম্যাট", "time clock 24 hour am pm format"),
     /* ---- Audio & codec ---- */
     SettingsEntry("audio", "Voice clarity & noise control", "ভয়েস ক্লিয়ারিটি", "noise echo cancel clarity voice quality"),
     SettingsEntry("audio", "Ringtone", "রিংটোন", "ring ringtone sound tone music"),
@@ -15688,30 +15749,33 @@ internal val SettingsIndex: List<SettingsEntry> = listOf(
     SettingsEntry("audio", "Audio diagnostics", "অডিও ডায়াগনস্টিকস", "diagnostics speaker usb bluetooth device debug"),
     SettingsEntry("audio", "Move audio to a new headset automatically", "নতুন হেডসেটে অডিও", "headset plug usb bluetooth audio route switch auto"),
     /* ---- Security & privacy ---- */
-    SettingsEntry("security", "Encrypted SIP transport (TLS)", "এনক্রিপ্টেড SIP (TLS)", "tls ssl 5061 secure encryption transport"),
+    SettingsEntry("security", "Encrypted SIP transport (TLS)", "এনক্রিপ্টেড SIP ট্রান্সপোর্ট (TLS)", "tls ssl 5061 secure encryption transport"),
     SettingsEntry("security", "Encrypt call audio (SRTP)", "কল অডিও এনক্রিপশন", "srtp encryption media secure rtp"),
     SettingsEntry("security", "Blocked numbers", "ব্লকড নম্বর", "block blacklist spam"),
-    SettingsEntry("security", "Block before ringing", "রিং হওয়ার আগেই ব্লক", "screening role screen before ring spam"),
+    SettingsEntry("security", "Block before ringing", "রিং হওয়ার আগেই ব্লক", "screening role screen before ring spam"),
     SettingsEntry("security", "Block unknown callers", "অজানা কলার ব্লক", "unknown caller block strangers"),
     SettingsEntry("security", "Export blocked list", "ব্লক তালিকা এক্সপোর্ট", "export share text file block"),
     SettingsEntry("security", "Import blocked list", "ব্লক তালিকা ইম্পোর্ট", "import wildcard block file"),
     /* ---- Missed calls & voicemail ---- */
     SettingsEntry("missed", "Auto-SMS on missed call", "মিসড কলে অটো-SMS", "auto sms missed call reply message"),
-    SettingsEntry("missed", "Auto-reply text", "অটো-রিপ্লাই বার্তা", "reply text template message"),
+    SettingsEntry("missed", "Auto-reply message", "অটো-রিপ্লাই বার্তা", "reply text template message"),
     SettingsEntry("missed", "Voicemail", "ভয়েসমেইল", "voicemail number message"),
     /* ---- Recording & quality ---- */
     SettingsEntry("recordings", "Auto call recording", "অটো কল রেকর্ডিং", "record recording auto voice"),
-    SettingsEntry("recordings", "Saved recordings", "সংরক্ষিত রেকর্ডিং", "recording files listen delete storage"),
-    SettingsEntry("recordings", "Call quality report", "কল মান রিপোর্ট", "quality mos report audio score"),
+    SettingsEntry("recordings", "Call recordings", "কল রেকর্ডিং", "recording files listen delete storage"),
+    SettingsEntry("recordings", "Call quality report", "কল কোয়ালিটি রিপোর্ট", "quality mos report audio score"),
     /* ---- Backup & restore ---- */
     SettingsEntry("backup", "Profile", "প্রোফাইল", "profile name photo avatar about"),
-    SettingsEntry("backup", "Auto backup folder", "অটো ব্যাকআপ ফোল্ডার", "backup folder cloud sync google drive"),
+    SettingsEntry("backup", "Automatic backup folder", "অটো ব্যাকআপ ও ক্লাউড ফোল্ডার", "backup folder cloud sync google drive"),
+    SettingsEntry("backup", "Auto-sync notes & recordings", "নোট ও রেকর্ডিং অটো-সিঙ্ক", "sync auto upload notes recordings cloud"),
+    SettingsEntry("backup", "Sync notes & recordings now", "নোট ও রেকর্ডিং এখনই সিঙ্ক করুন", "sync now upload notes recordings cloud"),
     SettingsEntry("backup", "Backup password", "ব্যাকআপ পাসওয়ার্ড", "password encrypt backup"),
-    SettingsEntry("backup", "Restore parts", "রিস্টোর অংশ", "restore parts choose sip contacts settings"),
-    SettingsEntry("backup", "Save backup now", "এখনই ব্যাকআপ", "save export json backup now"),
-    SettingsEntry("backup", "Restore backup", "ব্যাকআপ রিস্টোর", "restore import json"),
+    SettingsEntry("backup", "Backup to phone storage", "ফোন স্টোরেজে ব্যাকআপ", "phone storage download local json file backup"),
+    SettingsEntry("backup", "Restore parts", "আংশিক ব্যাকআপ রিস্টোর", "restore parts choose sip contacts settings"),
+    SettingsEntry("backup", "Save a backup now", "এখনই ব্যাকআপ", "save export json backup now"),
+    SettingsEntry("backup", "Restore from newest backup", "নতুন ব্যাকআপ থেকে রিস্টোর", "restore import json"),
     /* ---- Appearance ---- */
-    SettingsEntry("appearance", "Theme colour", "থিম রঙ", "theme color colour accent palette white"),
+    SettingsEntry("appearance", "Theme color", "থিম রঙ", "theme color colour accent palette white"),
     SettingsEntry("appearance", "Dark mode", "ডার্ক মোড", "dark light mode night theme"),
     SettingsEntry("appearance", "AMOLED black", "AMOLED কালো", "amoled black oled battery"),
     SettingsEntry("appearance", "Text size", "লেখার আকার", "font text size scale zoom"),
@@ -15734,7 +15798,7 @@ internal val SettingsIndex: List<SettingsEntry> = listOf(
     SettingsEntry("more", "Block private / hidden numbers", "প্রাইভেট / হিডেন নম্বর ব্লক", "private hidden unknown number block"),
     SettingsEntry("more", "App lock timeout", "অ্যাপ লক টাইমআউট", "app lock timeout pin delay background"),
     SettingsEntry("more", "Screenshot protection", "স্ক্রিনশট প্রোটেকশন", "screenshot secure flag privacy recents"),
-    SettingsEntry("more", "Auto-delete old data", "পুরনো ডেটা অটো-ডিলিট", "auto delete cleanup old recordings history storage"),
+    SettingsEntry("more", "Auto-delete old recordings & SIP history", "পুরনো রেকর্ডিং ও SIP হিস্টোরি অটো-ডিলিট", "auto delete cleanup old recordings history storage"),
     SettingsEntry("more", "Export call log (CSV)", "কল লগ এক্সপোর্ট (CSV)", "export call log csv share spreadsheet file"),
     SettingsEntry("more", "App font", "অ্যাপের ফন্ট", "font typeface serif monospace handwriting text style"),
     SettingsEntry("more", "Contact avatar shape", "কন্ট্যাক্ট অ্যাভাটারের আকার", "avatar contact photo shape circle square rounded"),
@@ -15754,17 +15818,18 @@ internal val SettingsIndex: List<SettingsEntry> = listOf(
     SettingsEntry("more", "Last dialed preview on keypad", "কীপ্যাডে শেষ ডায়াল করা নম্বর", "last dialed recent preview keypad dialer chip history"),
     /* ---- App lock & call alerts ---- */
     SettingsEntry("lock", "App lock PIN", "অ্যাপ লক পিন", "pin lock password privacy"),
-    SettingsEntry("lock", "Fingerprint unlock", "ফিঙ্গারপ্রিন্ট", "biometric fingerprint face unlock"),
-    SettingsEntry("lock", "Skip PIN during calls", "কলে পিন ছাড়া", "skip pin call lock"),
-    SettingsEntry("lock", "Calls over lock screen", "লক স্ক্রিনে কল", "lock screen show call over"),
+    SettingsEntry("lock", "Biometric / Fingerprint unlock", "ফিঙ্গারপ্রিন্ট", "biometric fingerprint face unlock"),
+    SettingsEntry("lock", "Skip app PIN during calls", "কলের সময় পিন এড়ান", "skip pin call lock"),
+    SettingsEntry("lock", "Show calls over lock screen", "লক স্ক্রিনে কল", "lock screen show call over"),
     SettingsEntry("lock", "Full-screen call alerts", "ফুল স্ক্রিন কল অ্যালার্ট", "full screen incoming alert notification"),
+    SettingsEntry("lock", "Notification settings", "নোটিফিকেশন সেটিংস", "notification alerts channel android settings"),
     /* ---- Dialer & permissions ---- */
     SettingsEntry("dialer", "Default dialer", "ডিফল্ট ডায়ালার", "default phone app dialer role sim call"),
-    SettingsEntry("dialer", "Android permissions", "অনুমতি", "permission mic microphone contacts sms phone"),
+    SettingsEntry("dialer", "Android permissions", "অ্যান্ড্রয়েড অনুমতি", "permission mic microphone contacts sms phone"),
     SettingsEntry("dialer", "SIM call check", "সিম কল পরীক্ষা", "sim call diagnose diagnostic not working fix issue phone role"),
     SettingsEntry("dialer", "Power mode", "পাওয়ার মোড", "power battery mode background"),
-    SettingsEntry("dialer", "OEM autostart", "অটোস্টার্ট", "autostart xiaomi miui oppo vivo huawei boot"),
-    SettingsEntry("dialer", "Battery optimisation", "ব্যাটারি অপ্টিমাইজেশন", "battery optimisation exemption doze idle"),
+    SettingsEntry("dialer", "Allow autostart", "অটোস্টার্ট", "autostart xiaomi miui oppo vivo huawei boot"),
+    SettingsEntry("dialer", "Battery optimization", "ব্যাটারি অপ্টিমাইজেশন", "battery optimisation exemption doze idle"),
     /* ---- App updates & support ---- */
     SettingsEntry("updates", "App updates", "অ্যাপ আপডেট", "update version new release download"),
     SettingsEntry("updates", "Check for updates automatically", "স্বয়ংক্রিয় আপডেট", "auto update check github"),
@@ -15941,6 +16006,10 @@ private fun NavigationRow(
 
 @Composable
 private fun SettingRow(icon: ImageVector, tint: Color, title: String, subtitle: String, onClick: () -> Unit, onRoute: (() -> Unit)? = null, toggle: Boolean = false, checked: Boolean = false, toggleEnabled: Boolean = true) {
+    /* v1.5.119 — a row hides itself while a Settings search is active unless one of the entries
+       that matched in this group is the row it describes. */
+    val searchHits = LocalSettingsSearchHits.current
+    if (searchHits != null && searchHits.none { settingsEntryDescribesRow(it, title) }) return
     val action = onRoute ?: onClick
     /* The whole row is tappable: a toggle row flips its setting anywhere on the row
        (the switch itself does the same thing), a navigation row opens as before. */

@@ -19,13 +19,16 @@ class SettingsSearchTest {
         fun haystack() = "$titleEn $titleBn $keys".lowercase()
     }
 
-    private val mainSource: String by lazy {
+    private fun readSource(fileName: String): String {
         val candidates = listOf(
-            "src/main/java/com/callerx/app/MainActivity.kt",
-            "android/app/src/main/java/com/callerx/app/MainActivity.kt"
+            "src/main/java/com/callerx/app/$fileName",
+            "android/app/src/main/java/com/callerx/app/$fileName"
         )
-        candidates.map { java.io.File(it) }.firstOrNull { it.exists() }?.readText().orEmpty()
+        return candidates.map { java.io.File(it) }.firstOrNull { it.exists() }?.readText().orEmpty()
     }
+
+    private val mainSource: String by lazy { readSource("MainActivity.kt") }
+    private val moreSource: String by lazy { readSource("CallerXMore.kt") + "\n" + readSource("CallerXMore2.kt") }
 
     private val entries: List<Entry> by lazy {
         Regex("""SettingsEntry\("([a-z]+)",\s*("(?:[^"\\]|\\.)*")\s*,\s*("(?:[^"\\]|\\.)*")\s*,\s*("(?:[^"\\]|\\.)*")\)""")
@@ -121,5 +124,106 @@ class SettingsSearchTest {
         /* Two rows with the same title in one group would make the search result count wrong. */
         val dupes = entries.groupBy { it.groupId to it.titleEn }.filterValues { it.size > 1 }.keys
         assertTrue("duplicate rows in the search index: $dupes", dupes.isEmpty())
+    }
+    /* -------------------------------------------------------------------------------
+       v1.5.119 — settings audit: every row of every Settings page must be reachable by the
+       search. The search filters a page row by row (LocalSettingsSearchHits), so a row whose
+       title has no matching index entry silently disappears while a query is typed, and an
+       index entry without a row makes a group say "1 matching option" and then show nothing.
+       These checks parse the real SettingRow / MoreRow calls out of the sources.
+       ------------------------------------------------------------------------------- */
+
+    private data class Row(val groupId: String, val titleEn: String, val titleBn: String)
+
+    private fun normalize(raw: String): String =
+        raw.lowercase().replace(Regex("[^\\p{L}\\p{N}]+"), " ").trim().replace(Regex("\\s+"), " ")
+
+    /** Same rule as `settingsEntryDescribesRow` in MainActivity.kt. */
+    private fun describes(indexTitle: String, rowTitle: String): Boolean {
+        val e = normalize(indexTitle)
+        val r = normalize(rowTitle)
+        if (e.isBlank() || r.isBlank()) return false
+        return e == r || e.startsWith("$r ") || r.startsWith("$e ")
+    }
+
+    private val rows: List<Row> by lazy {
+        val out = mutableListOf<Row>()
+        val lines = mainSource.lines()
+        val starts = lines.mapIndexedNotNull { i, l ->
+            Regex("""\s*"(\w+)" -> if \(!rowVisible\(""").find(l)?.let { it.groupValues[1] to i }
+        }.sortedBy { it.second }
+        starts.forEachIndexed { idx, (group, start) ->
+            val end = starts.getOrNull(idx + 1)?.second ?: (start + 500).coerceAtMost(lines.size)
+            val block = lines.subList(start, end).joinToString("\n")
+            Regex("""SettingRow\(\s*(?:Icons\.[\w.]+|[\w.()]+)\s*,\s*(?:Palette\[\d+]|[\w.()]+)\s*,\s*lx\("((?:[^"\\]|\\.)*)"\s*,\s*"((?:[^"\\]|\\.)*)"\)""")
+                .findAll(block)
+                .forEach { m -> out += Row(group, unquote(m.groupValues[1]), unquote(m.groupValues[2])) }
+        }
+        /* The "More options" page is one long page built from MoreRow calls in two files. */
+        Regex("""MoreRow\(\s*Icons\.[\w.]+\s*,\s*(?:\n\s*)?lx\("((?:[^"\\]|\\.)*)"\s*,\s*"((?:[^"\\]|\\.)*)"\)""")
+            .findAll(moreSource)
+            .forEach { m -> out += Row("more", unquote(m.groupValues[1]), unquote(m.groupValues[2])) }
+        out
+    }
+
+    @Test
+    fun everySettingsRowIsParsed() {
+        assertTrue("no SettingRow could be read from the sources", rows.size >= 100)
+        val perGroup = rows.groupBy { it.groupId }.mapValues { it.value.size }
+        assertTrue("the More options page rows were not found: $perGroup", perGroup["more"] == 35)
+    }
+
+    @Test
+    fun everyRowCanBeFoundInBothLanguages() {
+        if (rows.isEmpty()) return
+        val missing = rows.filter { row ->
+            val groupEntries = entries.filter { it.groupId == row.groupId }
+            val english = groupEntries.any { describes(it.titleEn, row.titleEn) }
+            val bangla = row.titleBn.isBlank() || groupEntries.any { describes(it.titleBn, row.titleBn) }
+            !english || !bangla
+        }
+        assertTrue(
+            "these rows would vanish from a searched page because no index entry describes them: " +
+                missing.joinToString { "${it.groupId}/${it.titleEn} (${it.titleBn})" },
+            missing.isEmpty()
+        )
+    }
+
+    @Test
+    fun everyIndexEntryHasItsRow() {
+        if (rows.isEmpty()) return
+        val orphans = entries.filter { e ->
+            val groupRows = rows.filter { it.groupId == e.groupId }
+            groupRows.none { describes(e.titleEn, it.titleEn) || (it.titleBn.isNotBlank() && describes(e.titleBn, it.titleBn)) }
+        }
+        assertTrue(
+            "these index entries make a group promise a result that no row shows: " +
+                orphans.joinToString { "${it.groupId}/${it.titleEn}" },
+            orphans.isEmpty()
+        )
+    }
+
+    @Test
+    fun aMatchedQueryAlwaysLeavesAtLeastOneRowOnThePage() {
+        if (rows.isEmpty()) return
+        /* The exact failure v1.5.119 fixes: the group header counted 3 matches while the page
+           listed every row. For a few real queries, the rows that survive the filter must be the
+           ones the group counted - never zero while the group says it has matches. */
+        listOf("ring", "sip", "backup", "pin", "recording", "রিং", "কল").forEach { query ->
+            val hits = match(entries, query)
+            hits.groupBy { it.groupId }.forEach { (groupId, groupHits) ->
+                val visible = rows.filter { it.groupId == groupId }.filter { row ->
+                    groupHits.any { describes(it.titleEn, row.titleEn) || (row.titleBn.isNotBlank() && describes(it.titleBn, row.titleBn)) }
+                }
+                assertTrue(
+                    "query \"$query\" counts ${groupHits.size} row(s) in group $groupId but the page would show none",
+                    visible.isNotEmpty()
+                )
+                assertTrue(
+                    "query \"$query\" shows ${visible.size} row(s) in group $groupId but counted ${groupHits.size}",
+                    visible.size <= groupHits.size
+                )
+            }
+        }
     }
 }

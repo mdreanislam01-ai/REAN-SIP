@@ -396,6 +396,10 @@ internal fun MoreRow(
     toggleEnabled: Boolean = true,
     onClick: () -> Unit
 ) {
+    /* v1.5.119 — same self-filter as SettingRow: while a Settings search is active the "More
+       options" page only renders the rows the query actually matched. */
+    val searchHits = LocalSettingsSearchHits.current
+    if (searchHits != null && searchHits.none { settingsEntryDescribesRow(it, title) }) return
     val tint = MaterialTheme.colorScheme.primary
     /* Whole row tappable: flips a toggle row anywhere, opens a navigation row as before. */
     Row(
