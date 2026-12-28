@@ -582,6 +582,12 @@ internal fun MoreOptionsBody(activity: MainActivity, searching: Boolean = false)
     fun toggleSection(i: Int) {
         expandedSections = if (expandedSections.contains(i)) expandedSections - i else expandedSections + i
     }
+    val startTabOptions = listOf(
+        "Calls" to lx("Calls", "কল তালিকা"),
+        "Contacts" to lx("Contacts", "কন্টাক্ট"),
+        "Favorites" to lx("Favorites", "প্রিয়"),
+        "Messages" to lx("Messages", "মেসেজ")
+    )
 
     MoreCollapsibleSection(lx("DIALER & FEEL", "ডায়ালার ও অনুভূতি"), sectionExpanded(0), { toggleSection(0) }) {
     val hapticLabels = listOf(lx("Off", "বন্ধ"), lx("Light", "হালকা"), lx("Normal", "স্বাভাবিক"), lx("Strong", "জোরালো"))
@@ -590,12 +596,6 @@ internal fun MoreOptionsBody(activity: MainActivity, searching: Boolean = false)
         lx("Keypad vibration", "কীপ্যাড কম্পন"),
         remember(tick) { hapticLabels[MoreOpt.hapticMode(context)] },
         onClick = { dlg = "haptic" }
-    )
-    val startTabOptions = listOf(
-        "Calls" to lx("Calls", "কল তালিকা"),
-        "Contacts" to lx("Contacts", "কন্টাক্ট"),
-        "Favorites" to lx("Favorites", "প্রিয়"),
-        "Messages" to lx("Messages", "মেসেজ")
     )
     MoreRow(
         Icons.Filled.Home,
