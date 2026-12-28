@@ -144,6 +144,13 @@ jobs:
           body: |
             Installable CallerX Android APK.
 
+            v1.5.120 — version bump so all installed apps (including v1.5.119) receive the
+            latest PR #107 updates through the automatic in-app updater:
+            - Includes all PR #107 changes: settings sync fixes, SIM call parity, security
+              improvements, search highlight, collapsible More options, and extracted SipEngine.
+            - Updated release notes so the Updates screen reflects the latest build.
+            - Bumped versionCode to 139 / versionName to 1.5.120.
+
             v1.5.118 — automatic updates that never silently sit on the old version:
             - If the background auto-update download or signature check fails, the app now
               posts a notification with the exact reason and keeps the failed-download state
