@@ -39,17 +39,8 @@ jobs:
           node scripts/test-callerx-home.js
       - name: Unit tests
         run: |
-          set +e
-          gradle --no-daemon :app:testDebugUnitTest --console=plain > test.log 2>&1
-          result=$?
-          echo "----- unit test/compiler errors -----"
-          grep -n -E '^e: |error:|FAIL|failed|SettingsSearchTest|NumberRulesTest' test.log | head -60 | while IFS= read -r line; do
-            echo "::error::$line"
-          done
-          if [ "$result" -ne 0 ]; then
-            tail -n 80 test.log
-            exit "$result"
-          fi
+          set -o pipefail
+          gradle --no-daemon :app:testDebugUnitTest --console=plain 2>&1 | tee test.log
           tail -n 15 test.log
       - name: Build debug APK
         run: |
