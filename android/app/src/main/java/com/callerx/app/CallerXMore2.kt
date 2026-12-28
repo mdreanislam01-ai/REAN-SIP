@@ -175,7 +175,7 @@ object More2 {
         "fwd:always", "fwd:busy", "fwd:noanswer", "fwd:delay",
         "setting:blockUnknown", "more:whitelist", "more:whiteList",
         "more:dialPrefix", "more:dialSuffix", "more:countryAssist",
-        "more:incognito", "setting:autoRecordMode"
+        "more:incognito", "setting:autoRecord", "setting:autoRecordMode"
     )
 
     fun activeProfile(c: Context): Int = p(c).getInt("profile:active", 0).coerceIn(0, 2)
@@ -225,14 +225,16 @@ object More2 {
         ed.apply()
     }
 
-    /** Saves the current setup into the active profile, then loads the target one. */
+    /** Saves the current setup into the active profile, then loads the target one.
+     *  Profile 0 (Off) is snapshotted and restored too, so Off → Work → Off brings the
+     *  original single setup back instead of leaving the Work values behind. */
     fun switchProfile(c: Context, target: Int) {
         if (target == activeProfile(c)) return
         val sp = p(c)
         val cur = activeProfile(c)
-        if (cur != 0) sp.edit().putString("profile:$cur", snapshot(c)).apply()
-        val stored = if (target != 0) sp.getString("profile:$target", "") ?: "" else ""
-        if (target != 0 && stored.isNotBlank()) applySnapshot(c, stored)
+        sp.edit().putString("profile:$cur", snapshot(c)).apply()
+        val stored = sp.getString("profile:$target", "") ?: ""
+        if (stored.isNotBlank()) applySnapshot(c, stored)
         sp.edit().putInt("profile:active", target).apply()
         uiTick++
         try { CallBridge.activity?.resumeTick = (CallBridge.activity?.resumeTick ?: 0) + 1 } catch (_: Throwable) { }
@@ -273,15 +275,20 @@ object More2 {
 /* ============================ Settings UI, part 2 ============================ */
 
 @Composable
-internal fun MoreOptions2Body(activity: MainActivity) {
+internal fun MoreOptions2Body(activity: MainActivity, searching: Boolean = false) {
     val context = LocalContext.current
     val prefs = remember { context.getSharedPreferences("callerx", Context.MODE_PRIVATE) }
     var version by remember { mutableIntStateOf(0) }
     var dlg by remember { mutableStateOf("") }
     fun bump() { version++; More2.uiTick++; activity.resumeTick++ }
     val tick = version
+    var expandedSections by remember { mutableStateOf(setOf(0)) }
+    fun sectionExpanded(i: Int) = searching || expandedSections.contains(i)
+    fun toggleSection(i: Int) {
+        expandedSections = if (expandedSections.contains(i)) expandedSections - i else expandedSections + i
+    }
 
-    MoreSection(lx("LOOK & FEEL", "চেহারা ও অনুভূতি"))
+    MoreCollapsibleSection(lx("LOOK & FEEL", "চেহারা ও অনুভূতি"), sectionExpanded(0), { toggleSection(0) }) {
     MoreRow(
         Icons.Filled.TextFields,
         lx("App font", "অ্যাপের ফন্ট"),
@@ -323,7 +330,8 @@ internal fun MoreOptions2Body(activity: MainActivity) {
         onClick = { prefs.edit().putBoolean("more:hideCallTimer", !More2.hideCallTimer(context)).apply(); bump() }
     )
 
-    MoreSection(lx("NAVIGATION", "নেভিগেশন"))
+    }
+    MoreCollapsibleSection(lx("NAVIGATION", "নেভিগেশন"), sectionExpanded(1), { toggleSection(1) }) {
     MoreRow(
         Icons.Filled.Star,
         lx("Show Favorites tab", "প্রিয় ট্যাব দেখান"),
@@ -339,7 +347,8 @@ internal fun MoreOptions2Body(activity: MainActivity) {
         onClick = { prefs.edit().putBoolean("more:hideMessages", !More2.hideMessages(context)).apply(); bump() }
     )
 
-    MoreSection(lx("CALL HANDLING & NETWORK", "কল ও নেটওয়ার্ক"))
+    }
+    MoreCollapsibleSection(lx("CALL HANDLING & NETWORK", "কল ও নেটওয়ার্ক"), sectionExpanded(2), { toggleSection(2) }) {
     MoreRow(
         Icons.Filled.VolumeUp,
         lx("Volume up answers an incoming call", "ভলিউম আপ চাপলে কল রিসিভ"),
@@ -386,13 +395,15 @@ internal fun MoreOptions2Body(activity: MainActivity) {
         onClick = { dlg = "profile" }
     )
 
-    MoreSection(lx("DATA & EXPORT", "ডেটা ও এক্সপোর্ট"))
-    MoreRow(
-        Icons.Filled.Description,
-        lx("Export call notes (CSV)", "কল নোট এক্সপোর্ট (CSV)"),
-        remember(tick) { "${CallNotesStore.all(context).size} ${lx("note(s) · share as spreadsheet file", "টি নোট · CSV ফাইল হিসেবে শেয়ার")}" },
-        onClick = { More2.exportNotesCsv(activity) }
-    )
+    }
+    MoreCollapsibleSection(lx("DATA & EXPORT", "ডেটা ও এক্সপোর্ট"), sectionExpanded(3), { toggleSection(3) }) {
+        MoreRow(
+            Icons.Filled.Description,
+            lx("Export call notes (CSV)", "কল নোট এক্সপোর্ট (CSV)"),
+            remember(tick) { "${CallNotesStore.all(context).size} ${lx("note(s) · share as spreadsheet file", "টি নোট · CSV ফাইল হিসেবে শেয়ার")}" },
+            onClick = { More2.exportNotesCsv(activity) }
+        )
+    }
     Spacer(Modifier.height(6.dp))
 
     when (dlg) {

@@ -30,12 +30,17 @@ class CallerXScreeningService : CallScreeningService() {
                before the phone rings (when CallerX holds the screening role). */
             val privateBlocked = MoreOpt.blockPrivate(this) && number.filter { it.isDigit() }.isBlank()
             val whitelistBlocked = MoreOpt.whitelistOn(this) && !MoreOpt.whitelistAllows(this, number)
-            val blocked = isBlockedNumber(this, number) || privateBlocked || whitelistBlocked
+            /* Settings → Security → Block unknown callers: a number that is not in the
+               phone's contacts never rings, exactly like a blocked number. */
+            val unknownBlocked = prefs.getBoolean("setting:blockUnknown", false) &&
+                number.isNotBlank() && !MoreOpt.isContact(this, number)
+            val blocked = isBlockedNumber(this, number) || privateBlocked || whitelistBlocked || unknownBlocked
             if (blocked) {
                 response.setDisallowCall(true)
                 response.setRejectCall(true)
-                response.setSkipNotification(false)
-                response.setSilenceCall(false)
+                /* A screened-out call must not ring, vibrate or even leave a notification. */
+                response.setSkipNotification(true)
+                response.setSilenceCall(true)
             }
         } catch (_: Exception) { }
         try { respondToCall(callDetails, response.build()) } catch (_: Exception) { }

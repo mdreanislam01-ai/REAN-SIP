@@ -314,6 +314,46 @@ class CallerXInCallService : InCallService() {
     private var ringingVibrator: Vibrator? = null
     private var ringingFor: String = ""
     private var ringingActive = false
+    /* v1.5.119 — SIM calls get the same smart extras SIP calls already had: the pending
+       auto-answer is kept here so it can be cancelled the moment ringing stops. */
+    private val autoAnswerHandler = android.os.Handler(android.os.Looper.getMainLooper())
+    private var autoAnswerRunnable: Runnable? = null
+
+    /** Same quiet-hours window the SIP path uses (Settings → Audio → Quiet hours). */
+    private fun quietHoursActive(): Boolean {
+        val prefs = CallerXRingtone.prefs(this)
+        if (!prefs.getBoolean("setting:quietOn", false)) return false
+        val start = prefs.getInt("setting:quietStart", 22).coerceIn(0, 23)
+        val end = prefs.getInt("setting:quietEnd", 7).coerceIn(0, 23)
+        if (start == end) return false
+        val cal = java.util.Calendar.getInstance()
+        if (!MoreOpt.quietDayEnabled(this, cal)) return false
+        val hour = cal.get(java.util.Calendar.HOUR_OF_DAY)
+        return if (start < end) hour in start until end else (hour >= start || hour < end)
+    }
+
+    /** Saved contact name for the caller, or the number itself when unknown. */
+    private fun callerName(number: String): String {
+        if (number.isBlank()) return ""
+        return try {
+            val uri = android.net.Uri.withAppendedPath(
+                android.provider.ContactsContract.PhoneLookup.CONTENT_FILTER_URI,
+                android.net.Uri.encode(number)
+            )
+            contentResolver.query(uri, arrayOf(android.provider.ContactsContract.PhoneLookup.DISPLAY_NAME), null, null, null)
+                ?.use { c -> if (c.moveToFirst()) c.getString(0).orEmpty() else "" }
+                ?.ifBlank { number } ?: number
+        } catch (_: Throwable) { number }
+    }
+
+    /** Stops the smart extras that run while a SIM call rings (flip-to-silence, caller
+     *  announce, pending auto-answer) — called from onSilenceRinger and stopRinging. */
+    private fun stopRingExtras() {
+        try { FlipToSilenceDetector.stop() } catch (_: Throwable) { }
+        try { VoiceAnnounce.stop() } catch (_: Throwable) { }
+        autoAnswerRunnable?.let { try { autoAnswerHandler.removeCallbacks(it) } catch (_: Throwable) { } }
+        autoAnswerRunnable = null
+    }
 
     private fun refreshRinging() {
         try {
@@ -326,8 +366,17 @@ class CallerXInCallService : InCallService() {
             }
             if (ringCall == null || busy) { stopRinging(); return }
             val number = try { ringCall.details?.handle?.schemeSpecificPart.orEmpty() } catch (_: Throwable) { "" }
-            val silent = try { CallerXRingtone.prefs(this).getBoolean("setting:silentDuringCall", false) } catch (_: Throwable) { false }
+            val prefs = CallerXRingtone.prefs(this)
+            val silent = try { prefs.getBoolean("setting:silentDuringCall", false) } catch (_: Throwable) { false }
             if (silent && TelecomCallBridge.calls.size > 1) { stopRinging(); return }
+            /* Quiet hours: the call still comes in, only the sound stays off — unless the
+               caller is starred (and "Allow Favorites during Quiet Hours" is on) or is on
+               the always-ring list. Same rule as the SIP path. */
+            val norm = number.filter { it.isDigit() || it == '+' }
+            val isFavCaller = norm.isNotBlank() && try { prefs.getBoolean("fav:$norm", false) } catch (_: Throwable) { false }
+            val allowFavQuiet = try { prefs.getBoolean("setting:quietFavs", true) } catch (_: Throwable) { true } && isFavCaller
+            val allowAlwaysQuiet = try { MoreOpt.isQuietAlways(this, number) } catch (_: Throwable) { false }
+            if (quietHoursActive() && !allowFavQuiet && !allowAlwaysQuiet) { stopRinging(); return }
             if (ringingActive && ringingFor == number) return
             stopRinging()
             ringingFor = number
@@ -339,6 +388,25 @@ class CallerXInCallService : InCallService() {
                 ringTone = CallerXRingtone.start(this, CallerXRingtone.uri(this, number, ""))
             }
             if (ringerMode != AudioManager.RINGER_MODE_SILENT) startRingingVibration()
+            /* Smart extras, exactly like a SIP call: announce the caller, watch for a
+               face-down flip, and auto-answer numbers on the auto-answer list. */
+            if (ringerMode != AudioManager.RINGER_MODE_SILENT) {
+                try { VoiceAnnounce.announce(this, callerName(number), number) } catch (_: Throwable) { }
+            }
+            try { FlipToSilenceDetector.start(this) { stopRinging() } } catch (_: Throwable) { }
+            val autoHeadsetOk = try { !MoreOpt.autoAnswerHeadsetOnly(this) || MoreOpt.headsetConnected(this) } catch (_: Throwable) { true }
+            if (autoHeadsetOk && try { AutoAnswer.matches(this, number) } catch (_: Throwable) { false }) {
+                val target = ringCall
+                val r = Runnable {
+                    try {
+                        if (compatCallState(target) == Call.STATE_RINGING) {
+                            target.answer(android.telecom.VideoProfile.STATE_AUDIO_ONLY)
+                        }
+                    } catch (_: Throwable) { }
+                }
+                autoAnswerRunnable = r
+                autoAnswerHandler.postDelayed(r, try { MoreOpt.autoAnswerDelayMs(this) } catch (_: Throwable) { 1500L })
+            }
         } catch (_: Throwable) { }
     }
 
@@ -368,6 +436,7 @@ class CallerXInCallService : InCallService() {
         ringTone = null
         try { ringingVibrator?.cancel() } catch (_: Throwable) { }
         ringingVibrator = null
+        stopRingExtras()
     }
 
     private fun stopRinging() {
@@ -377,6 +446,7 @@ class CallerXInCallService : InCallService() {
         ringingActive = false
         try { ringingVibrator?.cancel() } catch (_: Throwable) { }
         ringingVibrator = null
+        stopRingExtras()
     }
 
     override fun onDestroy() {

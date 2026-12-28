@@ -42,11 +42,15 @@ internal object CallerXRingtone {
                 .build()
             if (Build.VERSION.SDK_INT >= 28) ringtone.isLooping = true
             else startSoftLoop(ringtone)
-            /* Settings -> More options / Audio: ringtone volume. Same level for SIP and SIM. */
+            /* Settings -> More options / Audio: ringtone volume. Same level for SIP and SIM.
+               Ringtone.setVolume needs Android 9 (API 28): on older phones the volume is left
+               at the system default instead of throwing. */
             val targetVol = MoreOpt.ringVolume(context)
-            try { ringtone.volume = if (MoreOpt.increasingRing(context)) minOf(0.2f, targetVol) else targetVol } catch (_: Throwable) { }
+            if (Build.VERSION.SDK_INT >= 28) {
+                try { ringtone.volume = if (MoreOpt.increasingRing(context)) minOf(0.2f, targetVol) else targetVol } catch (_: Throwable) { }
+            }
             ringtone.play()
-            if (MoreOpt.increasingRing(context)) startCrescendo(ringtone, targetVol)
+            if (Build.VERSION.SDK_INT >= 28 && MoreOpt.increasingRing(context)) startCrescendo(ringtone, targetVol)
             ringtone
         } catch (_: Throwable) {
             stop(ringtone)
