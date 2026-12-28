@@ -386,6 +386,68 @@ internal fun MoreSection(label: String) {
     )
 }
 
+/* A collapsible More-options section (v1.5.119): the header row toggles the section,
+   the first section starts expanded, and while the Settings search is active every
+   section expands on its own so a matching row is never hidden inside a closed one. */
+@Composable
+internal fun MoreCollapsibleSection(
+    label: String,
+    expanded: Boolean,
+    onToggle: () -> Unit,
+    content: @Composable ColumnScope.() -> Unit
+) {
+    Column(Modifier.fillMaxWidth()) {
+        Row(
+            Modifier.fillMaxWidth().clickable { onToggle() }.padding(horizontal = 18.dp, vertical = 12.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                label,
+                Modifier.weight(1f),
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                fontSize = 11.sp, fontWeight = FontWeight.Bold, letterSpacing = 1.sp
+            )
+            Icon(
+                if (expanded) Icons.Filled.ExpandLess else Icons.Filled.ExpandMore,
+                null,
+                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.size(20.dp)
+            )
+        }
+        androidx.compose.animation.AnimatedVisibility(expanded) {
+            Column(Modifier.fillMaxWidth()) { content() }
+        }
+    }
+}
+
+/* Settings search (v1.5.119): titles of the rows that matched the query. Tapping a
+   search result opens its group and every row whose title is in this set gets a soft
+   accent background, so the eye lands on the option that was searched for. */
+internal val LocalSettingsSearchHighlight = compositionLocalOf<Set<String>> { emptySet() }
+
+/* SettingsIndex keeps searchable keywords and a few display aliases, while the actual rows
+   use slightly different labels (for example "Profile" vs "Profile & backup account").
+   Compare normalized words as well as exact titles so a search result still highlights the
+   row the user tapped, in both the regular settings rows and the More options rows. */
+@Composable
+internal fun settingsSearchTitleMatches(title: String): Boolean {
+    val highlights = LocalSettingsSearchHighlight.current
+    if (highlights.isEmpty()) return false
+    if (highlights.contains(title)) return true
+    fun normalized(value: String): String = value.lowercase(Locale.ROOT)
+        .replace("colour", "color")
+        .replace("optimisation", "optimization")
+    fun words(value: String): Set<String> = Regex("[\\p{L}\\p{N}]+")
+        .findAll(normalized(value)).map { it.value }.filter { it.length >= 3 }.toSet()
+    val row = normalized(title)
+    val rowWords = words(title)
+    return highlights.any { candidate ->
+        val c = normalized(candidate)
+        c.isNotBlank() && (c == row || row.contains(c) || c.contains(row) ||
+            words(candidate).any { it in rowWords })
+    }
+}
+
 @Composable
 internal fun MoreRow(
     icon: ImageVector,
@@ -397,9 +459,12 @@ internal fun MoreRow(
     onClick: () -> Unit
 ) {
     val tint = MaterialTheme.colorScheme.primary
+    val highlighted = settingsSearchTitleMatches(title)
     /* Whole row tappable: flips a toggle row anywhere, opens a navigation row as before. */
     Row(
-        Modifier.fillMaxWidth().clickable { onClick() }.padding(horizontal = 18.dp, vertical = 11.dp),
+        Modifier.fillMaxWidth()
+            .background(if (highlighted) tint.copy(alpha = 0.10f) else Color.Transparent)
+            .clickable { onClick() }.padding(horizontal = 18.dp, vertical = 11.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
         Box(
@@ -502,7 +567,7 @@ internal fun DayChipRow(
 }
 
 @Composable
-internal fun MoreOptionsBody(activity: MainActivity) {
+internal fun MoreOptionsBody(activity: MainActivity, searching: Boolean = false) {
     val context = androidx.compose.ui.platform.LocalContext.current
     val prefs = remember { context.getSharedPreferences("callerx", Context.MODE_PRIVATE) }
     var version by remember { mutableIntStateOf(0) }
@@ -510,8 +575,15 @@ internal fun MoreOptionsBody(activity: MainActivity) {
     fun bump() { version++; More2.uiTick++; activity.resumeTick++ }
     // read `version` so every row recomposes after a save
     val tick = version
+    /* Collapsible sections: the first one starts open; while the Settings search is
+       active every section expands so a matching row is never hidden. */
+    var expandedSections by remember { mutableStateOf(setOf(0)) }
+    fun sectionExpanded(i: Int) = searching || expandedSections.contains(i)
+    fun toggleSection(i: Int) {
+        expandedSections = if (expandedSections.contains(i)) expandedSections - i else expandedSections + i
+    }
 
-    MoreSection(lx("DIALER & FEEL", "ডায়ালার ও অনুভূতি"))
+    MoreCollapsibleSection(lx("DIALER & FEEL", "ডায়ালার ও অনুভূতি"), sectionExpanded(0), { toggleSection(0) }) {
     val hapticLabels = listOf(lx("Off", "বন্ধ"), lx("Light", "হালকা"), lx("Normal", "স্বাভাবিক"), lx("Strong", "জোরালো"))
     MoreRow(
         Icons.Filled.Vibration,
@@ -550,7 +622,8 @@ internal fun MoreOptionsBody(activity: MainActivity) {
         onClick = { dlg = "accent" }
     )
 
-    MoreSection(lx("RING & ALERTS", "রিং ও অ্যালার্ট"))
+    }
+    MoreCollapsibleSection(lx("RING & ALERTS", "রিং ও অ্যালার্ট"), sectionExpanded(1), { toggleSection(1) }) {
     MoreRow(
         Icons.Filled.VolumeUp,
         lx("Ring volume & increasing ring", "রিং ভলিউম ও ক্রমে বাড়া রিং"),
@@ -597,7 +670,8 @@ internal fun MoreOptionsBody(activity: MainActivity) {
         onClick = { dlg = "autoAnswer" }
     )
 
-    MoreSection(lx("CALLING & ROUTING", "কলিং ও রাউটিং"))
+    }
+    MoreCollapsibleSection(lx("CALLING & ROUTING", "কলিং ও রাউটিং"), sectionExpanded(2), { toggleSection(2) }) {
     MoreRow(
         Icons.Filled.AltRoute,
         lx("Time-based call route", "সময়ভিত্তিক কল রুট"),
@@ -640,13 +714,14 @@ internal fun MoreOptionsBody(activity: MainActivity) {
     )
     MoreRow(
         Icons.Filled.VisibilityOff,
-        lx("Incognito calls", "ইনকগনিটো কল"),
+        lx("Incognito calls (SIP)", "ইনকগনিটো কল (SIP)"),
         lx("New SIP calls are not saved to history", "নতুন SIP কল হিস্টোরিতে সেভ হবে না"),
         toggle = true, checked = remember(tick) { MoreOpt.incognito(context) },
         onClick = { prefs.edit().putBoolean("more:incognito", !MoreOpt.incognito(context)).apply(); bump() }
     )
 
-    MoreSection(lx("SECURITY & PRIVACY", "নিরাপত্তা ও গোপনীয়তা"))
+    }
+    MoreCollapsibleSection(lx("SECURITY & PRIVACY", "নিরাপত্তা ও গোপনীয়তা"), sectionExpanded(3), { toggleSection(3) }) {
     MoreRow(
         Icons.Filled.Shield,
         lx("Whitelist mode (contacts + allowed numbers only)", "হোয়াইটলিস্ট মোড (শুধু কন্টাক্ট ও অনুমোদিত নম্বর)"),
@@ -674,7 +749,8 @@ internal fun MoreOptionsBody(activity: MainActivity) {
         onClick = { prefs.edit().putBoolean("more:secureScreen", !MoreOpt.secureScreen(context)).apply(); bump() }
     )
 
-    MoreSection(lx("DATA & EXPORT", "ডেটা ও এক্সপোর্ট"))
+    }
+    MoreCollapsibleSection(lx("DATA & EXPORT", "ডেটা ও এক্সপোর্ট"), sectionExpanded(4), { toggleSection(4) }) {
     MoreRow(
         Icons.Filled.Delete,
         lx("Auto-delete old recordings & SIP history", "পুরনো রেকর্ডিং ও SIP হিস্টোরি অটো-ডিলিট"),
@@ -687,7 +763,8 @@ internal fun MoreOptionsBody(activity: MainActivity) {
         remember(tick) { "${activity.callsCache.size} ${lx("calls · share as spreadsheet file", "টি কল · CSV ফাইল হিসেবে শেয়ার")}" },
         onClick = { MoreOpt.exportCallLogCsv(activity, activity.callsCache) }
     )
-    MoreOptions2Body(activity)
+    }
+    MoreOptions2Body(activity, searching)
     Spacer(Modifier.height(20.dp))
 
     /* ---------------- dialogs ---------------- */
@@ -802,7 +879,10 @@ internal fun MoreOptionsBody(activity: MainActivity) {
                 },
                 confirmButton = {
                     TextButton(onClick = {
-                        prefs.edit().putInt("more:ringVolume", vol.roundToInt().coerceIn(10, 100))
+                        val pct = vol.roundToInt().coerceIn(10, 100)
+                        /* 95%+ is "Louder ringtone" in Settings → Audio: keep the two in sync. */
+                        prefs.edit().putInt("more:ringVolume", pct)
+                            .putBoolean("setting:ringLouder", pct >= 95)
                             .putBoolean("more:increasingRing", inc).apply()
                         bump(); dlg = ""
                     }) { Text(lx("Save", "সেভ")) }

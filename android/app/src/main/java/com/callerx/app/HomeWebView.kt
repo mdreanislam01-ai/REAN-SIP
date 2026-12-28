@@ -37,7 +37,14 @@ data class WebHomeState(
     val sim2Operator: String = "",
     /* One entry per enabled SIP account: {"index","label","number","online","balance"}.
        The call-route sheet renders a card per line, so every account can be dialled from. */
-    val sipAccountsJson: String = "[]"
+    val sipAccountsJson: String = "[]",
+    /* v1.5.119 — the rest of Settings, pushed to the page so the WebView home follows the
+       native app: AMOLED black, language, text size, app font and contact avatar shape. */
+    val amoled: Boolean = false,
+    val lang: String = "en",              // "en" | "bn"
+    val fontScale: Float = 1f,            // applied as WebView textZoom (75..160)
+    val fontKey: String = "default",      // "default" | "serif" | "mono" | "cursive"
+    val avatarShape: Int = 0              // 0 circle · 1 rounded square (10px) · 2 squircle (14px)
 )
 
 class WebHomeActions(
@@ -70,6 +77,11 @@ class WebHomeHolder {
         state = s
         val wv = webView ?: return
         if (!ready) return
+        /* Text size from Settings applies to the whole page, exactly like the native UI. */
+        try {
+            wv.settings.textZoom = (s.fontScale * 100f).toInt().coerceIn(75, 160)
+        } catch (_: Exception) {
+        }
         fun send(key: String, js: String) {
             if (last[key] == js) return
             last[key] = js
@@ -81,6 +93,10 @@ class WebHomeHolder {
         send("accent", "window.CX_setAccent(${JSONObject.quote(s.accent)});")
         send("theme", "window.CX_setTheme(${if (s.dark) "true" else "false"});")
         send("white", "if (window.CX_setWhite) window.CX_setWhite(${if (s.white) "true" else "false"});")
+        send("amoled", "if (window.CX_setAmoled) window.CX_setAmoled(${if (s.amoled) "true" else "false"});")
+        send("lang", "if (window.CX_setLang) window.CX_setLang(${JSONObject.quote(s.lang)});")
+        send("font", "if (window.CX_setFont) window.CX_setFont(${JSONObject.quote(s.fontKey)});")
+        send("avatars", "if (window.CX_setAvatarShape) window.CX_setAvatarShape(${s.avatarShape.coerceIn(0, 2)});")
         send("status", "window.CX_setStatus('${s.status}');")
         send("balance", "window.CX_setBalance(${JSONObject.quote(s.balance)});")
         send("data", "window.CX_setData(${JSONObject.quote(s.contactsJson)}, ${JSONObject.quote(s.callsJson)}, ${JSONObject.quote(s.groupsJson)});")
